@@ -1,0 +1,14 @@
+FROM golang:1.24-alpine AS builder
+WORKDIR /app
+COPY services/backend/go.mod services/backend/go.sum* ./
+RUN go mod download
+COPY services/backend/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -o /bin/chainmark-api ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -o /bin/chainmark-worker ./cmd/worker
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates tzdata
+COPY --from=builder /bin/chainmark-api /usr/local/bin/chainmark-api
+COPY --from=builder /bin/chainmark-worker /usr/local/bin/chainmark-worker
+EXPOSE 8080
+CMD ["/usr/local/bin/chainmark-api"]
