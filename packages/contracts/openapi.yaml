@@ -1,0 +1,86 @@
+openapi: 3.1.0
+info:
+  title: Chainmark Active Supply Chain Security API
+  version: 1.0.0
+  description: Pure Go REST API backed by NeonDB (PostgreSQL + pgvector) and Redis/Asynq.
+servers:
+  - url: /api/v1
+paths:
+  /health:
+    get:
+      summary: Service & NeonDB health check
+      responses:
+        "200":
+          description: OK
+  /auth/register:
+    post:
+      summary: Register user and primary organisation
+      responses:
+        "201":
+          description: Created
+  /auth/login:
+    post:
+      summary: Authenticate with Argon2id password (+ optional TOTP MFA)
+      responses:
+        "200":
+          description: Authenticated
+  /vendors/private:
+    post:
+      summary: Mode A - Create silent Private Vendor Page (0 emails sent)
+      responses:
+        "201":
+          description: Created
+  /vendors/invite:
+    post:
+      summary: Mode B - Send rate-limited verified Client network invite
+      responses:
+        "201":
+          description: Invited
+  /connections/{id}/compliance:
+    get:
+      summary: Deterministic 7-type scoring + scoping + product overrides + scanner contradictions
+      responses:
+        "200":
+          description: Compliance Report
+  /documents/upload:
+    post:
+      summary: Upload evidence document with ClamAV/EICAR scan and pgvector chunk indexing
+      responses:
+        "201":
+          description: Uploaded & indexed
+  /connections/{id}/ai/mapping-runs:
+    post:
+      summary: Run AI PDF & Trust Centre auto-fill with page citations
+      responses:
+        "202":
+          description: Mapping started/completed
+  /external-monitoring/assets/{id}/scan-now:
+    post:
+      summary: Run live pure Go TLS, HTTP header, DNS/DMARC, and bounded port scan
+      responses:
+        "200":
+          description: Scan summary
+  /network/graph:
+    get:
+      summary: Recursive 3rd/4th/5th-party supply chain graph + concentration risk chokepoints
+      responses:
+        "200":
+          description: Graph nodes, edges, concentration risks
+  /threats:
+    get:
+      summary: List emerging threats and live blast-radius counts
+      responses:
+        "200":
+          description: Threats list
+  /public/approvals/{token}:
+    get:
+      summary: No-login Executive Boss Approval decision page
+      responses:
+        "200":
+          description: Approval snapshot
+  /audit-logs/export.csv:
+    get:
+      summary: Export immutable compliance audit trail as CSV
+      responses:
+        "200":
+          description: CSV stream
