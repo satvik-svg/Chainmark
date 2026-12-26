@@ -1,0 +1,185 @@
+package integrations
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"chainmark/backend/internal/config"
+	"chainmark/backend/internal/crypto"
+)
+
+type EmailPayload struct {
+	To      string `json:"to"`
+	Subject string `json:"subject"`
+	HTML    string `json:"html"`
+}
+
+func SendEmail(ctx context.Context, cfg *config.Config, p EmailPayload) error {
+	if cfg.ResendAPIKey == "" {
+		// Graceful log-only mode when Resend key is not configured yet
+		return nil
+	}
+	body, _ := json.Marshal(map[string]any{
+		"from":    cfg.EmailFrom,
+		"to":      []string{p.To},
+		"subject": p.Subject,
+		"html":    p.HTML,
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.resend.com/emails", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+cfg.ResendAPIKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("resend status %d: %s", resp.StatusCode, string(raw))
+	}
+	return nil
+}
+
+// DispatchOrgEvent delivers notifications to Slack/Teams + HMAC-SHA256 signed Outbound Procurement Webhooks.
+func DispatchOrgEvent(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, orgID, eventType string, data map[string]any) {
+	payload := map[string]any{
+		"event":      eventType,
+		"org_id":     orgID,
+		"timestamp":  time.Now().UTC().Format(time.RFC3339),
+		"data":       data,
+	}
+	rawPayload, _ := json.Marshal(payload)
+
+	// 1. Outbound Procurement / ERP Webhooks
+	rows, err := pool.Query(ctx, `
+		SELECT id, target_url, signing_secret_enc
+		FROM outbound_webhooks
+		WHERE org_id = $1 AND enabled = TRUE AND ($2 = ANY(events) OR '*' = ANY(events))
+	`, orgID, eventType)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var wid, targetURL, secretEnc string
+			if rows.Scan(&wid, &targetURL, &secretEnc) != nil {
+				continue
+			}
+			secret, err := crypto.DecryptAESGCM(cfg.EncryptionKey, secretEnc)
+			if err != nil {
+				continue
+			}
+			ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+			sig := crypto.SignHMACSHA256(secret, ts, rawPayload)
+
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(rawPayload))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Chainmark-Event", eventType)
+			req.Header.Set("X-Chainmark-Signature", fmt.Sprintf("t=%s,v1=%s", ts, sig))
+			resp, err := (&http.Client{Timeout: 6 * time.Second}).Do(req)
+			code := 0
+			if err == nil {
+				code = resp.StatusCode
+				_ = resp.Body.Close()
+			}
+			_, _ = pool.Exec(ctx, `UPDATE outbound_webhooks SET last_status_code = $1, last_delivered_at = NOW() WHERE id = $2`, code, wid)
+		}
+	}
+
+	// 2. Slack / MS Teams Webhook notifications
+	iRows, err := pool.Query(ctx, `
+		SELECT provider, config_json, credentials_enc
+		FROM integration_connections
+		WHERE org_id = $1 AND enabled = TRUE AND provider IN ('slack', 'teams')
+	`, orgID)
+	if err == nil {
+		defer iRows.Close()
+		for iRows.Next() {
+			var provider, credEnc string
+			var cfgRaw []byte
+			if iRows.Scan(&provider, &cfgRaw, &credEnc) != nil {
+				continue
+			}
+			var icfg map[string]any
+			_ = json.Unmarshal(cfgRaw, &icfg)
+			webhookURL, _ := icfg["webhook_url"].(string)
+			if webhookURL == "" && credEnc != "" {
+				webhookURL, _ = crypto.DecryptAESGCM(cfg.EncryptionKey, credEnc)
+			}
+			if webhookURL == "" {
+				continue
+			}
+			msg := fmt.Sprintf("*[Chainmark]* `%s` — %v", eventType, data["summary"])
+			body, _ := json.Marshal(map[string]any{"text": msg})
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			if resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}
+}
+
+// CreateJiraIssue pushes a Remediation or Risk to Jira Cloud REST API v3 if configured.
+func CreateJiraIssue(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, orgID, title, description string) (string, error) {
+	var cfgRaw []byte
+	var credEnc string
+	err := pool.QueryRow(ctx, `
+		SELECT config_json, credentials_enc FROM integration_connections
+		WHERE org_id = $1 AND provider = 'jira' AND enabled = TRUE
+	`, orgID).Scan(&cfgRaw, &credEnc)
+	if err != nil {
+		return "", fmt.Errorf("Jira integration not enabled for this organisation")
+	}
+	var icfg map[string]any
+	_ = json.Unmarshal(cfgRaw, &icfg)
+	baseURL, _ := icfg["base_url"].(string)
+	projectKey, _ := icfg["project_key"].(string)
+	email, _ := icfg["email"].(string)
+	apiToken, _ := crypto.DecryptAESGCM(cfg.EncryptionKey, credEnc)
+	if baseURL == "" || projectKey == "" || apiToken == "" {
+		return "", fmt.Errorf("Jira config incomplete (requires base_url, project_key, email, api_token)")
+	}
+
+	payload := map[string]any{
+		"fields": map[string]any{
+			"project":   map[string]string{"key": projectKey},
+			"summary":   "[Chainmark] " + title,
+			"issuetype": map[string]string{"name": "Task"},
+			"description": map[string]any{
+				"type":    "doc",
+				"version": 1,
+				"content": []any{map[string]any{
+					"type":    "paragraph",
+					"content": []any{map[string]any{"type": "text", "text": description}},
+				}},
+			},
+		},
+	}
+	b, _ := json.Marshal(payload)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/rest/api/3/issue", bytes.NewReader(b))
+	authHeader := base64.StdEncoding.EncodeToString([]byte(email + ":" + apiToken))
+	req.Header.Set("Authorization", "Basic "+authHeader)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		raw, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("Jira API error %d: %s", resp.StatusCode, string(raw))
+	}
+	var out struct {
+		Key string `json:"key"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out.Key, nil
+}
