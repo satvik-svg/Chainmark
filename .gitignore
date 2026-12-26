@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Next.js
+apps/web/.next/
+apps/web/out/
+
+# Go binaries
+services/backend/bin/
+*.exe
+*.test
+*.out
+
+# Environment & local secrets
+.env
+.env.local
+.env.*.local
+.neon
+.vercel
+
+# Local research & archives
+COMPETITOR_RESEARCH.md
+implementation.zip
+
+# OS & Editors
+.DS_Store
+*.log
