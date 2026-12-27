@@ -408,3 +408,209 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, rl := range req.Rules {
 		if errMsg := validatePolicyThreshold(rl.Threshold); errMsg != "" {
+			writeError(w, http.StatusBadRequest, errMsg)
+			return
+		}
+	}
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO policies (client_org_id, name, description, is_default)
+		VALUES ($1, $2, $3, $4) RETURNING id
+	`, ac.ActiveOrgID, strings.TrimSpace(req.Name), req.Description, req.IsDefault).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "failed to create policy")
+		return
+	}
+	for _, rl := range req.Rules {
+		if rl.Severity == "" {
+			rl.Severity = "medium"
+		}
+		tb, _ := json.Marshal(rl.Threshold)
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
+			VALUES ($1, $2, $3, $4::jsonb, $5) ON CONFLICT (policy_id, control_id)
+			DO UPDATE SET is_required = EXCLUDED.is_required, threshold_json = EXCLUDED.threshold_json, severity = EXCLUDED.severity
+		`, id, rl.ControlID, rl.IsRequired, string(tb), rl.Severity)
+	}
+	s.auditLog(r, "policy.created", "policy", id, map[string]any{"name": req.Name, "rules": len(req.Rules)})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name})
+}
+
+func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Rules       []struct {
+			ControlID  string         `json:"control_id"`
+			IsRequired bool           `json:"is_required"`
+			Threshold  map[string]any `json:"threshold"`
+			Severity   string         `json:"severity"`
+		} `json:"rules"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	for _, rl := range req.Rules {
+		if errMsg := validatePolicyThreshold(rl.Threshold); errMsg != "" {
+			writeError(w, http.StatusBadRequest, errMsg)
+			return
+		}
+	}
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE policies SET name = COALESCE(NULLIF($1, ''), name), description = $2, updated_at = NOW()
+		WHERE id = $3 AND client_org_id = $4
+	`, req.Name, req.Description, id, ac.ActiveOrgID)
+	if err != nil || tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "policy not found")
+		return
+	}
+	for _, rl := range req.Rules {
+		if rl.Severity == "" {
+			rl.Severity = "medium"
+		}
+		tb, _ := json.Marshal(rl.Threshold)
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
+			VALUES ($1, $2, $3, $4::jsonb, $5) ON CONFLICT (policy_id, control_id)
+			DO UPDATE SET is_required = EXCLUDED.is_required, threshold_json = EXCLUDED.threshold_json, severity = EXCLUDED.severity
+		`, id, rl.ControlID, rl.IsRequired, string(tb), rl.Severity)
+	}
+	s.auditLog(r, "policy.updated", "policy", id, map[string]any{"rules": len(req.Rules)})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+
+func (s *Server) handleListCustomQuestions(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, title, question_text, control_type, required, created_at
+		FROM custom_questions WHERE client_org_id = $1 ORDER BY created_at DESC
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, title, qt, ct string
+		var req bool
+		var ts time.Time
+		if rows.Scan(&id, &title, &qt, &ct, &req, &ts) == nil {
+			out = append(out, map[string]any{"id": id, "title": title, "question_text": qt, "control_type": ct, "required": req, "created_at": ts})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"custom_questions": out})
+}
+
+func (s *Server) handleCreateCustomQuestion(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Title        string `json:"title"`
+		QuestionText string `json:"question_text"`
+		ControlType  string `json:"control_type"`
+		Required     bool   `json:"required"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+		writeError(w, http.StatusBadRequest, "title and question_text are required")
+		return
+	}
+	if req.ControlType == "" {
+		req.ControlType = "yes_compliant"
+	}
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO custom_questions (client_org_id, title, question_text, control_type, required)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id
+	`, ac.ActiveOrgID, req.Title, req.QuestionText, req.ControlType, req.Required).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) handleListCustomAnswers(w http.ResponseWriter, r *http.Request) {
+	connID := chi.URLParam(r, "id")
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT cq.id, cq.title, cq.question_text, cq.control_type, COALESCE(ca.value_json, '{}'::jsonb), COALESCE(ca.notes, '')
+		FROM custom_questions cq
+		JOIN connections c ON c.client_org_id = cq.client_org_id AND c.id = $1
+		LEFT JOIN custom_question_answers ca ON ca.connection_id = c.id AND ca.custom_question_id = cq.id
+		ORDER BY cq.created_at
+	`, connID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, title, qt, ct, notes string
+		var raw []byte
+		if rows.Scan(&id, &title, &qt, &ct, &raw, &notes) == nil {
+			var v map[string]any
+			_ = json.Unmarshal(raw, &v)
+			out = append(out, map[string]any{"custom_question_id": id, "title": title, "question_text": qt, "control_type": ct, "value": v, "notes": notes})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"custom_answers": out})
+}
+
+func (s *Server) handleSaveCustomAnswers(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+	if !isValidUUID(connID) {
+		writeError(w, http.StatusBadRequest, "invalid connection id")
+		return
+	}
+	var allowed bool
+	_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM connections WHERE id = $1 AND (client_org_id = $2 OR supplier_org_id = $2))`, connID, ac.ActiveOrgID).Scan(&allowed)
+	if !allowed {
+		writeError(w, http.StatusNotFound, "connection not found")
+		return
+	}
+	var req struct {
+		Answers []struct {
+			CustomQuestionID string         `json:"custom_question_id"`
+			Value            map[string]any `json:"value"`
+			Notes            string         `json:"notes"`
+		} `json:"answers"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	for _, a := range req.Answers {
+		vb, _ := json.Marshal(a.Value)
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO custom_question_answers (connection_id, custom_question_id, value_json, notes, answered_by, updated_at)
+			VALUES ($1, $2, $3::jsonb, $4, NULLIF($5, '')::uuid, NOW())
+			ON CONFLICT (connection_id, custom_question_id)
+			DO UPDATE SET value_json = EXCLUDED.value_json, notes = EXCLUDED.notes, updated_at = NOW()
+		`, connID, a.CustomQuestionID, string(vb), a.Notes, ac.UserID)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func validatePolicyThreshold(t map[string]any) string {
+	if t == nil {
+		return ""
+	}
+	if v, ok := t["min_value"].(float64); ok && (v < 0 || v > 10000) {
+		return "policy min_value must be between 0 and 10000"
+	}
+	if v, ok := t["max_value"].(float64); ok && (v <= 0 || v > 3650) {
+		return "policy max_value must be between 1 and 3650"
+	}
+	if v, ok := t["max_days"].(float64); ok && (v <= 0 || v > 3650) {
+		return "policy max_days must be between 1 and 3650"
+	}
+	if v, ok := t["max_items"].(float64); ok && (v < 1 || v > 50) {
+		return "policy max_items must be between 1 and 50"
+	}
+	return ""
+}
