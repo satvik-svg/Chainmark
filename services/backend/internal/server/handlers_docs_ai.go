@@ -177,3 +177,182 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 	if fileName == "" || len(rawBytes) == 0 {
 		writeError(w, http.StatusBadRequest, "file_name and non-empty file content are required")
 		return
+	}
+	lowerFN := strings.ToLower(fileName)
+	lowerMime := strings.ToLower(mimeType)
+	if strings.HasSuffix(lowerFN, ".html") || strings.HasSuffix(lowerFN, ".htm") || strings.HasSuffix(lowerFN, ".svg") || strings.Contains(lowerMime, "text/html") || strings.Contains(lowerMime, "image/svg") {
+		writeError(w, http.StatusBadRequest, "HTML and SVG files are not accepted as compliance evidence; upload PDF, TXT, or Markdown")
+		return
+	}
+	if docCategory == "" {
+		docCategory = "other"
+	}
+
+	// Verify connection ownership if uploading privately to a connection
+	if connectionID != "" {
+		var ok bool
+		_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM connections WHERE id = $1 AND client_org_id = $2)`, connectionID, ac.ActiveOrgID).Scan(&ok)
+		if !ok {
+			writeError(w, http.StatusForbidden, "cannot upload private docs to a connection you do not own")
+			return
+		}
+	}
+
+	// Step 1: Real malware scan (ClamAV INSTREAM + EICAR signature guard)
+	scanStatus, scanDetail := ai.ScanMalware(r.Context(), s.cfg.ClamdAddr, rawBytes)
+	if scanStatus == "infected" {
+		s.auditLog(r, "document.blocked_malware", "document", fileName, map[string]any{"file_name": fileName, "detail": scanDetail})
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"error":               "Upload blocked: malware signature detected (" + scanDetail + ")",
+			"malware_scan_status": "infected",
+			"malware_scan_detail": scanDetail,
+		})
+		return
+	}
+	sum := sha256.Sum256(rawBytes)
+	shaHex := hex.EncodeToString(sum[:])
+
+	var exp any
+	if expiresAt != "" {
+		exp = expiresAt
+	}
+
+	// Store extracted readable text only if clean (quarantine infected payloads)
+	var storedText string
+	if scanStatus == "clean" {
+		storedText = strings.Join(ai.ExtractPagesFromBytes(rawBytes), "\n\f\n")
+	}
+
+	var docID string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO documents (owner_org_id, connection_id, file_name, mime_type, size_bytes, inline_text_content, sha256_hash, malware_scan_status, doc_category, expires_at, uploaded_by)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, '')::uuid)
+		RETURNING id
+	`, ac.ActiveOrgID, connectionID, fileName, mimeType, len(rawBytes), storedText, shaHex, scanStatus, docCategory, exp, ac.UserID).Scan(&docID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+
+	chunksIndexed := 0
+	if scanStatus == "clean" {
+		chunksIndexed, _ = ai.IndexDocumentChunks(r.Context(), s.pool, docID, rawBytes)
+	}
+
+	s.auditLog(r, "document.uploaded", "document", docID, map[string]any{
+		"file_name": fileName, "malware_scan_status": scanStatus, "chunks_indexed": chunksIndexed,
+	})
+
+	status := http.StatusCreated
+	if scanStatus == "infected" {
+		status = http.StatusUnprocessableEntity
+	}
+	writeJSON(w, status, map[string]any{
+		"id":                  docID,
+		"file_name":           fileName,
+		"malware_scan_status": scanStatus,
+		"malware_scan_detail": scanDetail,
+		"chunks_indexed":      chunksIndexed,
+		"sha256":              shaHex,
+	})
+}
+
+func (s *Server) handleDownloadDocument(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var fileName, mime, scanStatus, text string
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT d.file_name, d.mime_type, d.malware_scan_status, COALESCE(d.inline_text_content, '')
+		FROM documents d
+		LEFT JOIN connections c ON c.id = d.connection_id
+		WHERE d.id = $1 AND (
+			d.owner_org_id = $2 OR
+			c.client_org_id = $2 OR
+			(d.connection_id IS NULL AND EXISTS(SELECT 1 FROM connections c2 WHERE c2.supplier_org_id = d.owner_org_id AND c2.client_org_id = $2 AND c2.mode = 'network_connected'))
+		)
+	`, id, ac.ActiveOrgID).Scan(&fileName, &mime, &scanStatus, &text)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "document not found or access denied")
+		return
+	}
+	if scanStatus != "clean" {
+		writeError(w, http.StatusForbidden, "download blocked: document did not pass malware scan ("+scanStatus+")")
+		return
+	}
+	if r.URL.Query().Get("raw") == "1" {
+		safeName := strings.ReplaceAll(fileName, `"`, "")
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(text))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "file_name": fileName, "mime_type": mime, "content": text})
+}
+
+func (s *Server) handleFetchTrustCentre(w http.ResponseWriter, r *http.Request) {
+	supplierOrgID := chi.URLParam(r, "orgId")
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.URL) == "" {
+		writeError(w, http.StatusBadRequest, "url is required")
+		return
+	}
+	data, err := ai.FetchTrustCentre(r.Context(), s.pool, supplierOrgID, req.URL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.auditLog(r, "trust_centre.fetched", "organisation", supplierOrgID, map[string]string{"url": req.URL})
+	writeJSON(w, http.StatusOK, map[string]any{"url": req.URL, "structured_data": data})
+}
+
+func (s *Server) handleGetTrustCentre(w http.ResponseWriter, r *http.Request) {
+	supplierOrgID := chi.URLParam(r, "orgId")
+	var url, access string
+	var raw []byte
+	var ts time.Time
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT source_url, access_type, structured_data_json, last_fetched_at
+		FROM trust_centre_records WHERE supplier_org_id = $1 ORDER BY last_fetched_at DESC LIMIT 1
+	`, supplierOrgID).Scan(&url, &access, &raw, &ts)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"found": false})
+		return
+	}
+	var data map[string]any
+	_ = json.Unmarshal(raw, &data)
+	writeJSON(w, http.StatusOK, map[string]any{"found": true, "source_url": url, "access_type": access, "structured_data": data, "last_fetched_at": ts})
+}
+
+func (s *Server) handleStartAIMapping(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+
+	var aiEnabled bool
+	_ = s.pool.QueryRow(r.Context(), `SELECT ai_enabled FROM organisations WHERE id = $1`, ac.ActiveOrgID).Scan(&aiEnabled)
+	if !aiEnabled {
+		writeError(w, http.StatusForbidden, "AI features are disabled in organisation settings")
+		return
+	}
+
+	var supplierID, supplierName string
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT c.supplier_org_id, o.name FROM connections c JOIN organisations o ON o.id = c.supplier_org_id
+		WHERE c.id = $1 AND c.client_org_id = $2
+	`, connID, ac.ActiveOrgID).Scan(&supplierID, &supplierName)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "connection not found")
+		return
+	}
+
+	var fwID string
+	_ = s.pool.QueryRow(r.Context(), `SELECT id FROM framework_versions WHERE is_active = TRUE LIMIT 1`).Scan(&fwID)
+
+	// Ensure private client_ai_private answer_set exists for this connection (2-Layer Isolation!)
+	var asID string
+	err = s.pool.QueryRow(r.Context(), `
+		SELECT id FROM answer_sets WHERE connection_id = $1 AND source_layer = 'client_ai_private' LIMIT 1
+	`, connID).Scan(&asID)
+	if err != nil {
