@@ -296,3 +296,153 @@ func scanDNSEmail(ctx context.Context, host string) ScanResultItem {
 	case spfOK && dmarcPolicy == "reject":
 		grade = "A"
 	case spfOK && dmarcPolicy == "quarantine":
+		grade = "B"
+	case spfOK && dmarcPolicy == "none":
+		grade = "C"
+	case spfOK || dmarcEnforced:
+		grade = "D"
+	}
+
+	return ScanResultItem{ScanType: "dns_email", Grade: grade, Findings: findings}
+}
+
+func scanPorts(ctx context.Context, ip string) ScanResultItem {
+	// Strictly non-intrusive bounded TCP connect check for sensitive admin/DB ports
+	sensitivePorts := []struct {
+		Port int
+		Name string
+	}{
+		{21, "FTP"},
+		{22, "SSH"},
+		{23, "Telnet"},
+		{3306, "MySQL"},
+		{3389, "RDP"},
+		{5432, "PostgreSQL"},
+		{6379, "Redis"},
+		{9200, "Elasticsearch"},
+		{27017, "MongoDB"},
+	}
+
+	var (
+		mu        sync.Mutex
+		wg        sync.WaitGroup
+		openPorts []map[string]any
+	)
+	for _, p := range sensitivePorts {
+		wg.Add(1)
+		go func(port int, name string) {
+			defer wg.Done()
+			d := net.Dialer{Timeout: 1200 * time.Millisecond}
+			conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, fmt.Sprintf("%d", port)))
+			if err == nil {
+				_ = conn.Close()
+				mu.Lock()
+				openPorts = append(openPorts, map[string]any{"port": port, "service": name})
+				mu.Unlock()
+			}
+		}(p.Port, p.Name)
+	}
+	wg.Wait()
+
+	grade := "A"
+	if len(openPorts) > 0 {
+		grade = "D"
+		for _, op := range openPorts {
+			svc, _ := op["service"].(string)
+			if svc == "MySQL" || svc == "PostgreSQL" || svc == "Redis" || svc == "MongoDB" || svc == "Elasticsearch" || svc == "Telnet" {
+				grade = "F"
+				break
+			}
+		}
+	}
+
+	findings := map[string]any{
+		"target_ip":                 ip,
+		"exposed_sensitive_ports":   openPorts,
+		"no_exposed_critical_ports": len(openPorts) == 0,
+	}
+	return ScanResultItem{
+		ScanType:       "ports",
+		Grade:          grade,
+		OpenPortsCount: len(openPorts),
+		Findings:       findings,
+	}
+}
+
+func PersistScanSummary(ctx context.Context, pool *pgxpool.Pool, assetID string, summary *ScanSummary) error {
+	items := []ScanResultItem{summary.TLS, summary.HTTPHeaders, summary.DNSEmail, summary.Ports}
+	for _, item := range items {
+		b, _ := json.Marshal(item.Findings)
+		_, err := pool.Exec(ctx, `
+			INSERT INTO external_scan_results (asset_id, scan_type, grade, open_ports_count, findings_json, scanned_at)
+			VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+		`, assetID, item.ScanType, item.Grade, item.OpenPortsCount, string(b), summary.ScannedAt)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LatestSignalsForSupplier returns boolean check signals keyed by scanner_check_key (tls_valid, dmarc_enforced, etc.)
+func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierOrgID string) (map[string]bool, map[string]string) {
+	signals := map[string]bool{}
+	details := map[string]string{}
+
+	rows, err := pool.Query(ctx, `
+		SELECT DISTINCT ON (r.scan_type) r.scan_type, r.grade, r.findings_json, a.value
+		FROM external_scan_results r
+		JOIN external_assets a ON a.id = r.asset_id
+		WHERE a.supplier_org_id = $1 AND a.status = 'active'
+		ORDER BY r.scan_type, r.scanned_at DESC
+	`, supplierOrgID)
+	if err != nil {
+		return signals, details
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var scanType, grade, host string
+		var raw []byte
+		if err := rows.Scan(&scanType, &grade, &raw, &host); err != nil {
+			continue
+		}
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		switch scanType {
+		case "tls":
+			if ok, exists := m["tls_valid"].(bool); exists {
+				signals["tls_valid"] = ok
+				details["tls_valid"] = fmt.Sprintf("Live TLS scan on %s returned grade %s (%v)", host, grade, m["tls_version"])
+			}
+		case "dns_email":
+			if ok, exists := m["dmarc_enforced"].(bool); exists {
+				signals["dmarc_enforced"] = ok
+				details["dmarc_enforced"] = fmt.Sprintf("Live DNS scan on %s found DMARC policy=%v (SPF=%v, grade %s)", host, m["dmarc_policy"], m["spf_present"], grade)
+			}
+		case "http_headers":
+			if ok, exists := m["http_headers_strong"].(bool); exists {
+				signals["http_headers_strong"] = ok
+				details["http_headers_strong"] = fmt.Sprintf("Live HTTP header scan on %s scored %v (grade %s)", host, m["headers_score"], grade)
+			}
+		case "ports":
+			if ok, exists := m["no_exposed_critical_ports"].(bool); exists {
+				signals["no_exposed_critical_ports"] = ok
+				portSummary := "none"
+				if rawPorts, ok := m["exposed_sensitive_ports"].([]any); ok && len(rawPorts) > 0 {
+					var parts []string
+					for _, rp := range rawPorts {
+						if pm, ok := rp.(map[string]any); ok {
+							parts = append(parts, fmt.Sprintf("%v (%v)", pm["port"], pm["service"]))
+						}
+					}
+					if len(parts) > 0 {
+						portSummary = strings.Join(parts, ", ")
+					}
+				}
+				details["no_exposed_critical_ports"] = fmt.Sprintf("Live port scan on %s returned grade %s (exposed ports: %s)", host, grade, portSummary)
+			}
+		}
+	}
+	return signals, details
+}
