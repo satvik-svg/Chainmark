@@ -504,3 +504,172 @@ CREATE TABLE IF NOT EXISTS business_approval_requests (
     decided_at TIMESTAMPTZ,
     created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ============================================================================
+-- G. SUPPLY CHAIN GRAPH, OUTSIDE-IN SCANNER & EMERGING THREATS
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS critical_supplier_edges (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+    service_description TEXT NOT NULL DEFAULT '',
+    criticality TEXT NOT NULL DEFAULT 'high' CHECK (criticality IN ('critical', 'high', 'medium', 'low')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (org_id <> supplier_org_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_critical_edges_unique
+    ON critical_supplier_edges(org_id, supplier_org_id, COALESCE(product_id, '00000000-0000-0000-0000-000000000000'::uuid));
+
+CREATE TABLE IF NOT EXISTS external_assets (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    asset_type TEXT NOT NULL DEFAULT 'domain' CHECK (asset_type IN ('domain', 'ip')),
+    value TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+    discovery_status TEXT NOT NULL DEFAULT 'verified' CHECK (discovery_status IN ('verified', 'pending_review')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(supplier_org_id, value)
+);
+
+CREATE TABLE IF NOT EXISTS external_scan_results (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id UUID NOT NULL REFERENCES external_assets(id) ON DELETE CASCADE,
+    scan_type TEXT NOT NULL CHECK (scan_type IN ('tls', 'http_headers', 'dns_email', 'ports')),
+    grade TEXT NOT NULL CHECK (grade IN ('A', 'B', 'C', 'D', 'F')),
+    open_ports_count INT NOT NULL DEFAULT 0,
+    findings_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_scan_results_asset ON external_scan_results(asset_id, scan_type, scanned_at DESC);
+
+CREATE TABLE IF NOT EXISTS emerging_threats (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    created_by_org_id UUID REFERENCES organisations(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    cve_ids TEXT[] NOT NULL DEFAULT '{}',
+    severity TEXT NOT NULL DEFAULT 'critical' CHECK (severity IN ('critical', 'high', 'medium', 'low')),
+    description TEXT NOT NULL,
+    questions_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    published_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS emerging_threat_responses (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    threat_id UUID NOT NULL REFERENCES emerging_threats(id) ON DELETE CASCADE,
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('not_affected', 'investigating', 'affected', 'fixed')),
+    answers_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    notes TEXT NOT NULL DEFAULT '',
+    updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(threat_id, supplier_org_id)
+);
+
+-- ============================================================================
+-- H. COMMUNITIES, INTEGRATIONS, SAVED QUERIES & IMMUTABLE AUDIT LOG
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS communities (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name TEXT NOT NULL UNIQUE,
+    sector TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS community_members (
+    community_id UUID NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+    org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (community_id, org_id)
+);
+
+CREATE TABLE IF NOT EXISTS community_posts (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    community_id UUID NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+    author_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    author_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS review_sharing_grants (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    community_id UUID NOT NULL REFERENCES communities(id) ON DELETE CASCADE,
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    owner_client_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    recipient_client_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'requested' CHECK (status IN ('requested', 'approved', 'revoked')),
+    share_risks BOOLEAN NOT NULL DEFAULT TRUE,
+    share_notes BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(community_id, supplier_org_id, owner_client_org_id, recipient_client_org_id)
+);
+
+CREATE TABLE IF NOT EXISTS integration_connections (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    provider TEXT NOT NULL CHECK (provider IN ('slack', 'teams', 'jira', 'linear')),
+    config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    credentials_enc TEXT NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(org_id, provider)
+);
+
+CREATE TABLE IF NOT EXISTS outbound_webhooks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT 'Webhook',
+    target_url TEXT NOT NULL,
+    signing_secret_enc TEXT NOT NULL,
+    events TEXT[] NOT NULL DEFAULT '{vendor.approved,risk.opened,cert.expired,threat.affected}',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    last_status_code INT,
+    last_delivered_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS saved_queries (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    query_definition_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id UUID REFERENCES organisations(id) ON DELETE SET NULL,
+    actor_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    actor_label TEXT NOT NULL DEFAULT 'system',
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT NOT NULL DEFAULT '',
+    before_json JSONB,
+    after_json JSONB,
+    ip_address TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_org_time ON audit_logs(org_id, created_at DESC);
+
+-- Prevent accidental UPDATE or DELETE on audit_logs (immutable compliance trail)
+CREATE OR REPLACE FUNCTION prevent_audit_log_mutation() RETURNS trigger AS $$
+BEGIN
+    RAISE EXCEPTION 'audit_logs is append-only and immutable';
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_audit_logs_immutable ON audit_logs;
+CREATE TRIGGER trg_audit_logs_immutable
+    BEFORE UPDATE OR DELETE ON audit_logs
+    FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_mutation();
