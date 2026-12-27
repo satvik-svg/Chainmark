@@ -331,3 +331,170 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		}
 
 		// 4. Live Scanner Contradiction Cross-Check
+		if scannerKey != nil && *scannerKey != "" {
+			if scanOK, scanned := scanSignals[*scannerKey]; scanned && ev.Status == "Compliant" && !scanOK {
+				ev.ContradictionDetected = true
+				ev.ContradictionDetail = scanDetails[*scannerKey]
+				ev.Status = "NotCompliant"
+				ev.Reason = "Contradiction: live outside-in scan disproved self-reported answer"
+				report.ContradictionCount++
+			}
+		}
+
+		// 5. Analyst Override
+		if ov, hasOv := overrides[cid]; hasOv {
+			ev.AnalystOverride = ov
+			switch ov {
+			case "compliant":
+				ev.Status = "Compliant"
+				ev.Reason = "Overridden to Compliant by security analyst"
+			case "not_compliant":
+				ev.Status = "NotCompliant"
+				ev.Reason = "Overridden to Not Compliant by security analyst"
+			case "out_of_scope":
+				ev.Status = "OutOfScope"
+				ev.Reason = "Marked Out of Scope by security analyst"
+			}
+		}
+
+		// 6. Tally counts
+		switch ev.Status {
+		case "Compliant":
+			report.CompliantCount++
+			if required {
+				totalScored++
+				domainTotal[domCode]++
+				domainPass[domCode]++
+			}
+		case "NotCompliant":
+			report.NonCompliantCount++
+			if required {
+				totalScored++
+				domainTotal[domCode]++
+			}
+		case "OutOfScope":
+			report.OutOfScopeCount++
+		default:
+			report.NotScoredCount++
+			if required {
+				totalScored++
+				domainTotal[domCode]++
+			}
+		}
+
+		report.Controls = append(report.Controls, ev)
+	}
+
+	if totalScored > 0 {
+		passed := 0
+		for _, p := range domainPass {
+			passed += p
+		}
+		report.ComplianceScore = float64(int((float64(passed)/float64(totalScored))*1000)) / 10.0
+	}
+	for dom, tot := range domainTotal {
+		if tot > 0 {
+			report.DomainScores[dom] = float64(int((float64(domainPass[dom])/float64(tot))*1000)) / 10.0
+		}
+	}
+
+	return report, nil
+}
+
+func evaluateTypedControl(cType string, ans rawAnswer, threshold map[string]any) (string, string) {
+	switch cType {
+	case "yes_compliant":
+		b, ok := ans.Value["bool"].(bool)
+		if !ok {
+			return "NotScored", "Missing boolean answer"
+		}
+		if b {
+			return "Compliant", "Meets requirement (Yes)"
+		}
+		return "NotCompliant", "Control requires Yes"
+
+	case "no_compliant":
+		b, ok := ans.Value["bool"].(bool)
+		if !ok {
+			return "NotScored", "Missing boolean answer"
+		}
+		if !b {
+			return "Compliant", "Meets requirement (No)"
+		}
+		return "NotCompliant", "Control requires No (negative-risk check)"
+
+	case "yes_with_expiry_date":
+		b, ok := ans.Value["bool"].(bool)
+		if !ok || !b {
+			return "NotCompliant", "Certificate/control not held"
+		}
+		if ans.ExpiryDate == nil {
+			return "NotCompliant", "Missing certificate expiry date"
+		}
+		if ans.ExpiryDate.Before(time.Now().UTC().Truncate(24 * time.Hour)) {
+			return "NotCompliant", fmt.Sprintf("Certificate expired on %s", ans.ExpiryDate.Format("2006-01-02"))
+		}
+		return "Compliant", fmt.Sprintf("Valid until %s", ans.ExpiryDate.Format("2006-01-02"))
+
+	case "yes_with_past_date":
+		b, ok := ans.Value["bool"].(bool)
+		if !ok || !b {
+			return "NotCompliant", "Activity not performed"
+		}
+		if ans.PerformedDate == nil {
+			return "NotCompliant", "Missing last-performed date"
+		}
+		maxDays := 365.0
+		if v, ok := threshold["max_days"].(float64); ok && v > 0 {
+			maxDays = v
+		}
+		ageDays := time.Since(*ans.PerformedDate).Hours() / 24
+		if ageDays > maxDays {
+			return "NotCompliant", fmt.Sprintf("Last performed %.0f days ago (policy max %.0f days)", ageDays, maxDays)
+		}
+		return "Compliant", fmt.Sprintf("Performed on %s (within %.0f-day policy)", ans.PerformedDate.Format("2006-01-02"), maxDays)
+
+	case "at_least":
+		num, ok := ans.Value["number"].(float64)
+		if !ok {
+			return "NotScored", "Missing numeric answer"
+		}
+		minVal := 0.0
+		if v, ok := threshold["min_value"].(float64); ok {
+			minVal = v
+		}
+		if num >= minVal {
+			return "Compliant", fmt.Sprintf("%.1f meets minimum %.1f", num, minVal)
+		}
+		return "NotCompliant", fmt.Sprintf("%.1f is below minimum threshold %.1f", num, minVal)
+
+	case "at_max":
+		num, ok := ans.Value["number"].(float64)
+		if !ok {
+			return "NotScored", "Missing numeric answer"
+		}
+		maxVal := 24.0
+		if v, ok := threshold["max_value"].(float64); ok {
+			maxVal = v
+		}
+		if num <= maxVal {
+			return "Compliant", fmt.Sprintf("%.1f within maximum threshold %.1f", num, maxVal)
+		}
+		return "NotCompliant", fmt.Sprintf("%.1f exceeds maximum policy limit %.1f", num, maxVal)
+
+	case "multiselect_at_max":
+		rawList, ok := ans.Value["selected"].([]any)
+		if !ok {
+			return "NotScored", "No selections provided"
+		}
+		maxItems := 3
+		if v, ok := threshold["max_items"].(float64); ok && v > 0 {
+			maxItems = int(v)
+		}
+		if len(rawList) <= maxItems {
+			return "Compliant", fmt.Sprintf("%d region(s) within policy max %d", len(rawList), maxItems)
+		}
+		return "NotCompliant", fmt.Sprintf("%d region(s) exceeds policy max %d", len(rawList), maxItems)
+	}
+	return "NotScored", "Unsupported control type"
+}
