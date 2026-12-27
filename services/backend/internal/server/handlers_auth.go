@@ -164,3 +164,169 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		SELECT id, password_hash, full_name, mfa_enabled, totp_secret_enc FROM users WHERE email = $1
 	`, req.Email).Scan(&userID, &pwHash, &fullName, &mfaEnabled, &totpEnc)
 	if err != nil || !crypto.VerifyPassword(req.Password, pwHash) {
+		writeError(w, http.StatusUnauthorized, "invalid email or password")
+		return
+	}
+
+	mfaVerified := !mfaEnabled
+	if mfaEnabled && totpEnc != nil && req.TOTPCode != "" {
+		secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, *totpEnc)
+		if err == nil && totp.Validate(req.TOTPCode, secret) {
+			mfaVerified = true
+		} else {
+			writeError(w, http.StatusUnauthorized, "invalid MFA code")
+			return
+		}
+	}
+
+	var activeOrgID string
+	_ = s.pool.QueryRow(r.Context(), `SELECT org_id FROM org_memberships WHERE user_id = $1 ORDER BY created_at LIMIT 1`, userID).Scan(&activeOrgID)
+
+	rawToken, _ := crypto.RandomToken(32)
+	expires := time.Now().UTC().Add(7 * 24 * time.Hour)
+	_, err = s.pool.Exec(r.Context(), `
+		INSERT INTO sessions (user_id, active_org_id, token_hash, mfa_verified, ip_address, user_agent, expires_at)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7)
+	`, userID, activeOrgID, crypto.SHA256Hex(rawToken), mfaVerified, r.RemoteAddr, r.UserAgent(), expires)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+
+	setSessionCookie(w, r, rawToken, expires)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":          map[string]any{"id": userID, "email": req.Email, "full_name": fullName, "mfa_enabled": mfaEnabled},
+		"mfa_required":  mfaEnabled && !mfaVerified,
+		"active_org_id": activeOrgID,
+	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie("cm_session"); err == nil && c.Value != "" {
+		_, _ = s.pool.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, crypto.SHA256Hex(c.Value))
+	}
+	if authHdr := r.Header.Get("Authorization"); strings.HasPrefix(authHdr, "Bearer ") {
+		rawTok := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
+		if rawTok != "" && !strings.HasPrefix(rawTok, "cm_") {
+			_, _ = s.pool.Exec(r.Context(), `DELETE FROM sessions WHERE token_hash = $1`, crypto.SHA256Hex(rawTok))
+		}
+	}
+	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	http.SetCookie(w, &http.Cookie{Name: "cm_session", Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: secure, SameSite: http.SameSiteLaxMode})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var orgName, orgType, domain string
+	var aiEnabled bool
+	if ac.ActiveOrgID != "" {
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT name, org_type, COALESCE(primary_domain, ''), ai_enabled FROM organisations WHERE id = $1
+		`, ac.ActiveOrgID).Scan(&orgName, &orgType, &domain, &aiEnabled)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": map[string]any{
+			"id":           ac.UserID,
+			"email":        ac.Email,
+			"full_name":    ac.FullName,
+			"mfa_enabled":  ac.MFAEnabled,
+			"mfa_verified": ac.MFAVerified,
+		},
+		"active_org": map[string]any{
+			"id":         ac.ActiveOrgID,
+			"name":       orgName,
+			"org_type":   orgType,
+			"domain":     domain,
+			"ai_enabled": aiEnabled,
+			"role":       ac.OrgRole,
+		},
+	})
+}
+
+func (s *Server) handleAvailableOrgs(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT o.id, o.name, o.slug, o.org_type, COALESCE(o.primary_domain, ''), m.role
+		FROM org_memberships m
+		JOIN organisations o ON o.id = m.org_id
+		WHERE m.user_id = $1
+		ORDER BY o.name
+	`, ac.UserID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, slug, otype, domain, role string
+		if rows.Scan(&id, &name, &slug, &otype, &domain, &role) == nil {
+			out = append(out, map[string]any{
+				"id": id, "name": name, "slug": slug, "org_type": otype, "domain": domain, "role": role,
+				"is_active": id == ac.ActiveOrgID,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"organisations": out})
+}
+
+func (s *Server) handleSwitchOrg(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		OrgID string `json:"org_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.OrgID == "" {
+		writeError(w, http.StatusBadRequest, "org_id is required")
+		return
+	}
+	var exists bool
+	_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM org_memberships WHERE user_id = $1 AND org_id = $2)`, ac.UserID, req.OrgID).Scan(&exists)
+	if !exists {
+		writeError(w, http.StatusForbidden, "you are not a member of that organisation")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `UPDATE sessions SET active_org_id = $1 WHERE id = $2`, req.OrgID, ac.SessionID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"active_org_id": req.OrgID})
+}
+
+func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	key, err := totp.Generate(totp.GenerateOpts{
+		Issuer:      "Chainmark",
+		AccountName: ac.Email,
+	})
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	enc, err := crypto.EncryptAESGCM(s.cfg.EncryptionKey, key.Secret())
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	_, err = s.pool.Exec(r.Context(), `UPDATE users SET totp_secret_enc = $1 WHERE id = $2`, enc, ac.UserID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret":      key.Secret(),
+		"otpauth_url": key.URL(),
+	})
+}
+
+func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	var enc string
