@@ -491,3 +491,250 @@ func RunAIMapping(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, r
 	summaryText := fmt.Sprintf("AI Mapping completed for %s: mapped %d controls with page-level citations from %d document chunk(s).", supplierName, mapped, len(chunks))
 	if cfg.AnthropicAPIKey != "" && mapped > 0 {
 		if llmSummary, err := callAnthropicSummary(ctx, cfg.AnthropicAPIKey, supplierName, mapped, len(chunks)); err == nil && llmSummary != "" {
+			summaryText = llmSummary
+		}
+	}
+
+	_, _ = pool.Exec(ctx, `
+		INSERT INTO ai_review_findings (connection_id, finding_type, severity, summary_text, recommended_action)
+		VALUES ($1, 'summary', 'info', $2, 'Review AI-mapped citations and approve or request remediations for remaining gaps.')
+	`, connectionID, summaryText)
+
+	_, _ = pool.Exec(ctx, `
+		UPDATE ai_mapping_runs
+		SET status = 'completed', controls_mapped_count = $1, completed_at = NOW()
+		WHERE id = $2
+	`, mapped, runID)
+
+	return mapped, nil
+}
+
+func callAnthropicSummary(ctx context.Context, apiKey, supplierName string, mapped, chunkCount int) (string, error) {
+	payload := map[string]any{
+		"model":      "claude-3-5-haiku-latest",
+		"max_tokens": 220,
+		"messages": []map[string]string{{
+			"role":    "user",
+			"content": fmt.Sprintf("Write a concise 2-sentence third-party security executive summary for vendor '%s' where %d standardized controls were auto-mapped with citations from %d indexed evidence chunks.", supplierName, mapped, chunkCount),
+		}},
+	}
+	b, _ := json.Marshal(payload)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader(b))
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("content-type", "application/json")
+	resp, err := (&http.Client{Timeout: 12 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil || len(parsed.Content) == 0 {
+		return "", err
+	}
+	return strings.TrimSpace(parsed.Content[0].Text), nil
+}
+
+func controlKeywords(code, title string) []string {
+	switch code {
+	case "A.1":
+		return []string{"information security policy", "security policy"}
+	case "A.2":
+		return []string{"ciso", "head of security", "chief information security"}
+	case "A.3":
+		return []string{"cyber insurance", "liability insurance", "cyber liability"}
+	case "B.1":
+		return []string{"iso 27001", "iso/iec 27001", "27001"}
+	case "B.2":
+		return []string{"soc 2", "soc2", "type ii"}
+	case "B.3":
+		return []string{"cyber essentials"}
+	case "C.1":
+		return []string{"background check", "background screening", "vetting"}
+	case "C.2":
+		return []string{"security awareness", "phishing training", "annual training"}
+	case "C.3":
+		return []string{"offboarding", "revocation", "revoke access"}
+	case "D.1":
+		return []string{"mfa", "multi-factor", "two-factor", "2fa"}
+	case "D.2":
+		return []string{"shared admin", "unique user", "least privilege"}
+	case "D.3":
+		return []string{"patch", "vulnerability management", "cvss"}
+	case "D.4":
+		return []string{"endpoint", "edr", "disk encryption", "mdm"}
+	case "E.1":
+		return []string{"penetration test", "pen test", "pentest"}
+	case "E.2":
+		return []string{"sast", "dependency scan", "ci/cd", "sdlc"}
+	case "E.3":
+		return []string{"production data", "staging", "test environment"}
+	case "F.1":
+		return []string{"tls 1.2", "tls 1.3", "https", "encryption in transit"}
+	case "F.2":
+		return []string{"dmarc", "spf", "dkim"}
+	case "F.3":
+		return []string{"hsts", "security headers", "csp"}
+	case "F.4":
+		return []string{"firewall", "private subnet", "database port"}
+	case "F.5":
+		return []string{"aes-256", "aes 256", "encryption at rest"}
+	case "G.1":
+		return []string{"badge", "biometric", "physical access"}
+	case "H.1":
+		return []string{"backup", "disaster recovery", "dr test"}
+	case "H.2":
+		return []string{"rto", "recovery time"}
+	case "H.3":
+		return []string{"breach notification", "incident notification", "72 hours", "48 hours"}
+	case "I.1":
+		return []string{"sub-processor", "subprocessor", "vendor due diligence"}
+	case "I.2":
+		return []string{"sub-processor list", "subprocessor list"}
+	case "J.1":
+		return []string{"dpa", "data processing agreement", "gdpr"}
+	case "J.2":
+		return []string{"data residency", "hosting region", "eu", "uk"}
+	case "K.1":
+		return []string{"do not train", "ai model", "train on customer"}
+	case "K.2":
+		return []string{"ai governance", "ai policy", "human-in-the-loop"}
+	default:
+		return []string{strings.ToLower(title)}
+	}
+}
+
+func matchTrustCentre(code string, tc map[string]any) bool {
+	certsRaw, _ := json.Marshal(tc["certifications"])
+	certs := strings.ToLower(string(certsRaw))
+	switch code {
+	case "B.1":
+		return strings.Contains(certs, "27001")
+	case "B.2":
+		return strings.Contains(certs, "soc 2")
+	case "D.1":
+		b, _ := tc["mentions_mfa"].(bool)
+		return b
+	case "E.1":
+		b, _ := tc["mentions_pentest"].(bool)
+		return b
+	case "F.5":
+		b, _ := tc["mentions_aes256"].(bool)
+		return b
+	case "I.2":
+		b, _ := tc["has_subprocessor_list"].(bool)
+		return b
+	case "J.1":
+		b, _ := tc["has_dpa"].(bool)
+		return b
+	case "K.1":
+		if _, ok := tc["ai_trains_on_client_data"]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func findNearbyDate(content, kw string, dateRe *regexp.Regexp, allowFuture bool, today time.Time) string {
+	lower := strings.ToLower(content)
+	idx := strings.Index(lower, strings.ToLower(kw))
+	if idx == -1 {
+		return ""
+	}
+	// Restrict search to the SAME sentence/line around the keyword so ISO 27001 never grabs SOC 2's date!
+	start := idx
+	for start > 0 && idx-start < 100 {
+		ch := content[start-1]
+		if ch == '\n' || ch == ';' || (ch == '.' && start < len(content) && content[start] == ' ') {
+			break
+		}
+		start--
+	}
+	end := idx + len(kw)
+	for end < len(content) && end-(idx+len(kw)) < 140 {
+		ch := content[end]
+		if ch == '\n' || ch == ';' || (ch == '.' && (end+1 == len(content) || content[end+1] == ' ' || content[end+1] == '\n')) {
+			break
+		}
+		end++
+	}
+	window := content[start:end]
+	matches := dateRe.FindAllString(window, -1)
+	// Pick the date closest to the keyword within the sentence
+	best := ""
+	bestDist := 1 << 30
+	kwOffset := idx - start
+	for _, loc := range dateRe.FindAllStringIndex(window, -1) {
+		m := window[loc[0]:loc[1]]
+		parsed, err := time.Parse("2006-01-02", m)
+		if err != nil {
+			continue
+		}
+		if !allowFuture && parsed.After(today) {
+			continue
+		}
+		dist := loc[0] - kwOffset
+		if dist < 0 {
+			dist = -dist
+		}
+		if dist < bestDist {
+			bestDist = dist
+			best = m
+		}
+	}
+	_ = matches
+	return best
+}
+
+func extractSnippet(content, kw string) string {
+	idx := strings.Index(strings.ToLower(content), strings.ToLower(kw))
+	if idx == -1 {
+		return truncateStr(content, 180)
+	}
+	start := idx - 60
+	if start < 0 {
+		start = 0
+	} else {
+		for start < idx && content[start] != ' ' && content[start] != '\n' {
+			start++
+		}
+	}
+	end := idx + len(kw) + 140
+	if end > len(content) {
+		end = len(content)
+	} else {
+		for end > idx+len(kw) && content[end-1] != ' ' && content[end-1] != '\n' {
+			end--
+		}
+	}
+	return strings.TrimRight(strings.TrimSpace(content[start:end]), ",;:")
+}
+
+func stripHTML(html string) string {
+	reScript := regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
+	s := reScript.ReplaceAllString(html, " ")
+	reTag := regexp.MustCompile(`<[^>]+>`)
+	s = reTag.ReplaceAllString(s, " ")
+	reSpace := regexp.MustCompile(`\s+`)
+	return strings.TrimSpace(reSpace.ReplaceAllString(s, " "))
+}
+
+func containsStr(slice []string, target string) bool {
+	for _, s := range slice {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateStr(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
+}
