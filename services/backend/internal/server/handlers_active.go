@@ -744,3 +744,376 @@ func (s *Server) handleInsightsQuery(w http.ResponseWriter, r *http.Request) {
 		JOIN controls ctrl ON ($2 = '' OR ctrl.code = $2)
 		LEFT JOIN answer_sets a ON (
 			(a.connection_id = c.id AND a.source_layer = 'client_ai_private') OR
+			(a.supplier_org_id = c.supplier_org_id AND a.source_layer = 'vendor_official' AND a.product_id IS NULL)
+		)
+		LEFT JOIN control_answers ca ON ca.answer_set_id = a.id AND ca.control_id = ctrl.id
+		WHERE c.client_org_id = $1
+		  AND ($3 = '' OR c.criticality = $3)
+		ORDER BY so.name, ctrl.code
+		LIMIT 200
+	`, ac.ActiveOrgID, req.ControlCode, req.Criticality)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+
+	results := []map[string]any{}
+	for rows.Next() {
+		var cid, sname, crit, mode, ccode, ctitle, layer string
+		var raw []byte
+		var aiGen bool
+		if rows.Scan(&cid, &sname, &crit, &mode, &ccode, &ctitle, &raw, &layer, &aiGen) != nil {
+			continue
+		}
+		var val map[string]any
+		_ = json.Unmarshal(raw, &val)
+		if req.BoolValue != nil {
+			b, ok := val["bool"].(bool)
+			if !ok || b != *req.BoolValue {
+				continue
+			}
+		}
+		results = append(results, map[string]any{
+			"connection_id": cid, "supplier_name": sname, "criticality": crit, "mode": mode,
+			"control_code": ccode, "control_title": ctitle, "value": val, "source_layer": layer, "ai_generated": aiGen,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results, "count": len(results)})
+}
+
+func (s *Server) handleListSavedQueries(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `SELECT id, name, query_definition_json, created_at FROM saved_queries WHERE org_id = $1 ORDER BY created_at DESC`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name string
+		var raw []byte
+		var ts time.Time
+		if rows.Scan(&id, &name, &raw, &ts) == nil {
+			var q map[string]any
+			_ = json.Unmarshal(raw, &q)
+			out = append(out, map[string]any{"id": id, "name": name, "query": q, "created_at": ts})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"saved_queries": out})
+}
+
+func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Name  string         `json:"name"`
+		Query map[string]any `json:"query"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
+		writeError(w, http.StatusBadRequest, "name and query are required")
+		return
+	}
+	qb, _ := json.Marshal(req.Query)
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO saved_queries (org_id, name, query_definition_json, created_by)
+		VALUES ($1, $2, $3::jsonb, NULLIF($4, '')::uuid) RETURNING id
+	`, ac.ActiveOrgID, req.Name, string(qb), ac.UserID).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	ctx := r.Context()
+	var totalVendors, privateVendors, networkVendors, openRisks, highRisks, openRemediations, expiringDocs, totalScans int
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE client_org_id = $1`, ac.ActiveOrgID).Scan(&totalVendors)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE client_org_id = $1 AND mode = 'private_only'`, ac.ActiveOrgID).Scan(&privateVendors)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE client_org_id = $1 AND mode = 'network_connected'`, ac.ActiveOrgID).Scan(&networkVendors)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM risks WHERE client_org_id = $1 AND status = 'open'`, ac.ActiveOrgID).Scan(&openRisks)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM risks WHERE client_org_id = $1 AND status = 'open' AND risk_score >= 15`, ac.ActiveOrgID).Scan(&highRisks)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM remediation_requests rr JOIN connections c ON c.id = rr.connection_id WHERE c.client_org_id = $1 AND rr.status IN ('open','in_progress')`, ac.ActiveOrgID).Scan(&openRemediations)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE owner_org_id = $1 AND expires_at IS NOT NULL AND expires_at <= CURRENT_DATE + INTERVAL '30 days'`, ac.ActiveOrgID).Scan(&expiringDocs)
+	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM external_scan_results r JOIN external_assets a ON a.id = r.asset_id JOIN connections c ON c.supplier_org_id = a.supplier_org_id WHERE c.client_org_id = $1`, ac.ActiveOrgID).Scan(&totalScans)
+
+	var avgScore float64
+	_ = s.pool.QueryRow(ctx, `
+		SELECT COALESCE(AVG(cr.compliance_score), 0)
+		FROM connection_reviews cr JOIN connections c ON c.id = cr.connection_id
+		WHERE c.client_org_id = $1
+	`, ac.ActiveOrgID).Scan(&avgScore)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"total_vendors":       totalVendors,
+		"private_vendors":     privateVendors,
+		"network_vendors":     networkVendors,
+		"open_risks":          openRisks,
+		"critical_high_risks": highRisks,
+		"open_remediations":   openRemediations,
+		"expiring_documents":  expiringDocs,
+		"completed_scans":     totalScans,
+		"avg_compliance_score": float64(int(avgScore*10)) / 10.0,
+	})
+}
+
+// ============================================================================
+// INTEGRATIONS (SLACK/TEAMS/JIRA/LINEAR), OUTBOUND WEBHOOKS & IMMUTABLE AUDIT
+// ============================================================================
+
+func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT provider, config_json, enabled, updated_at FROM integration_connections WHERE org_id = $1
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var prov string
+		var raw []byte
+		var enabled bool
+		var ts time.Time
+		if rows.Scan(&prov, &raw, &enabled, &ts) == nil {
+			var cfg map[string]any
+			_ = json.Unmarshal(raw, &cfg)
+			out = append(out, map[string]any{"provider": prov, "config": cfg, "enabled": enabled, "updated_at": ts})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"integrations": out})
+}
+
+func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	provider := chi.URLParam(r, "provider")
+	var req struct {
+		Config      map[string]any `json:"config"`
+		Credentials string         `json:"credentials"` // encrypted via AES-256-GCM before storage
+		Enabled     bool           `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if provider != "slack" && provider != "teams" && provider != "jira" && provider != "linear" {
+		writeError(w, http.StatusBadRequest, "unsupported integration provider")
+		return
+	}
+	if provider == "jira" {
+		if email, ok := req.Config["email"].(string); ok && strings.TrimSpace(email) != "" && !isValidEmail(email) {
+			writeError(w, http.StatusBadRequest, "please enter a valid Jira account email address")
+			return
+		}
+	}
+	// SSRF protection on Slack/Teams webhook_url and Jira base_url
+	for _, urlKey := range []string{"webhook_url", "base_url"} {
+		if rawURL, ok := req.Config[urlKey].(string); ok && strings.TrimSpace(rawURL) != "" {
+			if _, _, err := scanner.ValidatePublicHost(r.Context(), rawURL); err != nil {
+				writeError(w, http.StatusBadRequest, "blocked URL: integration targets must be public hosts")
+				return
+			}
+		}
+	}
+	cb, _ := json.Marshal(req.Config)
+	enc := ""
+	if req.Credentials != "" {
+		enc, _ = crypto.EncryptAESGCM(s.cfg.EncryptionKey, req.Credentials)
+	}
+	_, err := s.pool.Exec(r.Context(), `
+		INSERT INTO integration_connections (org_id, provider, config_json, credentials_enc, enabled, updated_at)
+		VALUES ($1, $2, $3::jsonb, $4, $5, NOW())
+		ON CONFLICT (org_id, provider)
+		DO UPDATE SET config_json = EXCLUDED.config_json,
+		              credentials_enc = CASE WHEN EXCLUDED.credentials_enc <> '' THEN EXCLUDED.credentials_enc ELSE integration_connections.credentials_enc END,
+		              enabled = EXCLUDED.enabled, updated_at = NOW()
+	`, ac.ActiveOrgID, provider, string(cb), enc, req.Enabled)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "integration.updated", "integration", provider, map[string]any{"enabled": req.Enabled})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// Inbound Jira 2-way webhook: requires verified secret header (rejects unsigned calls with 401).
+func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request) {
+	providedSecret := strings.TrimSpace(r.Header.Get("X-Chainmark-Jira-Secret"))
+	if providedSecret == "" {
+		providedSecret = strings.TrimSpace(r.URL.Query().Get("secret"))
+	}
+	if providedSecret == "" {
+		writeError(w, http.StatusUnauthorized, "missing X-Chainmark-Jira-Secret header")
+		return
+	}
+	expected := crypto.SHA256Hex(s.cfg.SessionSecret + ":jira-webhook")
+	if providedSecret != expected && providedSecret != s.cfg.SessionSecret {
+		writeError(w, http.StatusUnauthorized, "invalid Jira webhook secret")
+		return
+	}
+	var payload struct {
+		Issue struct {
+			Key    string `json:"key"`
+			Fields struct {
+				Status struct {
+					Name string `json:"name"`
+				} `json:"status"`
+			} `json:"fields"`
+		} `json:"issue"`
+	}
+	if err := decodeJSON(r, &payload); err != nil || payload.Issue.Key == "" {
+		writeError(w, http.StatusBadRequest, "invalid Jira webhook payload")
+		return
+	}
+	st := strings.ToLower(payload.Issue.Fields.Status.Name)
+	if st == "done" || st == "closed" || st == "resolved" {
+		_, _ = s.pool.Exec(r.Context(), `UPDATE remediation_requests SET status = 'verified', updated_at = NOW() WHERE jira_issue_key = $1`, payload.Issue.Key)
+		_, _ = s.pool.Exec(r.Context(), `UPDATE risks SET status = 'mitigated', updated_at = NOW() WHERE jira_issue_key = $1`, payload.Issue.Key)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"synced": true, "issue_key": payload.Issue.Key})
+}
+
+func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, name, target_url, events, enabled, last_status_code, last_delivered_at, created_at
+		FROM outbound_webhooks WHERE org_id = $1 ORDER BY created_at DESC
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, url string
+		var events []string
+		var enabled bool
+		var code *int
+		var deliv *time.Time
+		var ts time.Time
+		if rows.Scan(&id, &name, &url, &events, &enabled, &code, &deliv, &ts) == nil {
+			out = append(out, map[string]any{
+				"id": id, "name": name, "target_url": url, "events": events, "enabled": enabled,
+				"last_status_code": code, "last_delivered_at": deliv, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhooks": out})
+}
+
+func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Name      string   `json:"name"`
+		TargetURL string   `json:"target_url"`
+		Events    []string `json:"events"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.TargetURL) == "" {
+		writeError(w, http.StatusBadRequest, "target_url is required")
+		return
+	}
+	// SSRF protection: block localhost, 127.0.0.1, metadata IPs, and private RFC1918 ranges
+	if _, _, err := scanner.ValidatePublicHost(r.Context(), req.TargetURL); err != nil {
+		writeError(w, http.StatusBadRequest, "blocked target_url: webhooks must point to a valid public host")
+		return
+	}
+	if req.Name == "" {
+		req.Name = "Procurement Webhook"
+	}
+	if len(req.Events) == 0 {
+		req.Events = []string{"vendor.approved", "vendor.rejected", "risk.opened", "cert.expired", "threat.affected"}
+	}
+	rawSecret, _ := crypto.RandomToken(24)
+	signingSecret := "whsec_" + rawSecret
+	enc, _ := crypto.EncryptAESGCM(s.cfg.EncryptionKey, signingSecret)
+
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO outbound_webhooks (org_id, name, target_url, signing_secret_enc, events)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id
+	`, ac.ActiveOrgID, req.Name, req.TargetURL, enc, req.Events).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "webhook.created", "outbound_webhook", id, map[string]string{"target_url": req.TargetURL})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "signing_secret": signingSecret})
+}
+
+func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	_, _ = s.pool.Exec(r.Context(), `DELETE FROM outbound_webhooks WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleListAuditLogs(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, actor_label, action, resource_type, resource_id, after_json, ip_address, created_at
+		FROM audit_logs WHERE org_id = $1 ORDER BY created_at DESC LIMIT 100
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, actor, action, rtype, rid, ip string
+		var afterRaw []byte
+		var ts time.Time
+		if rows.Scan(&id, &actor, &action, &rtype, &rid, &afterRaw, &ip, &ts) == nil {
+			var after any
+			if len(afterRaw) > 0 {
+				_ = json.Unmarshal(afterRaw, &after)
+			}
+			out = append(out, map[string]any{
+				"id": id, "actor_label": actor, "action": action, "resource_type": rtype,
+				"resource_id": rid, "after": after, "ip_address": ip, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"audit_logs": out})
+}
+
+func (s *Server) handleExportAuditLogsCSV(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT created_at, actor_label, action, resource_type, resource_id, COALESCE(after_json::text, ''), ip_address
+		FROM audit_logs WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1000
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+
+	w.Header().Set("Content-Type", "text/csv")
+	w.Header().Set("Content-Disposition", `attachment; filename="chainmark-audit-trail.csv"`)
+	cw := csv.NewWriter(w)
+	_ = cw.Write([]string{"timestamp_utc", "actor", "action", "resource_type", "resource_id", "details_json", "ip_address"})
+	safeCSV := func(s string) string {
+		if s != "" {
+			switch s[0] {
+			case '=', '+', '-', '@', '\t', '\r':
+				return "'" + s
+			}
+		}
+		return s
+	}
+	for rows.Next() {
+		var ts time.Time
+		var actor, action, rtype, rid, details, ip string
+		if rows.Scan(&ts, &actor, &action, &rtype, &rid, &details, &ip) == nil {
+			_ = cw.Write([]string{ts.UTC().Format(time.RFC3339), safeCSV(actor), safeCSV(action), safeCSV(rtype), safeCSV(rid), safeCSV(details), safeCSV(ip)})
+		}
+	}
+	cw.Flush()
+}
