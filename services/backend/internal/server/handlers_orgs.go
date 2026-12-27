@@ -212,3 +212,218 @@ func (s *Server) handleUpdateOrgUserRole(w http.ResponseWriter, r *http.Request)
 
 // Searches ONLY public/network organisations (never leaks another client's silent private vendor pages).
 func (s *Server) handleSearchNetworkOrgs(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("q")))
+	domain := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("domain")))
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, name, COALESCE(primary_domain, ''), COALESCE(industry, ''), COALESCE(trust_centre_url, '')
+		FROM organisations
+		WHERE is_private_record = FALSE
+		  AND ($1 = '' OR LOWER(name) LIKE '%' || $1 || '%' OR normalized_name LIKE '%' || $1 || '%')
+		  AND ($2 = '' OR LOWER(COALESCE(primary_domain, '')) LIKE '%' || $2 || '%')
+		ORDER BY name LIMIT 25
+	`, q, domain)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, dom, ind, tc string
+		if rows.Scan(&id, &name, &dom, &ind, &tc) == nil {
+			out = append(out, map[string]any{"id": id, "name": name, "primary_domain": dom, "industry": ind, "trust_centre_url": tc})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"organisations": out})
+}
+
+// MODE A: Silent Private Vendor Page — strictly isolated to Client org, sends ZERO emails.
+func (s *Server) handleCreatePrivateVendor(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Name           string `json:"name"`
+		Domain         string `json:"domain"`
+		Industry       string `json:"industry"`
+		Criticality    string `json:"criticality"`
+		TrustCentreURL string `json:"trust_centre_url"`
+		PolicyID       string `json:"policy_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" || len(req.Name) > 120 {
+		writeError(w, http.StatusBadRequest, "vendor name (1-120 characters) is required")
+		return
+	}
+	if req.Criticality == "" {
+		req.Criticality = "medium"
+	}
+	if req.Criticality != "critical" && req.Criticality != "high" && req.Criticality != "medium" && req.Criticality != "low" {
+		writeError(w, http.StatusBadRequest, "criticality must be critical, high, medium, or low")
+		return
+	}
+	norm := normalizeOrgName(req.Name)
+	slug := fmt.Sprintf("priv-%s-%d", norm, time.Now().UnixNano()%1000000)
+
+	var supplierID string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO organisations (name, slug, normalized_name, primary_domain, industry, org_type, is_verified_client, is_private_record, private_owner_org_id, trust_centre_url)
+		VALUES ($1, $2, $3, NULLIF($4, ''), COALESCE(NULLIF($5, ''), 'Technology'), 'supplier', FALSE, TRUE, $6, NULLIF($7, ''))
+		RETURNING id
+	`, req.Name, slug, norm, strings.ToLower(strings.TrimSpace(req.Domain)), req.Industry, ac.ActiveOrgID, strings.TrimSpace(req.TrustCentreURL)).Scan(&supplierID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+
+	if req.PolicyID == "" {
+		_ = s.pool.QueryRow(r.Context(), `SELECT id FROM policies WHERE client_org_id = $1 ORDER BY is_default DESC, created_at LIMIT 1`, ac.ActiveOrgID).Scan(&req.PolicyID)
+	}
+
+	var connID string
+	err = s.pool.QueryRow(r.Context(), `
+		INSERT INTO connections (client_org_id, supplier_org_id, mode, criticality, policy_id, next_review_due_at)
+		VALUES ($1, $2, 'private_only', $3, NULLIF($4, '')::uuid, NOW() + INTERVAL '365 days')
+		RETURNING id
+	`, ac.ActiveOrgID, supplierID, req.Criticality, req.PolicyID).Scan(&connID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+
+	// Register domain for live outside-in scanning (no email sent!)
+	if dom := strings.ToLower(strings.TrimSpace(req.Domain)); dom != "" {
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO external_assets (supplier_org_id, asset_type, value, status, discovery_status)
+			VALUES ($1, 'domain', $2, 'active', 'verified') ON CONFLICT DO NOTHING
+		`, supplierID, dom)
+	}
+
+	// Automatically fetch Trust Centre if URL was provided
+	if tc := strings.TrimSpace(req.TrustCentreURL); tc != "" {
+		_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskTrustCentre, "default", map[string]string{
+			"supplier_org_id": supplierID,
+			"url":             tc,
+		})
+	}
+
+	// Check if a matching public network org already exists (just as a helpful non-intrusive hint)
+	var possibleMatchID, possibleMatchName string
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT id, name FROM organisations
+		WHERE is_private_record = FALSE AND (normalized_name = $1 OR ($2 <> '' AND primary_domain = $2))
+		LIMIT 1
+	`, norm, strings.ToLower(strings.TrimSpace(req.Domain))).Scan(&possibleMatchID, &possibleMatchName)
+
+	s.auditLog(r, "vendor.private_created", "connection", connID, map[string]any{
+		"supplier_name": req.Name, "mode": "private_only", "emails_sent": 0,
+	})
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"connection_id":   connID,
+		"supplier_org_id": supplierID,
+		"mode":            "private_only",
+		"emails_sent":     0,
+		"network_hint":    map[string]string{"id": possibleMatchID, "name": possibleMatchName},
+	})
+}
+
+// MODE B: Explicit Network Invite / Connect — verified clients only, Redis cooldown, vendor must approve.
+func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		ExistingSupplierID string `json:"existing_supplier_id"`
+		Name               string `json:"name"`
+		Domain             string `json:"domain"`
+		InviteEmail        string `json:"invite_email"`
+		Criticality        string `json:"criticality"`
+		PolicyID           string `json:"policy_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Criticality == "" {
+		req.Criticality = "medium"
+	}
+
+	// Anti-spam check 1: Client must be verified
+	var isVerified bool
+	var clientName string
+	_ = s.pool.QueryRow(r.Context(), `SELECT is_verified_client, name FROM organisations WHERE id = $1`, ac.ActiveOrgID).Scan(&isVerified, &clientName)
+	if !isVerified {
+		writeError(w, http.StatusForbidden, "only verified client organisations can send vendor network invites")
+		return
+	}
+
+	// Anti-spam check 2: validate email + 72-hour Redis cooldown per (client, email)
+	req.InviteEmail = strings.TrimSpace(strings.ToLower(req.InviteEmail))
+	if req.InviteEmail != "" && !isValidEmail(req.InviteEmail) {
+		writeError(w, http.StatusBadRequest, "please provide a valid vendor invite email")
+		return
+	}
+	if req.InviteEmail != "" && !s.dispatcher.CheckInviteCooldown(r.Context(), ac.ActiveOrgID, req.InviteEmail) {
+		writeError(w, http.StatusTooManyRequests, "invite cooldown active: cannot re-invite the same vendor email within 72 hours")
+		return
+	}
+
+	supplierID := req.ExistingSupplierID
+	duplicateHint := ""
+
+	if supplierID == "" {
+		if strings.TrimSpace(req.Name) == "" || len(req.Name) > 120 {
+			writeError(w, http.StatusBadRequest, "existing_supplier_id or vendor name (1-120 chars) is required")
+			return
+		}
+		norm := normalizeOrgName(req.Name)
+		dom := strings.ToLower(strings.TrimSpace(req.Domain))
+
+		// Safe identity matching:
+		// 1) If invite_email belongs to a registered Chainmark user, match THEIR organisation accurately.
+		// 2) Otherwise only match an existing public org by exact normalized name (or non-generic corporate domain + matching name).
+		var existingID, existingName string
+		if req.InviteEmail != "" {
+			_ = s.pool.QueryRow(r.Context(), `
+				SELECT o.id, o.name
+				FROM users u
+				JOIN org_memberships m ON m.user_id = u.id
+				JOIN organisations o ON o.id = m.org_id
+				WHERE u.email = $1 AND o.is_private_record = FALSE AND o.id <> $2
+				ORDER BY m.created_at LIMIT 1
+			`, req.InviteEmail, ac.ActiveOrgID).Scan(&existingID, &existingName)
+		}
+		if existingID == "" {
+			genericDomains := map[string]bool{
+				"gmail.com": true, "googlemail.com": true, "outlook.com": true, "hotmail.com": true,
+				"yahoo.com": true, "icloud.com": true, "proton.me": true, "protonmail.com": true,
+				"github.com": true, "example.com": true, "example.org": true, "example.net": true,
+			}
+			safeDom := dom
+			if genericDomains[safeDom] {
+				safeDom = ""
+			}
+			_ = s.pool.QueryRow(r.Context(), `
+				SELECT id, name FROM organisations
+				WHERE is_private_record = FALSE AND id <> $3
+				  AND (
+				      normalized_name = $1 OR
+				      ($2 <> '' AND primary_domain = $2 AND (normalized_name LIKE $1 || '%' OR $1 LIKE normalized_name || '%'))
+				  )
+				LIMIT 1
+			`, norm, safeDom, ac.ActiveOrgID).Scan(&existingID, &existingName)
+		}
+
+		if existingID != "" {
+			supplierID = existingID
+			duplicateHint = fmt.Sprintf("Matched existing network organisation '%s'", existingName)
+		} else {
+			slug := fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
+			err := s.pool.QueryRow(r.Context(), `
+				INSERT INTO organisations (name, slug, normalized_name, primary_domain, org_type, is_verified_client, is_private_record)
+				VALUES ($1, $2, $3, NULLIF($4, ''), 'supplier', FALSE, FALSE)
+				RETURNING id
+			`, req.Name, slug, norm, dom).Scan(&supplierID)
+			if err != nil {
+				writeServerError(w, err, "failed to create supplier record")
+				return
+			}
+			if dom != "" {
+				_, _ = s.pool.Exec(r.Context(), `
+					INSERT INTO external_assets (supplier_org_id, asset_type, value, status, discovery_status)
