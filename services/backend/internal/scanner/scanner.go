@@ -147,3 +147,152 @@ func scanTLS(ctx context.Context, host string) ScanResultItem {
 	findings["expires_at"] = leaf.NotAfter.UTC().Format(time.RFC3339)
 	findings["days_until_expiry"] = daysLeft
 	findings["expired"] = daysLeft <= 0
+
+	grade := "A"
+	tlsValid := true
+	if daysLeft <= 0 {
+		grade = "F"
+		tlsValid = false
+	} else if state.Version < tls.VersionTLS12 {
+		grade = "D"
+		tlsValid = false
+	} else if daysLeft < 14 {
+		grade = "C"
+	} else if daysLeft < 30 || state.Version == tls.VersionTLS12 {
+		grade = "B"
+	}
+	findings["tls_valid"] = tlsValid
+	return ScanResultItem{ScanType: "tls", Grade: grade, Findings: findings}
+}
+
+func tlsVersionName(v uint16) string {
+	switch v {
+	case tls.VersionTLS13:
+		return "TLS 1.3"
+	case tls.VersionTLS12:
+		return "TLS 1.2"
+	case tls.VersionTLS11:
+		return "TLS 1.1"
+	case tls.VersionTLS10:
+		return "TLS 1.0"
+	default:
+		return "Unknown"
+	}
+}
+
+func scanHTTPHeaders(ctx context.Context, host string) ScanResultItem {
+	findings := map[string]any{"host": host, "http_headers_strong": false}
+	client := &http.Client{
+		Timeout: 6 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			return nil
+		},
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host, nil)
+	req.Header.Set("User-Agent", "Chainmark-ExternalScanner/1.0")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		findings["error"] = err.Error()
+		return ScanResultItem{ScanType: "http_headers", Grade: "F", Findings: findings}
+	}
+	defer resp.Body.Close()
+
+	checks := []string{
+		"Strict-Transport-Security",
+		"Content-Security-Policy",
+		"X-Frame-Options",
+		"X-Content-Type-Options",
+		"Referrer-Policy",
+	}
+	present := map[string]bool{}
+	score := 0
+	for _, h := range checks {
+		v := resp.Header.Get(h)
+		ok := strings.TrimSpace(v) != ""
+		present[h] = ok
+		if ok {
+			score++
+		}
+	}
+	findings["status_code"] = resp.StatusCode
+	findings["headers_present"] = present
+	findings["headers_score"] = fmt.Sprintf("%d/%d", score, len(checks))
+	findings["http_headers_strong"] = present["Strict-Transport-Security"] && score >= 3
+
+	grade := "F"
+	switch {
+	case score == 5:
+		grade = "A"
+	case score == 4:
+		grade = "B"
+	case score == 3:
+		grade = "C"
+	case score >= 1:
+		grade = "D"
+	}
+	return ScanResultItem{ScanType: "http_headers", Grade: grade, Findings: findings}
+}
+
+func scanDNSEmail(ctx context.Context, host string) ScanResultItem {
+	findings := map[string]any{
+		"host":           host,
+		"spf_present":    false,
+		"dmarc_present":  false,
+		"dmarc_policy":   "none",
+		"dmarc_enforced": false,
+		"caa_present":    false,
+	}
+
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	txts, err := net.DefaultResolver.LookupTXT(lookupCtx, host)
+	if err == nil {
+		for _, t := range txts {
+			lt := strings.ToLower(t)
+			if strings.HasPrefix(lt, "v=spf1") {
+				findings["spf_present"] = true
+				findings["spf_record"] = t
+				findings["spf_strict"] = strings.Contains(lt, "-all") || strings.Contains(lt, "~all")
+			}
+		}
+	}
+
+	dmarcTxts, err := net.DefaultResolver.LookupTXT(lookupCtx, "_dmarc."+host)
+	dmarcPolicy := "missing"
+	if err == nil {
+		for _, t := range dmarcTxts {
+			lt := strings.ToLower(t)
+			if strings.HasPrefix(lt, "v=dmarc1") {
+				findings["dmarc_present"] = true
+				findings["dmarc_record"] = t
+				switch {
+				case strings.Contains(lt, "p=reject"):
+					dmarcPolicy = "reject"
+				case strings.Contains(lt, "p=quarantine"):
+					dmarcPolicy = "quarantine"
+				case strings.Contains(lt, "p=none"):
+					dmarcPolicy = "none"
+				}
+			}
+		}
+	}
+	findings["dmarc_policy"] = dmarcPolicy
+	dmarcEnforced := dmarcPolicy == "reject" || dmarcPolicy == "quarantine"
+	findings["dmarc_enforced"] = dmarcEnforced
+
+	mxs, err := net.DefaultResolver.LookupMX(lookupCtx, host)
+	if err == nil {
+		findings["mx_count"] = len(mxs)
+	}
+
+	spfOK, _ := findings["spf_present"].(bool)
+	grade := "F"
+	switch {
+	case spfOK && dmarcPolicy == "reject":
+		grade = "A"
+	case spfOK && dmarcPolicy == "quarantine":
