@@ -427,3 +427,218 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 			if dom != "" {
 				_, _ = s.pool.Exec(r.Context(), `
 					INSERT INTO external_assets (supplier_org_id, asset_type, value, status, discovery_status)
+					VALUES ($1, 'domain', $2, 'active', 'verified') ON CONFLICT DO NOTHING
+				`, supplierID, dom)
+			}
+		}
+	}
+
+	// Check if vendor previously blocked this client
+	var existingMode string
+	_ = s.pool.QueryRow(r.Context(), `SELECT mode FROM connections WHERE client_org_id = $1 AND supplier_org_id = $2 AND product_id IS NULL`, ac.ActiveOrgID, supplierID).Scan(&existingMode)
+	if existingMode == "blocked" {
+		writeError(w, http.StatusForbidden, "this vendor has blocked connection requests from your organisation")
+		return
+	}
+
+	if req.PolicyID == "" {
+		_ = s.pool.QueryRow(r.Context(), `SELECT id FROM policies WHERE client_org_id = $1 ORDER BY is_default DESC, created_at LIMIT 1`, ac.ActiveOrgID).Scan(&req.PolicyID)
+	}
+
+	var connID string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO connections (client_org_id, supplier_org_id, mode, criticality, policy_id, invite_email, invited_at, next_review_due_at)
+		VALUES ($1, $2, 'network_invited', $3, NULLIF($4, '')::uuid, NULLIF($5, ''), NOW(), NOW() + INTERVAL '365 days')
+		ON CONFLICT (client_org_id, supplier_org_id) WHERE product_id IS NULL
+		DO UPDATE SET mode = 'network_invited', invite_email = EXCLUDED.invite_email, invited_at = NOW(), updated_at = NOW()
+		RETURNING id
+	`, ac.ActiveOrgID, supplierID, req.Criticality, req.PolicyID, req.InviteEmail).Scan(&connID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+
+	if req.InviteEmail != "" {
+		_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskSendEmail, "critical", integrations.EmailPayload{
+			To:      req.InviteEmail,
+			Subject: fmt.Sprintf("%s requested your Chainmark security profile", clientName),
+			HTML:    fmt.Sprintf("<p><strong>%s</strong> has invited your organisation to share your standardized security profile on Chainmark. <a href='%s/dashboard'>Review & Approve Request</a></p>", clientName, s.cfg.AppURL),
+		})
+	}
+
+	s.auditLog(r, "vendor.network_invited", "connection", connID, map[string]any{"supplier_org_id": supplierID, "invite_email": req.InviteEmail})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"connection_id":   connID,
+		"supplier_org_id": supplierID,
+		"mode":            "network_invited",
+		"duplicate_hint":  duplicateHint,
+	})
+}
+
+func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	side := r.URL.Query().Get("side") // "client" (default) or "supplier"
+
+	var query string
+	if side == "supplier" {
+		query = `
+			SELECT c.id, c.client_org_id, co.name, COALESCE(co.primary_domain, ''), c.supplier_org_id, so.name,
+			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default'),
+			       c.invite_email, c.next_review_due_at, c.created_at
+			FROM connections c
+			JOIN organisations co ON co.id = c.client_org_id
+			JOIN organisations so ON so.id = c.supplier_org_id
+			LEFT JOIN products pr ON pr.id = c.product_id
+			LEFT JOIN policies p ON p.id = c.policy_id
+			WHERE c.supplier_org_id = $1 AND c.mode <> 'private_only'
+			ORDER BY c.created_at DESC
+		`
+	} else {
+		query = `
+			SELECT c.id, c.client_org_id, co.name, COALESCE(so.primary_domain, ''), c.supplier_org_id, so.name,
+			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default'),
+			       c.invite_email, c.next_review_due_at, c.created_at
+			FROM connections c
+			JOIN organisations co ON co.id = c.client_org_id
+			JOIN organisations so ON so.id = c.supplier_org_id
+			LEFT JOIN products pr ON pr.id = c.product_id
+			LEFT JOIN policies p ON p.id = c.policy_id
+			WHERE c.client_org_id = $1
+			ORDER BY c.created_at DESC
+		`
+	}
+
+	rows, err := s.pool.Query(r.Context(), query, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, clientID, clientName, domain, supplierID, supplierName, prodName, mode, crit, polName string
+		var prodID, polID, invEmail *string
+		var nextDue *time.Time
+		var createdAt time.Time
+		if rows.Scan(&id, &clientID, &clientName, &domain, &supplierID, &supplierName, &prodID, &prodName, &mode, &crit, &polID, &polName, &invEmail, &nextDue, &createdAt) == nil {
+			out = append(out, map[string]any{
+				"id": id, "client_org_id": clientID, "client_name": clientName,
+				"supplier_org_id": supplierID, "supplier_name": supplierName, "domain": domain,
+				"product_id": prodID, "product_name": prodName,
+				"mode": mode, "criticality": crit, "policy_id": polID, "policy_name": polName,
+				"invite_email": invEmail, "next_review_due_at": nextDue, "created_at": createdAt,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connections": out})
+}
+
+func (s *Server) handleGetConnection(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var clientID, supplierID, supplierName, domain, tcURL, mode, crit, notes string
+	var prodID, polID *string
+	var nextDue *time.Time
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT c.client_org_id, c.supplier_org_id, so.name, COALESCE(so.primary_domain, ''), COALESCE(so.trust_centre_url, ''),
+		       c.product_id, c.mode, c.criticality, c.policy_id, c.client_notes, c.next_review_due_at
+		FROM connections c
+		JOIN organisations so ON so.id = c.supplier_org_id
+		WHERE c.id = $1 AND (c.client_org_id = $2 OR (c.supplier_org_id = $2 AND c.mode <> 'private_only'))
+	`, id, ac.ActiveOrgID).Scan(&clientID, &supplierID, &supplierName, &domain, &tcURL, &prodID, &mode, &crit, &polID, &notes, &nextDue)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "connection not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": id, "client_org_id": clientID, "supplier_org_id": supplierID,
+		"supplier_name": supplierName, "domain": domain, "trust_centre_url": tcURL,
+		"product_id": prodID, "mode": mode, "criticality": crit, "policy_id": polID,
+		"client_notes": notes, "next_review_due_at": nextDue,
+	})
+}
+
+func (s *Server) handleUpdateConnection(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Criticality *string `json:"criticality"`
+		PolicyID    *string `json:"policy_id"`
+		ProductID   *string `json:"product_id"`
+		ClientNotes *string `json:"client_notes"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Criticality != nil {
+		c := *req.Criticality
+		if c != "critical" && c != "high" && c != "medium" && c != "low" {
+			writeError(w, http.StatusBadRequest, "criticality must be critical, high, medium, or low")
+			return
+		}
+	}
+	_, err := s.pool.Exec(r.Context(), `
+		UPDATE connections SET
+			criticality = COALESCE($1, criticality),
+			policy_id = COALESCE(NULLIF($2, '')::uuid, policy_id),
+			product_id = COALESCE(NULLIF($3, '')::uuid, product_id),
+			client_notes = COALESCE($4, client_notes),
+			updated_at = NOW()
+		WHERE id = $5 AND client_org_id = $6
+	`, req.Criticality, req.PolicyID, req.ProductID, req.ClientNotes, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "connection.updated", "connection", id, req)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleRespondConnection(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Decision string `json:"decision"` // approve, decline, block
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	newMode := ""
+	switch req.Decision {
+	case "approve":
+		newMode = "network_connected"
+	case "decline":
+		newMode = "declined"
+	case "block":
+		newMode = "blocked"
+	default:
+		writeError(w, http.StatusBadRequest, "decision must be approve, decline, or block")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE connections SET mode = $1, approved_at = CASE WHEN $1 = 'network_connected' THEN NOW() ELSE approved_at END, updated_at = NOW()
+		WHERE id = $2 AND supplier_org_id = $3
+	`, newMode, id, ac.ActiveOrgID)
+	if err != nil || tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "connection request not found")
+		return
+	}
+	s.auditLog(r, "connection.responded", "connection", id, map[string]string{"mode": newMode})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "mode": newMode})
+}
+
+func (s *Server) handleUpgradePrivateToNetwork(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		NetworkSupplierOrgID string `json:"network_supplier_org_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.NetworkSupplierOrgID == "" {
+		writeError(w, http.StatusBadRequest, "network_supplier_org_id is required")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `
+		UPDATE connections SET supplier_org_id = $1, mode = 'network_invited', invited_at = NOW(), updated_at = NOW()
