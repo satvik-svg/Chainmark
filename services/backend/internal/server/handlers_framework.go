@@ -203,3 +203,208 @@ func (s *Server) handleGetOrCreateOfficialAnswerSet(w http.ResponseWriter, r *ht
 	answers := map[string]any{}
 	aRows, _ := s.pool.Query(r.Context(), `
 		SELECT control_id, value_json, expiry_date, performed_date, notes
+		FROM control_answers WHERE answer_set_id = $1
+	`, asID)
+	if aRows != nil {
+		defer aRows.Close()
+		for aRows.Next() {
+			var cid, notes string
+			var valRaw []byte
+			var exp, perf *time.Time
+			if aRows.Scan(&cid, &valRaw, &exp, &perf, &notes) == nil {
+				var val map[string]any
+				_ = json.Unmarshal(valRaw, &val)
+				item := map[string]any{"value": val, "notes": notes}
+				if exp != nil {
+					item["expiry_date"] = exp.Format("2006-01-02")
+				}
+				if perf != nil {
+					item["performed_date"] = perf.Format("2006-01-02")
+				}
+				answers[cid] = item
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"answer_set_id": asID,
+		"product_id":    productID,
+		"scoping":       scoping,
+		"answers":       answers,
+	})
+}
+
+func (s *Server) handleSaveScopingAnswers(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	asID := chi.URLParam(r, "id")
+	if !s.canEditAnswerSet(r, asID, ac.ActiveOrgID) {
+		writeError(w, http.StatusForbidden, "strict 2-layer isolation: you cannot edit another organisation's official profile")
+		return
+	}
+	var req struct {
+		Answers map[string]bool `json:"answers"` // keyed by scoping_question_id or code
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	for key, val := range req.Answers {
+		var sqID string
+		if err := s.pool.QueryRow(r.Context(), `SELECT id FROM scoping_questions WHERE id::text = $1 OR code = $1 LIMIT 1`, key).Scan(&sqID); err != nil {
+			continue
+		}
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO scoping_answers (answer_set_id, scoping_question_id, answer_bool, updated_at)
+			VALUES ($1, $2, $3, NOW())
+			ON CONFLICT (answer_set_id, scoping_question_id) DO UPDATE SET answer_bool = EXCLUDED.answer_bool, updated_at = NOW()
+		`, asID, sqID, val)
+	}
+	s.auditLog(r, "assessment.scoping_updated", "answer_set", asID, req.Answers)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+
+func (s *Server) handleSaveControlAnswers(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	asID := chi.URLParam(r, "id")
+	if !s.canEditAnswerSet(r, asID, ac.ActiveOrgID) {
+		writeError(w, http.StatusForbidden, "strict 2-layer isolation: only the owning vendor can edit its official profile")
+		return
+	}
+	var req struct {
+		Answers []struct {
+			ControlID     string         `json:"control_id"`
+			Value         map[string]any `json:"value"`
+			ExpiryDate    *string        `json:"expiry_date"`
+			PerformedDate *string        `json:"performed_date"`
+			Notes         string         `json:"notes"`
+		} `json:"answers"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	saved := 0
+	for _, a := range req.Answers {
+		valBytes, _ := json.Marshal(a.Value)
+		var exp, perf any
+		if a.ExpiryDate != nil && *a.ExpiryDate != "" {
+			exp = *a.ExpiryDate
+		}
+		if a.PerformedDate != nil && *a.PerformedDate != "" {
+			perf = *a.PerformedDate
+		}
+		_, err := s.pool.Exec(r.Context(), `
+			INSERT INTO control_answers (answer_set_id, control_id, value_json, expiry_date, performed_date, notes, updated_by, updated_at)
+			VALUES ($1, $2, $3::jsonb, $4, $5, $6, NULLIF($7, '')::uuid, NOW())
+			ON CONFLICT (answer_set_id, control_id)
+			DO UPDATE SET value_json = EXCLUDED.value_json, expiry_date = EXCLUDED.expiry_date,
+			              performed_date = EXCLUDED.performed_date, notes = EXCLUDED.notes,
+			              ai_generated = FALSE, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+		`, asID, a.ControlID, string(valBytes), exp, perf, a.Notes, ac.UserID)
+		if err == nil {
+			saved++
+		}
+	}
+	s.auditLog(r, "assessment.answers_saved", "answer_set", asID, map[string]int{"saved_count": saved})
+	writeJSON(w, http.StatusOK, map[string]any{"saved_count": saved})
+}
+
+func (s *Server) canEditAnswerSet(r *http.Request, answerSetID, activeOrgID string) bool {
+	var ok bool
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(
+			SELECT 1 FROM answer_sets a
+			LEFT JOIN connections c ON c.id = a.connection_id
+			WHERE a.id = $1 AND (
+				(a.source_layer = 'vendor_official' AND a.supplier_org_id = $2) OR
+				(a.source_layer = 'client_ai_private' AND c.client_org_id = $2)
+			)
+		)
+	`, answerSetID, activeOrgID).Scan(&ok)
+	return ok
+}
+
+func (s *Server) handleGetConnectionCompliance(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+	var allowed bool
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM connections WHERE id = $1 AND (client_org_id = $2 OR (supplier_org_id = $2 AND mode = 'network_connected')))
+	`, connID, ac.ActiveOrgID).Scan(&allowed)
+	if !allowed {
+		writeError(w, http.StatusForbidden, "connection access denied")
+		return
+	}
+	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT p.id, p.name, p.description, p.is_default, p.created_at,
+		       (SELECT count(*) FROM policy_rules pr WHERE pr.policy_id = p.id) AS rule_count,
+		       (SELECT count(*) FROM connections c WHERE c.policy_id = p.id) AS vendor_count
+		FROM policies p WHERE p.client_org_id = $1 ORDER BY p.is_default DESC, p.created_at DESC
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, desc string
+		var def bool
+		var ts time.Time
+		var rc, vc int
+		if rows.Scan(&id, &name, &desc, &def, &ts, &rc, &vc) == nil {
+			// Load rules
+			rRows, _ := s.pool.Query(r.Context(), `SELECT control_id, is_required, threshold_json, severity FROM policy_rules WHERE policy_id = $1`, id)
+			rules := []map[string]any{}
+			if rRows != nil {
+				for rRows.Next() {
+					var cid, sev string
+					var req bool
+					var thrRaw []byte
+					if rRows.Scan(&cid, &req, &thrRaw, &sev) == nil {
+						var thr map[string]any
+						_ = json.Unmarshal(thrRaw, &thr)
+						rules = append(rules, map[string]any{"control_id": cid, "is_required": req, "threshold": thr, "severity": sev})
+					}
+				}
+				rRows.Close()
+			}
+			out = append(out, map[string]any{
+				"id": id, "name": name, "description": desc, "is_default": def,
+				"rule_count": rc, "vendor_count": vc, "rules": rules, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"policies": out})
+}
+
+func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		IsDefault   bool   `json:"is_default"`
+		Rules       []struct {
+			ControlID  string         `json:"control_id"`
+			IsRequired bool           `json:"is_required"`
+			Threshold  map[string]any `json:"threshold"`
+			Severity   string         `json:"severity"`
+		} `json:"rules"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" || len(req.Name) > 120 {
+		writeError(w, http.StatusBadRequest, "policy name (1-120 characters) is required")
+		return
+	}
+	for _, rl := range req.Rules {
+		if errMsg := validatePolicyThreshold(rl.Threshold); errMsg != "" {
