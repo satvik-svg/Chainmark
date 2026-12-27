@@ -330,3 +330,169 @@ func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var enc string
+	if err := s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&enc); err != nil || enc == "" {
+		writeError(w, http.StatusBadRequest, "MFA setup not initiated")
+		return
+	}
+	secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, enc)
+	if err != nil || !totp.Validate(req.Code, secret) {
+		writeError(w, http.StatusUnauthorized, "invalid 6-digit TOTP code")
+		return
+	}
+	_, _ = s.pool.Exec(r.Context(), `UPDATE users SET mfa_enabled = TRUE WHERE id = $1`, ac.UserID)
+	_, _ = s.pool.Exec(r.Context(), `UPDATE sessions SET mfa_verified = TRUE WHERE id = $1`, ac.SessionID)
+	s.auditLog(r, "auth.mfa_enabled", "user", ac.UserID, map[string]bool{"mfa_enabled": true})
+	writeJSON(w, http.StatusOK, map[string]bool{"mfa_enabled": true})
+}
+
+func (s *Server) handleMFAChallenge(w http.ResponseWriter, r *http.Request) {
+	s.handleMFAVerify(w, r)
+}
+
+func (s *Server) handleGetSSOConfig(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var provider, defaultRole, issuer, clientID string
+	var enforced bool
+	var domains []string
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT provider, enforced, default_role, issuer_or_metadata, COALESCE(client_id, ''), allowed_domains
+		FROM org_sso_configs WHERE org_id = $1
+	`, ac.ActiveOrgID).Scan(&provider, &enforced, &defaultRole, &issuer, &clientID, &domains)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":         true,
+		"provider":           provider,
+		"enforced":           enforced,
+		"default_role":       defaultRole,
+		"issuer_or_metadata": issuer,
+		"client_id":          clientID,
+		"allowed_domains":    domains,
+	})
+}
+
+func (s *Server) handleUpsertSSOConfig(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Provider         string   `json:"provider"`
+		Enforced         bool     `json:"enforced"`
+		DefaultRole      string   `json:"default_role"`
+		IssuerOrMetadata string   `json:"issuer_or_metadata"`
+		ClientID         string   `json:"client_id"`
+		ClientSecret     string   `json:"client_secret"`
+		AllowedDomains   []string `json:"allowed_domains"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Provider == "" {
+		req.Provider = "oidc"
+	}
+	if req.Provider != "oidc" && req.Provider != "saml" {
+		writeError(w, http.StatusBadRequest, "provider must be oidc or saml")
+		return
+	}
+	if req.DefaultRole == "" {
+		req.DefaultRole = "analyst"
+	}
+	if req.DefaultRole != "admin" && req.DefaultRole != "analyst" && req.DefaultRole != "viewer" {
+		writeError(w, http.StatusBadRequest, "default_role must be admin, analyst, or viewer")
+		return
+	}
+	if strings.TrimSpace(req.IssuerOrMetadata) == "" {
+		writeError(w, http.StatusBadRequest, "issuer_or_metadata URL is required")
+		return
+	}
+	if req.AllowedDomains == nil {
+		req.AllowedDomains = []string{}
+	}
+	var secretEnc string
+	if req.ClientSecret != "" {
+		secretEnc, _ = crypto.EncryptAESGCM(s.cfg.EncryptionKey, req.ClientSecret)
+	}
+	_, err := s.pool.Exec(r.Context(), `
+		INSERT INTO org_sso_configs (org_id, provider, enforced, default_role, issuer_or_metadata, client_id, client_secret_enc, allowed_domains, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, NOW())
+		ON CONFLICT (org_id) DO UPDATE SET
+			provider = EXCLUDED.provider,
+			enforced = EXCLUDED.enforced,
+			default_role = EXCLUDED.default_role,
+			issuer_or_metadata = EXCLUDED.issuer_or_metadata,
+			client_id = EXCLUDED.client_id,
+			client_secret_enc = COALESCE(EXCLUDED.client_secret_enc, org_sso_configs.client_secret_enc),
+			allowed_domains = EXCLUDED.allowed_domains,
+			updated_at = NOW()
+	`, ac.ActiveOrgID, req.Provider, req.Enforced, req.DefaultRole, strings.TrimSpace(req.IssuerOrMetadata), req.ClientID, secretEnc, req.AllowedDomains)
+	if err != nil {
+		writeServerError(w, err, "failed to save SSO configuration")
+		return
+	}
+	s.auditLog(r, "sso.updated", "organisation", ac.ActiveOrgID, map[string]any{"provider": req.Provider, "enforced": req.Enforced})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, name, key_prefix, scopes, last_used_at, created_at
+		FROM api_keys WHERE org_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, prefix string
+		var scopes []string
+		var lastUsed *time.Time
+		var createdAt time.Time
+		if rows.Scan(&id, &name, &prefix, &scopes, &lastUsed, &createdAt) == nil {
+			out = append(out, map[string]any{
+				"id": id, "name": name, "key_prefix": prefix, "scopes": scopes, "last_used_at": lastUsed, "created_at": createdAt,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"api_keys": out})
+}
+
+func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" || len(req.Name) > 80 {
+		writeError(w, http.StatusBadRequest, "name (1-80 characters) is required")
+		return
+	}
+	randPart, _ := crypto.RandomToken(24)
+	fullKey := "cm_" + randPart
+	prefix := fullKey[:11]
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO api_keys (org_id, name, key_prefix, key_hash, created_by)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid) RETURNING id
+	`, ac.ActiveOrgID, req.Name, prefix, crypto.SHA256Hex(fullKey), ac.UserID).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "api_key.created", "api_key", id, map[string]string{"name": req.Name, "prefix": prefix})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name, "key_prefix": prefix, "api_key": fullKey})
+}
+
+func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	_, err := s.pool.Exec(r.Context(), `UPDATE api_keys SET revoked_at = NOW() WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "api_key.revoked", "api_key", id, nil)
+	writeJSON(w, http.StatusOK, map[string]bool{"revoked": true})
+}
