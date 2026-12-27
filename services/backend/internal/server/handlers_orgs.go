@@ -642,3 +642,218 @@ func (s *Server) handleUpgradePrivateToNetwork(w http.ResponseWriter, r *http.Re
 	}
 	_, err := s.pool.Exec(r.Context(), `
 		UPDATE connections SET supplier_org_id = $1, mode = 'network_invited', invited_at = NOW(), updated_at = NOW()
+		WHERE id = $2 AND client_org_id = $3 AND mode = 'private_only'
+	`, req.NetworkSupplierOrgID, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "connection.upgraded_to_network", "connection", id, req)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleListMergeRequests(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT mr.id, mr.source_org_id, so.name, mr.target_org_id, to2.name, mr.detection_reason, mr.status, mr.created_at
+		FROM merge_requests mr
+		JOIN organisations so ON so.id = mr.source_org_id
+		JOIN organisations to2 ON to2.id = mr.target_org_id
+		WHERE mr.source_org_id = $1 OR mr.target_org_id = $1
+		ORDER BY mr.created_at DESC
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, sid, sname, tid, tname, reason, status string
+		var createdAt time.Time
+		if rows.Scan(&id, &sid, &sname, &tid, &tname, &reason, &status, &createdAt) == nil {
+			out = append(out, map[string]any{
+				"id": id, "source_org_id": sid, "source_org_name": sname,
+				"target_org_id": tid, "target_org_name": tname,
+				"detection_reason": reason, "status": status, "created_at": createdAt,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"merge_requests": out})
+}
+
+func (s *Server) handleCreateMergeRequest(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		SourceOrgID string `json:"source_org_id"`
+		TargetOrgID string `json:"target_org_id"`
+		Reason      string `json:"detection_reason"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.SourceOrgID == "" || req.TargetOrgID == "" {
+		writeError(w, http.StatusBadRequest, "source_org_id and target_org_id are required")
+		return
+	}
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO merge_requests (source_org_id, target_org_id, requested_by_user_id, detection_reason)
+		VALUES ($1, $2, NULLIF($3, '')::uuid, COALESCE(NULLIF($4, ''), 'Duplicate supplier identity'))
+		RETURNING id
+	`, req.SourceOrgID, req.TargetOrgID, ac.UserID, req.Reason).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "merge_request.created", "merge_request", id, req)
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "status": "pending"})
+}
+
+func (s *Server) handleResolveMergeRequest(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Decision string `json:"decision"` // approved or rejected
+	}
+	if err := decodeJSON(r, &req); err != nil || (req.Decision != "approved" && req.Decision != "rejected") {
+		writeError(w, http.StatusBadRequest, "decision must be approved or rejected")
+		return
+	}
+	var srcID, dstID string
+	err := s.pool.QueryRow(r.Context(), `
+		UPDATE merge_requests SET status = $1, reviewed_by = NULLIF($2, '')::uuid, reviewed_at = NOW()
+		WHERE id = $3 AND status = 'pending' RETURNING source_org_id, target_org_id
+	`, req.Decision, ac.UserID, id).Scan(&srcID, &dstID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "pending merge request not found")
+		return
+	}
+	if req.Decision == "approved" {
+		// Re-point connections from duplicate source org to canonical target org
+		_, _ = s.pool.Exec(r.Context(), `UPDATE connections SET supplier_org_id = $1 WHERE supplier_org_id = $2`, dstID, srcID)
+	}
+	s.auditLog(r, "merge_request."+req.Decision, "merge_request", id, map[string]string{"source_org_id": srcID, "target_org_id": dstID})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Decision})
+}
+
+func (s *Server) handleFederatedOverview(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	subRows, err := s.pool.Query(r.Context(), `
+		SELECT o.id, o.name, COALESCE(o.primary_domain, ''),
+		       (SELECT count(*) FROM connections c WHERE c.client_org_id = o.id) AS vendor_count,
+		       (SELECT count(*) FROM risks rk WHERE rk.client_org_id = o.id AND rk.status = 'open') AS open_risks
+		FROM federated_sub_entities f
+		JOIN organisations o ON o.id = f.child_org_id
+		WHERE f.parent_org_id = $1
+		ORDER BY o.name
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer subRows.Close()
+	subs := []map[string]any{}
+	totalVendors := 0
+	totalRisks := 0
+	for subRows.Next() {
+		var id, name, dom string
+		var vc, rc int
+		if subRows.Scan(&id, &name, &dom, &vc, &rc) == nil {
+			totalVendors += vc
+			totalRisks += rc
+			subs = append(subs, map[string]any{"id": id, "name": name, "domain": dom, "vendor_count": vc, "open_risks": rc})
+		}
+	}
+
+	commRows, _ := s.pool.Query(r.Context(), `
+		SELECT id, title, body, created_at FROM federated_communications WHERE parent_org_id = $1 ORDER BY created_at DESC LIMIT 20
+	`, ac.ActiveOrgID)
+	comms := []map[string]any{}
+	if commRows != nil {
+		defer commRows.Close()
+		for commRows.Next() {
+			var id, title, body string
+			var ts time.Time
+			if commRows.Scan(&id, &title, &body, &ts) == nil {
+				comms = append(comms, map[string]any{"id": id, "title": title, "body": body, "created_at": ts})
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sub_entities":       subs,
+		"rolled_up_vendors":  totalVendors,
+		"rolled_up_risks":    totalRisks,
+		"communications":     comms,
+	})
+}
+
+func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		ChildOrgID string `json:"child_org_id"`
+		Name       string `json:"name"`
+		Domain     string `json:"domain"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	childID := req.ChildOrgID
+	if childID == "" && strings.TrimSpace(req.Name) != "" {
+		norm := normalizeOrgName(req.Name)
+		dom := strings.ToLower(strings.TrimSpace(req.Domain))
+		// First check if the user already belongs to an existing organisation matching this name/domain so rollups aggregate real vendors & risks!
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT o.id FROM organisations o
+			JOIN org_memberships m ON m.org_id = o.id
+			WHERE m.user_id = $1 AND o.id <> $2
+			  AND (o.normalized_name = $3 OR LOWER(o.name) = LOWER($4) OR ($5 <> '' AND LOWER(COALESCE(o.primary_domain,'')) = $5))
+			LIMIT 1
+		`, ac.UserID, ac.ActiveOrgID, norm, strings.TrimSpace(req.Name), dom).Scan(&childID)
+		if childID == "" {
+			slug := fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
+			err := s.pool.QueryRow(r.Context(), `
+				INSERT INTO organisations (name, slug, normalized_name, primary_domain, org_type, is_verified_client)
+				VALUES ($1, $2, $3, NULLIF($4, ''), 'client', TRUE) RETURNING id
+			`, req.Name, slug, norm, dom).Scan(&childID)
+			if err != nil {
+				writeServerError(w, err, "request failed; please try again")
+				return
+			}
+			_, _ = s.pool.Exec(r.Context(), `INSERT INTO org_memberships (org_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT DO NOTHING`, childID, ac.UserID)
+		}
+	}
+	if childID == "" {
+		writeError(w, http.StatusBadRequest, "child_org_id or name is required")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `INSERT INTO federated_sub_entities (parent_org_id, child_org_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, ac.ActiveOrgID, childID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	_, _ = s.pool.Exec(r.Context(), `UPDATE organisations SET org_type = 'federated_parent' WHERE id = $1`, ac.ActiveOrgID)
+	s.auditLog(r, "federated.sub_entity_added", "organisation", childID, nil)
+	writeJSON(w, http.StatusCreated, map[string]any{"child_org_id": childID})
+}
+
+func (s *Server) handleCreateFederatedComm(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+		writeError(w, http.StatusBadRequest, "title and body are required")
+		return
+	}
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO federated_communications (parent_org_id, title, body, created_by)
+		VALUES ($1, $2, $3, NULLIF($4, '')::uuid) RETURNING id
+	`, ac.ActiveOrgID, req.Title, req.Body, ac.UserID).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
