@@ -356,3 +356,183 @@ func (s *Server) handleStartAIMapping(w http.ResponseWriter, r *http.Request) {
 		SELECT id FROM answer_sets WHERE connection_id = $1 AND source_layer = 'client_ai_private' LIMIT 1
 	`, connID).Scan(&asID)
 	if err != nil {
+		err = s.pool.QueryRow(r.Context(), `
+			INSERT INTO answer_sets (supplier_org_id, connection_id, source_layer, framework_version_id)
+			VALUES ($1, $2, 'client_ai_private', $3) RETURNING id
+		`, supplierID, connID, fwID).Scan(&asID)
+		if err != nil {
+			writeServerError(w, err, "request failed; please try again")
+			return
+		}
+	}
+
+	var runID string
+	err = s.pool.QueryRow(r.Context(), `
+		INSERT INTO ai_mapping_runs (connection_id, answer_set_id, status, include_trust_centre)
+		VALUES ($1, $2, 'sources_indexing', TRUE) RETURNING id
+	`, connID, asID).Scan(&runID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+
+	_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskAIMapping, "default", map[string]string{
+		"run_id":          runID,
+		"connection_id":   connID,
+		"answer_set_id":   asID,
+		"supplier_org_id": supplierID,
+		"supplier_name":   supplierName,
+	})
+
+	// Return updated status
+	var status string
+	var mappedCount int
+	_ = s.pool.QueryRow(r.Context(), `SELECT status, controls_mapped_count FROM ai_mapping_runs WHERE id = $1`, runID).Scan(&status, &mappedCount)
+	s.auditLog(r, "ai.mapping_run_started", "connection", connID, map[string]any{"run_id": runID, "status": status, "controls_mapped": mappedCount})
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"run_id":                runID,
+		"status":                status,
+		"controls_mapped_count": mappedCount,
+	})
+}
+
+func (s *Server) handleGetLatestAIMapping(w http.ResponseWriter, r *http.Request) {
+	connID := chi.URLParam(r, "id")
+	var id, status string
+	var count int
+	var errMsg *string
+	var started time.Time
+	var completed *time.Time
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT id, status, controls_mapped_count, error_message, started_at, completed_at
+		FROM ai_mapping_runs WHERE connection_id = $1 ORDER BY started_at DESC LIMIT 1
+	`, connID).Scan(&id, &status, &count, &errMsg, &started, &completed)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "no_answer_set"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run_id": id, "status": status, "controls_mapped_count": count,
+		"error_message": errMsg, "started_at": started, "completed_at": completed,
+	})
+}
+
+func (s *Server) handleGenerateAISummary(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+	if !isValidUUID(connID) {
+		writeError(w, http.StatusBadRequest, "invalid connection id")
+		return
+	}
+	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "connection not found")
+		return
+	}
+	summary := fmt.Sprintf("Executive Summary for %s (%s): Compliance score %.1f%% (%d compliant, %d failing, %d live scanner contradictions, %d out of scope).",
+		report.SupplierName, report.PolicyName, report.ComplianceScore, report.CompliantCount, report.NonCompliantCount, report.ContradictionCount, report.OutOfScopeCount)
+	s.auditLog(r, "ai.summary_generated", "connection", connID, map[string]any{"score": report.ComplianceScore, "org_id": ac.ActiveOrgID})
+	writeJSON(w, http.StatusOK, map[string]any{"summary": summary, "compliance_score": report.ComplianceScore})
+}
+
+func (s *Server) handleGenerateAIReview(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+	if !isValidUUID(connID) {
+		writeError(w, http.StatusBadRequest, "invalid connection id")
+		return
+	}
+
+	var aiEnabled bool
+	_ = s.pool.QueryRow(r.Context(), `SELECT ai_enabled FROM organisations WHERE id = $1`, ac.ActiveOrgID).Scan(&aiEnabled)
+	if !aiEnabled {
+		writeError(w, http.StatusForbidden, "AI features are disabled for this organisation")
+		return
+	}
+
+	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	created := 0
+	for _, c := range report.Controls {
+		if c.ContradictionDetected {
+			_, _ = s.pool.Exec(r.Context(), `
+				INSERT INTO ai_review_findings (connection_id, control_id, finding_type, severity, summary_text, recommended_action)
+				VALUES ($1, $2, 'contradiction', 'critical', $3, $4)
+			`, connID, c.ControlID,
+				fmt.Sprintf("[%s %s] Live scanner contradicted self-reported answer: %s", c.Code, c.Title, c.ContradictionDetail),
+				"Raise a critical remediation request and demand technical proof before approving onboarding.")
+			created++
+		} else if c.Status == "NotCompliant" && c.Required {
+			_, _ = s.pool.Exec(r.Context(), `
+				INSERT INTO ai_review_findings (connection_id, control_id, finding_type, severity, summary_text, recommended_action)
+				VALUES ($1, $2, 'gap', $3, $4, $5)
+			`, connID, c.ControlID, c.Severity,
+				fmt.Sprintf("[%s %s] Non-compliant: %s", c.Code, c.Title, c.Reason),
+				fmt.Sprintf("Assign a Remediation Request with a 30-day deadline to resolve %s.", c.Title))
+			created++
+		} else if c.EvidenceVerification == "warning" {
+			_, _ = s.pool.Exec(r.Context(), `
+				INSERT INTO ai_review_findings (connection_id, control_id, finding_type, severity, summary_text, recommended_action)
+				VALUES ($1, $2, 'evidence_mismatch', 'medium', $3, 'Ask the vendor to upload a certificate explicitly naming their legal entity.')
+			`, connID, c.ControlID, fmt.Sprintf("[%s %s] %s", c.Code, c.Title, c.EvidenceVerificationNote))
+			created++
+		}
+	}
+
+	summary := fmt.Sprintf("Executive AI Review for %s: Overall compliance is %.1f%% (%d compliant, %d failing, %d live scanner contradictions).",
+		report.SupplierName, report.ComplianceScore, report.CompliantCount, report.NonCompliantCount, report.ContradictionCount)
+	_, _ = s.pool.Exec(r.Context(), `
+		INSERT INTO ai_review_findings (connection_id, finding_type, severity, summary_text, recommended_action)
+		VALUES ($1, 'summary', 'info', $2, 'Use Action Centre to send remediations or request Executive Boss Approval.')
+	`, connID, summary)
+
+	s.auditLog(r, "ai.review_generated", "connection", connID, map[string]any{"findings_created": created + 1, "score": report.ComplianceScore})
+	writeJSON(w, http.StatusCreated, map[string]any{"summary": summary, "findings_created": created + 1})
+}
+
+func (s *Server) handleListAIFindings(w http.ResponseWriter, r *http.Request) {
+	connID := chi.URLParam(r, "id")
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, control_id, finding_type, severity, summary_text, recommended_action, analyst_feedback, created_at
+		FROM ai_review_findings WHERE connection_id = $1 ORDER BY created_at DESC LIMIT 50
+	`, connID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, ftype, sev, sum, rec string
+		var cid, fb *string
+		var ts time.Time
+		if rows.Scan(&id, &cid, &ftype, &sev, &sum, &rec, &fb, &ts) == nil {
+			out = append(out, map[string]any{
+				"id": id, "control_id": cid, "finding_type": ftype, "severity": sev,
+				"summary_text": sum, "recommended_action": rec, "analyst_feedback": fb, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"findings": out})
+}
+
+func (s *Server) handleAIFindingFeedback(w http.ResponseWriter, r *http.Request) {
+	findingID := chi.URLParam(r, "findingId")
+	var req struct {
+		Feedback string `json:"feedback"` // accepted, edited, dismissed
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `UPDATE ai_review_findings SET analyst_feedback = $1 WHERE id = $2`, req.Feedback, findingID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
