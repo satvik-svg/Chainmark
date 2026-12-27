@@ -1,0 +1,72 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+@theme inline {
+  --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --bg-deep: #0B0D12;
+  --bg-canvas: #10131A;
+  --bg-card: #151922;
+  --bg-raised: #1C212E;
+  --border-hairline: rgba(241, 243, 247, 0.09);
+  --text-primary: #F1F3F7;
+  --text-secondary: #B2BAC9;
+  --text-muted: #858E9F;
+  --accent: #2DD4BF;
+  --positive: #4CC38A;
+  --warning: #D99B26;
+  --negative: #E5484D;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@layer base {
+  html,
+  body {
+    overflow-x: hidden;
+    background-color: var(--bg-deep);
+    color: var(--text-primary);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    transition-timing-function: var(--ease-out);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid rgba(45, 212, 191, 0.6);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dark React Flow controls styling */
+.react-flow__controls {
+  background: #151922 !important;
+  border: 1px solid rgba(241, 243, 247, 0.12) !important;
+  border-radius: 8px !important;
+  overflow: hidden;
+  box-shadow: none !important;
+}
+.react-flow__controls-button {
+  background: #151922 !important;
+  border-bottom: 1px solid rgba(241, 243, 247, 0.09) !important;
+  fill: #B2BAC9 !important;
+}
+.react-flow__controls-button:hover {
+  background: #1C212E !important;
+  fill: #F1F3F7 !important;
+}
