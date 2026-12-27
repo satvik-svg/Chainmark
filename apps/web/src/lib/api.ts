@@ -1,0 +1,103 @@
+export async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.headers) {
+    Object.assign(headers, init.headers as Record<string, string>);
+  }
+  if (!(init?.body instanceof FormData) && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    credentials: "include",
+    cache: "no-store",
+  });
+
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    const msg = data?.error || `Request failed (${res.status})`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export function statusDotColor(status?: string | null): string {
+  switch (status) {
+    case "Compliant":
+    case "clean":
+    case "verified":
+    case "approved":
+    case "reviewed_approved":
+    case "network_connected":
+    case "fixed":
+    case "not_affected":
+    case "closed":
+    case "A":
+    case "B":
+      return "bg-[#4CC38A]";
+    case "NotCompliant":
+    case "infected":
+    case "contradiction":
+    case "rejected":
+    case "reviewed_rejected":
+    case "affected":
+    case "critical":
+    case "blocked":
+    case "F":
+      return "bg-[#E5484D]";
+    case "warning":
+    case "investigating":
+    case "in_progress":
+    case "network_invited":
+    case "pending":
+    case "high":
+    case "C":
+    case "D":
+      return "bg-[#D99B26]";
+    default:
+      return "bg-[#858E9F]";
+  }
+}
+
+export function gradeTextClass(grade?: string | null): string {
+  switch (grade) {
+    case "A":
+    case "B":
+      return "text-[#4CC38A]";
+    case "C":
+    case "D":
+      return "text-[#D99B26]";
+    case "F":
+      return "text-[#E5484D]";
+    default:
+      return "text-[#B2BAC9]";
+  }
+}
+
+export function formatLabel(raw?: string | null): string {
+  if (!raw) return "Unscored";
+  const map: Record<string, string> = {
+    private_only: "Private",
+    network_invited: "Invited",
+    network_connected: "Connected",
+    reviewed_approved: "Approved",
+    reviewed_rejected: "Rejected",
+    not_affected: "Not affected",
+    in_progress: "In progress",
+    NotCompliant: "Failing",
+    OutOfScope: "Out of scope",
+    NotScored: "Not scored",
+    vendor_official: "Vendor official",
+    client_ai_private: "Client AI draft",
+    trust_centre_public: "Trust centre",
+  };
+  if (map[raw]) return map[raw];
+  return raw.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
