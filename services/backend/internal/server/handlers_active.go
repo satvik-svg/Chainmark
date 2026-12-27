@@ -371,3 +371,376 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		SELECT t.id, t.title, t.cve_ids, t.severity, t.description, t.published_at,
 		       COALESCE(t.created_by_org_id::text, '') = $1 AS is_publisher,
 		       COALESCE(mr.status, 'unanswered') AS my_status,
+		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.client_org_id = $1 AND r2.status = 'affected') AS affected_count,
+		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.client_org_id = $1) AS responded_count,
+		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1) AS total_vendors
+		FROM emerging_threats t
+		LEFT JOIN emerging_threat_responses mr ON mr.threat_id = t.id AND mr.supplier_org_id = $1
+		WHERE t.created_by_org_id IS NULL
+		   OR t.created_by_org_id = $1
+		   OR EXISTS (
+		       SELECT 1 FROM connections c
+		       WHERE c.client_org_id = t.created_by_org_id AND c.supplier_org_id = $1 AND c.mode = 'network_connected'
+		   )
+		   OR EXISTS (
+		       SELECT 1 FROM federated_sub_entities f
+		       WHERE f.parent_org_id = t.created_by_org_id AND f.child_org_id = $1
+		   )
+		ORDER BY t.published_at DESC
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "failed to load emerging threats")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, title, sev, desc, mySt string
+		var cves []string
+		var ts time.Time
+		var isPublisher bool
+		var aff, resp, tot int
+		if rows.Scan(&id, &title, &cves, &sev, &desc, &ts, &isPublisher, &mySt, &aff, &resp, &tot) == nil {
+			out = append(out, map[string]any{
+				"id": id, "title": title, "cve_ids": cves, "severity": sev, "description": desc,
+				"published_at": ts, "is_publisher": isPublisher, "my_status": mySt, "affected_count": aff,
+				"responded_count": resp, "total_vendors": tot, "unanswered_count": max(0, tot-resp),
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"threats": out})
+}
+
+func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		Title       string   `json:"title"`
+		CVEIDs      []string `json:"cve_ids"`
+		Severity    string   `json:"severity"`
+		Description string   `json:"description"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+		writeError(w, http.StatusBadRequest, "title and description are required")
+		return
+	}
+	if req.CVEIDs == nil {
+		req.CVEIDs = []string{}
+	}
+	if req.Severity == "" {
+		req.Severity = "critical"
+	}
+	if req.Severity != "critical" && req.Severity != "high" && req.Severity != "medium" && req.Severity != "low" {
+		writeError(w, http.StatusBadRequest, "invalid severity")
+		return
+	}
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO emerging_threats (created_by_org_id, title, cve_ids, severity, description)
+		VALUES ($1, $2, $3, $4, $5) RETURNING id
+	`, ac.ActiveOrgID, req.Title, req.CVEIDs, req.Severity, req.Description).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "threat.published", "emerging_threat", id, req)
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) handleGetThreatMetrics(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	threatID := chi.URLParam(r, "id")
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT c.id, so.id, so.name, c.criticality, COALESCE(tr.status, 'unanswered'), COALESCE(tr.notes, ''), tr.updated_at
+		FROM connections c
+		JOIN organisations so ON so.id = c.supplier_org_id
+		LEFT JOIN emerging_threat_responses tr ON tr.threat_id = $1 AND tr.supplier_org_id = so.id
+		WHERE c.client_org_id = $2
+		ORDER BY c.criticality, so.name
+	`, threatID, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	vendors := []map[string]any{}
+	counts := map[string]int{"not_affected": 0, "investigating": 0, "affected": 0, "fixed": 0, "unanswered": 0}
+	for rows.Next() {
+		var cid, sid, sname, crit, st, notes string
+		var ts *time.Time
+		if rows.Scan(&cid, &sid, &sname, &crit, &st, &notes, &ts) == nil {
+			counts[st]++
+			vendors = append(vendors, map[string]any{
+				"connection_id": cid, "supplier_org_id": sid, "supplier_name": sname,
+				"criticality": crit, "status": st, "notes": notes, "updated_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"counts": counts, "vendors": vendors})
+}
+
+func (s *Server) handleRespondThreat(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	threatID := chi.URLParam(r, "id")
+	if !isValidUUID(threatID) {
+		writeError(w, http.StatusBadRequest, "invalid threat id")
+		return
+	}
+	var req struct {
+		SupplierOrgID string `json:"supplier_org_id"` // optional: allows client to record response on private vendor
+		Status        string `json:"status"`
+		Notes         string `json:"notes"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.Status == "" {
+		writeError(w, http.StatusBadRequest, "status is required")
+		return
+	}
+	validSt := map[string]bool{"not_affected": true, "investigating": true, "affected": true, "fixed": true}
+	if !validSt[req.Status] {
+		writeError(w, http.StatusBadRequest, "status must be not_affected, investigating, affected, or fixed")
+		return
+	}
+	var publisherOrgID string
+	if err := s.pool.QueryRow(r.Context(), `SELECT COALESCE(created_by_org_id::text, '') FROM emerging_threats WHERE id = $1`, threatID).Scan(&publisherOrgID); err != nil {
+		writeError(w, http.StatusNotFound, "threat not found")
+		return
+	}
+	targetOrg := ac.ActiveOrgID
+	if req.SupplierOrgID != "" {
+		var ok bool
+		_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM organisations WHERE id = $1 AND private_owner_org_id = $2)`, req.SupplierOrgID, ac.ActiveOrgID).Scan(&ok)
+		if !ok {
+			writeError(w, http.StatusForbidden, "cannot record threat response for that supplier")
+			return
+		}
+		targetOrg = req.SupplierOrgID
+	} else {
+		// Publisher cannot respond as a supplier to its own threat
+		if publisherOrgID != "" && publisherOrgID == ac.ActiveOrgID {
+			writeError(w, http.StatusForbidden, "the publishing organisation cannot respond to its own threat alert")
+			return
+		}
+		// Unrelated orgs cannot respond to another org's private threat
+		if publisherOrgID != "" {
+			var authorized bool
+			_ = s.pool.QueryRow(r.Context(), `
+				SELECT EXISTS(
+					SELECT 1 FROM connections c
+					WHERE c.client_org_id = $1 AND c.supplier_org_id = $2 AND c.mode = 'network_connected'
+				) OR EXISTS(
+					SELECT 1 FROM federated_sub_entities f
+					WHERE f.parent_org_id = $1 AND f.child_org_id = $2
+				)
+			`, publisherOrgID, ac.ActiveOrgID).Scan(&authorized)
+			if !authorized {
+				writeError(w, http.StatusForbidden, "not authorized to respond to this threat")
+				return
+			}
+		}
+	}
+	_, err := s.pool.Exec(r.Context(), `
+		INSERT INTO emerging_threat_responses (threat_id, supplier_org_id, status, notes, updated_by, updated_at)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, NOW())
+		ON CONFLICT (threat_id, supplier_org_id)
+		DO UPDATE SET status = EXCLUDED.status, notes = EXCLUDED.notes, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+	`, threatID, targetOrg, req.Status, req.Notes, ac.UserID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if req.Status == "affected" {
+		_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "critical", map[string]any{
+			"org_id":     ac.ActiveOrgID,
+			"event_type": "threat.affected",
+			"data":       map[string]any{"threat_id": threatID, "supplier_org_id": targetOrg, "summary": "Vendor reported AFFECTED by emerging threat"},
+		})
+	}
+	s.auditLog(r, "threat.responded", "emerging_threat", threatID, map[string]string{"status": req.Status, "supplier_org_id": targetOrg})
+	writeJSON(w, http.StatusOK, map[string]any{"status": req.Status})
+}
+
+// ============================================================================
+// COMMUNITIES & PEER REVIEW SHARING
+// ============================================================================
+
+func (s *Server) handleListCommunities(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT c.id, c.name, c.sector, c.description,
+		       (SELECT count(*) FROM community_members m WHERE m.community_id = c.id) AS member_count,
+		       EXISTS(SELECT 1 FROM community_members m WHERE m.community_id = c.id AND m.org_id = $1) AS is_member
+		FROM communities c ORDER BY c.name
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, sector, desc string
+		var cnt int
+		var member bool
+		if rows.Scan(&id, &name, &sector, &desc, &cnt, &member) == nil {
+			out = append(out, map[string]any{"id": id, "name": name, "sector": sector, "description": desc, "member_count": cnt, "is_member": member})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"communities": out})
+}
+
+func (s *Server) handleJoinCommunity(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	_, err := s.pool.Exec(r.Context(), `INSERT INTO community_members (community_id, org_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"joined": true})
+}
+
+func (s *Server) handleListCommunityPosts(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT p.id, o.name, COALESCE(u.full_name, 'Member'), p.title, p.body, p.created_at
+		FROM community_posts p
+		JOIN organisations o ON o.id = p.author_org_id
+		LEFT JOIN users u ON u.id = p.author_user_id
+		WHERE p.community_id = $1 ORDER BY p.created_at DESC LIMIT 30
+	`, id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var pid, orgName, author, title, body string
+		var ts time.Time
+		if rows.Scan(&pid, &orgName, &author, &title, &body, &ts) == nil {
+			out = append(out, map[string]any{"id": pid, "org_name": orgName, "author_name": author, "title": title, "body": body, "created_at": ts})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"posts": out})
+}
+
+func (s *Server) handleCreateCommunityPost(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Title string `json:"title"`
+		Body  string `json:"body"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+		writeError(w, http.StatusBadRequest, "title and body are required")
+		return
+	}
+	var pid string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO community_posts (community_id, author_org_id, author_user_id, title, body)
+		VALUES ($1, $2, NULLIF($3, '')::uuid, $4, $5) RETURNING id
+	`, id, ac.ActiveOrgID, ac.UserID, req.Title, req.Body).Scan(&pid)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": pid})
+}
+
+func (s *Server) handleListReviewSharingGrants(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT g.id, cm.name, so.name, oo.name, ro.name, g.status, g.share_risks, g.share_notes, g.created_at
+		FROM review_sharing_grants g
+		JOIN communities cm ON cm.id = g.community_id
+		JOIN organisations so ON so.id = g.supplier_org_id
+		JOIN organisations oo ON oo.id = g.owner_client_org_id
+		JOIN organisations ro ON ro.id = g.recipient_client_org_id
+		WHERE g.owner_client_org_id = $1 OR g.recipient_client_org_id = $1
+		ORDER BY g.created_at DESC
+	`, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, cname, sname, oname, rname, st string
+		var sr, sn bool
+		var ts time.Time
+		if rows.Scan(&id, &cname, &sname, &oname, &rname, &st, &sr, &sn, &ts) == nil {
+			out = append(out, map[string]any{
+				"id": id, "community_name": cname, "supplier_name": sname,
+				"owner_org_name": oname, "recipient_org_name": rname, "status": st,
+				"share_risks": sr, "share_notes": sn, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"grants": out})
+}
+
+func (s *Server) handleRequestReviewSharing(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		CommunityID     string `json:"community_id"`
+		SupplierOrgID   string `json:"supplier_org_id"`
+		OwnerClientOrg  string `json:"owner_client_org_id"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	var id string
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO review_sharing_grants (community_id, supplier_org_id, owner_client_org_id, recipient_client_org_id, status)
+		VALUES ($1, $2, $3, $4, 'requested') RETURNING id
+	`, req.CommunityID, req.SupplierOrgID, req.OwnerClientOrg, ac.ActiveOrgID).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "status": "requested"})
+}
+
+func (s *Server) handleUpdateReviewSharingGrant(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	var req struct {
+		Status string `json:"status"` // approved or revoked
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `UPDATE review_sharing_grants SET status = $1 WHERE id = $2 AND owner_client_org_id = $3`, req.Status, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Status})
+}
+
+// ============================================================================
+// INSIGHTS CROSS-VENDOR QUERY ENGINE & EXECUTIVE REPORTING
+// ============================================================================
+
+func (s *Server) handleInsightsQuery(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		ControlCode string `json:"control_code"` // e.g. "D.1", "K.1", "F.2"
+		BoolValue   *bool  `json:"bool_value"`
+		Criticality string `json:"criticality"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT c.id, so.name, c.criticality, c.mode, ctrl.code, ctrl.title,
+		       COALESCE(ca.value_json, '{}'::jsonb), COALESCE(a.source_layer, 'unanswered'), COALESCE(ca.ai_generated, FALSE)
+		FROM connections c
+		JOIN organisations so ON so.id = c.supplier_org_id
+		JOIN controls ctrl ON ($2 = '' OR ctrl.code = $2)
+		LEFT JOIN answer_sets a ON (
+			(a.connection_id = c.id AND a.source_layer = 'client_ai_private') OR
