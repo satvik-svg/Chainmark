@@ -308,3 +308,158 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 
 		// Allow org-less users to access session/org-bootstrap endpoints cleanly without 500 UUID errors
 		orgBootstrapAllowed := r.URL.Path == "/api/v1/auth/session" ||
+			r.URL.Path == "/api/v1/auth/available-orgs" ||
+			r.URL.Path == "/api/v1/auth/switch-org" ||
+			r.URL.Path == "/api/v1/orgs" ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/")
+		if ac.ActiveOrgID == "" && !orgBootstrapAllowed {
+			writeError(w, http.StatusPreconditionRequired, "no active organisation; please create or join an organisation first")
+			return
+		}
+
+		// Enforce Viewer read-only role across all mutating endpoints
+		isMutation := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
+		viewerAllowedPost := r.URL.Path == "/api/v1/auth/switch-org" ||
+			r.URL.Path == "/api/v1/orgs" ||
+			r.URL.Path == "/api/v1/insights/query" ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/")
+		if ac.OrgRole == "viewer" && isMutation && !viewerAllowedPost {
+			writeError(w, http.StatusForbidden, "viewers have read-only access and cannot modify organisation data")
+			return
+		}
+
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authCtxKey{}, &ac)))
+	})
+}
+
+func getAuth(r *http.Request) *AuthContext {
+	v, _ := r.Context().Value(authCtxKey{}).(*AuthContext)
+	return v
+}
+
+func (s *Server) auditLog(r *http.Request, action, resourceType, resourceID string, after any) {
+	ac := getAuth(r)
+	var orgID, userID *string
+	label := "anonymous"
+	if ac != nil {
+		if ac.ActiveOrgID != "" {
+			o := ac.ActiveOrgID
+			orgID = &o
+		}
+		if ac.UserID != "" {
+			u := ac.UserID
+			userID = &u
+		}
+		label = ac.Email
+		if label == "" {
+			label = ac.FullName
+		}
+	}
+	audit.Record(r.Context(), s.pool, audit.Entry{
+		OrgID:        orgID,
+		ActorUserID:  userID,
+		ActorLabel:   label,
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resourceID,
+		After:        after,
+		IPAddress:    r.RemoteAddr,
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeServerError(w http.ResponseWriter, err error, publicMsg string) {
+	if err != nil {
+		slog.Error("api error", "public_msg", publicMsg, "err", err)
+	}
+	if publicMsg == "" {
+		publicMsg = "internal server error"
+	}
+	writeError(w, http.StatusInternalServerError, publicMsg)
+}
+
+var emailSafeRe = regexp.MustCompile(`^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$`)
+
+func isValidEmail(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 254 || strings.ContainsAny(s, "<>\"' \t\r\n") {
+		return false
+	}
+	addr, err := mail.ParseAddress(s)
+	if err != nil || addr.Address != s {
+		return false
+	}
+	return emailSafeRe.MatchString(s)
+}
+
+func isValidUUID(raw string) bool {
+	_, err := uuid.Parse(strings.TrimSpace(raw))
+	return err == nil
+}
+
+// checkRateLimit allows up to `limit` requests per `window` for a given key.
+func (s *Server) checkRateLimit(key string, limit int, window time.Duration) bool {
+	s.rlMu.Lock()
+	defer s.rlMu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-window)
+	hits := s.loginHits[key]
+	kept := hits[:0]
+	for _, t := range hits {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= limit {
+		s.loginHits[key] = kept
+		return false
+	}
+	s.loginHits[key] = append(kept, now)
+	return true
+}
+
+// checkLoginRateLimit allows up to 10 attempts per 15-minute window per key.
+func (s *Server) checkLoginRateLimit(key string) bool {
+	return s.checkRateLimit(key, 10, 15*time.Minute)
+}
+
+func decodeJSON(r *http.Request, dst any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
+	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
+	http.SetCookie(w, &http.Cookie{
+		Name:     "cm_session",
+		Value:    token,
+		Path:     "/",
+		Expires:  expires,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func normalizeOrgName(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	for _, suffix := range []string{" ltd", " limited", " inc", " inc.", " llc", " corp", " corporation", " plc", " uk", " payments", " services", " group"} {
+		s = strings.TrimSuffix(s, suffix)
+	}
+	var out strings.Builder
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
+}
