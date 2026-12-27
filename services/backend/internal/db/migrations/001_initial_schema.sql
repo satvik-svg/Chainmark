@@ -166,3 +166,172 @@ CREATE TABLE IF NOT EXISTS controls (
     framework_mappings_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     sort_order INT NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS products (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'SaaS',
+    hosting_regions TEXT[] NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ============================================================================
+-- C. POLICIES, CONNECTIONS, INVITES & MERGE REQUESTS
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS policies (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS policy_rules (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    policy_id UUID NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+    control_id UUID NOT NULL REFERENCES controls(id) ON DELETE CASCADE,
+    is_required BOOLEAN NOT NULL DEFAULT TRUE,
+    threshold_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    severity TEXT NOT NULL DEFAULT 'medium' CHECK (severity IN ('critical', 'high', 'medium', 'low')),
+    UNIQUE(policy_id, control_id)
+);
+
+CREATE TABLE IF NOT EXISTS connections (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    product_id UUID REFERENCES products(id) ON DELETE SET NULL,
+    mode TEXT NOT NULL DEFAULT 'private_only' CHECK (mode IN (
+        'private_only',
+        'network_invited',
+        'network_connected',
+        'declined',
+        'blocked',
+        'revoked'
+    )),
+    criticality TEXT NOT NULL DEFAULT 'medium' CHECK (criticality IN ('critical', 'high', 'medium', 'low')),
+    policy_id UUID REFERENCES policies(id) ON DELETE SET NULL,
+    invite_email TEXT,
+    invited_at TIMESTAMPTZ,
+    approved_at TIMESTAMPTZ,
+    next_review_due_at TIMESTAMPTZ,
+    client_notes TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(client_org_id, supplier_org_id, product_id)
+);
+
+-- Handle uniqueness when product_id IS NULL
+CREATE UNIQUE INDEX IF NOT EXISTS idx_connections_unique_company
+    ON connections(client_org_id, supplier_org_id)
+    WHERE product_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS merge_requests (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    source_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    target_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    requested_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    detection_reason TEXT NOT NULL DEFAULT 'Manual request',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+    reviewed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (source_org_id <> target_org_id)
+);
+
+-- ============================================================================
+-- D. TWO-LAYER ANSWER SETS, CONTROL ANSWERS & CUSTOM PRIVATE QUESTIONS
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS answer_sets (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    product_id UUID REFERENCES products(id) ON DELETE CASCADE,
+    connection_id UUID REFERENCES connections(id) ON DELETE CASCADE,
+    source_layer TEXT NOT NULL CHECK (source_layer IN ('vendor_official', 'client_ai_private', 'trust_centre_public')),
+    framework_version_id UUID NOT NULL REFERENCES framework_versions(id),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- Strict 2-layer integrity check: vendor_official has no connection_id; client_ai_private MUST have connection_id
+    CHECK (
+        (source_layer = 'vendor_official' AND connection_id IS NULL) OR
+        (source_layer = 'client_ai_private' AND connection_id IS NOT NULL) OR
+        (source_layer = 'trust_centre_public')
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_answer_sets_supplier ON answer_sets(supplier_org_id, source_layer);
+CREATE INDEX IF NOT EXISTS idx_answer_sets_connection ON answer_sets(connection_id) WHERE connection_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS scoping_answers (
+    answer_set_id UUID NOT NULL REFERENCES answer_sets(id) ON DELETE CASCADE,
+    scoping_question_id UUID NOT NULL REFERENCES scoping_questions(id) ON DELETE CASCADE,
+    answer_bool BOOLEAN NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (answer_set_id, scoping_question_id)
+);
+
+CREATE TABLE IF NOT EXISTS control_answers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    answer_set_id UUID NOT NULL REFERENCES answer_sets(id) ON DELETE CASCADE,
+    control_id UUID NOT NULL REFERENCES controls(id) ON DELETE CASCADE,
+    value_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    expiry_date DATE,
+    performed_date DATE,
+    notes TEXT NOT NULL DEFAULT '',
+    ai_generated BOOLEAN NOT NULL DEFAULT FALSE,
+    ai_confidence DOUBLE PRECISION,
+    ai_citations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evidence_verification_status TEXT NOT NULL DEFAULT 'unverified' CHECK (
+        evidence_verification_status IN ('unverified', 'verified', 'warning', 'contradiction')
+    ),
+    evidence_verification_notes TEXT NOT NULL DEFAULT '',
+    updated_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(answer_set_id, control_id)
+);
+
+CREATE TABLE IF NOT EXISTS custom_questions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    question_text TEXT NOT NULL,
+    control_type TEXT NOT NULL DEFAULT 'yes_compliant' CHECK (control_type IN ('yes_compliant', 'no_compliant', 'text')),
+    required BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS custom_question_answers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    custom_question_id UUID NOT NULL REFERENCES custom_questions(id) ON DELETE CASCADE,
+    value_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    notes TEXT NOT NULL DEFAULT '',
+    answered_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(connection_id, custom_question_id)
+);
+
+-- ============================================================================
+-- E. DOCUMENTS, PGVECTOR CHUNKS, TRUST CENTRES & AI PIPELINE
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS documents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    connection_id UUID REFERENCES connections(id) ON DELETE CASCADE,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL DEFAULT 'application/pdf',
+    size_bytes BIGINT NOT NULL DEFAULT 0,
+    r2_object_key TEXT,
+    inline_text_content TEXT,
+    sha256_hash TEXT,
+    malware_scan_status TEXT NOT NULL DEFAULT 'pending' CHECK (malware_scan_status IN ('pending', 'clean', 'infected', 'failed')),
+    doc_category TEXT NOT NULL DEFAULT 'other' CHECK (doc_category IN ('soc2', 'iso27001', 'pentest', 'policy', 'dpa', 'insurance', 'other')),
+    expires_at DATE,
+    expiry_reminder_sent_at TIMESTAMPTZ,
+    uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL,
