@@ -588,3 +588,298 @@ func (s *Server) handleCreateRisk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "likelihood and impact must be between 1 and 5")
 		return
 	}
+	if req.ConnectionID != "" && !isValidUUID(req.ConnectionID) {
+		writeError(w, http.StatusBadRequest, "invalid connection_id")
+		return
+	}
+	var id string
+	var score int
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO risks (client_org_id, connection_id, name, description, risk_type, likelihood, impact, owner_user_id, opened_by)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, NULLIF($8, '')::uuid, NULLIF($8, '')::uuid)
+		RETURNING id, risk_score
+	`, ac.ActiveOrgID, req.ConnectionID, req.Name, req.Description, req.RiskType, req.Likelihood, req.Impact, ac.UserID).Scan(&id, &score)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+
+	_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "critical", map[string]any{
+		"org_id":     ac.ActiveOrgID,
+		"event_type": "risk.opened",
+		"data": map[string]any{
+			"risk_id": id, "name": req.Name, "risk_score": score,
+			"summary": fmt.Sprintf("Risk opened: %s (score %d/25)", req.Name, score),
+		},
+	})
+	s.auditLog(r, "risk.created", "risk", id, map[string]any{"name": req.Name, "score": score})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "risk_score": score})
+}
+
+func (s *Server) handleUpdateRisk(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid risk id")
+		return
+	}
+	var req struct {
+		Status     *string `json:"status"`
+		Likelihood *int    `json:"likelihood"`
+		Impact     *int    `json:"impact"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Status != nil {
+		st := *req.Status
+		if st != "open" && st != "mitigated" && st != "accepted" && st != "closed" {
+			writeError(w, http.StatusBadRequest, "status must be open, mitigated, accepted, or closed")
+			return
+		}
+	}
+	if (req.Likelihood != nil && (*req.Likelihood < 1 || *req.Likelihood > 5)) || (req.Impact != nil && (*req.Impact < 1 || *req.Impact > 5)) {
+		writeError(w, http.StatusBadRequest, "likelihood and impact must be between 1 and 5")
+		return
+	}
+	_, err := s.pool.Exec(r.Context(), `
+		UPDATE risks SET
+			status = COALESCE($1, status),
+			likelihood = COALESCE($2, likelihood),
+			impact = COALESCE($3, impact),
+			closed_at = CASE WHEN $1 = 'closed' THEN NOW() ELSE closed_at END,
+			closed_by = CASE WHEN $1 = 'closed' THEN NULLIF($4, '')::uuid ELSE closed_by END,
+			updated_at = NOW()
+		WHERE id = $5 AND client_org_id = $6
+	`, req.Status, req.Likelihood, req.Impact, ac.UserID, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "risk.updated", "risk", id, req)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGetRiskMatrixConfig(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var likRaw, impRaw []byte
+	var auto, mand bool
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT likelihood_levels_json, impact_levels_json, auto_score, mandatory_scoring
+		FROM risk_matrix_configs WHERE org_id = $1
+	`, ac.ActiveOrgID).Scan(&likRaw, &impRaw, &auto, &mand)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"likelihood_levels": []string{"Rare", "Unlikely", "Possible", "Likely", "Almost Certain"},
+			"impact_levels":     []string{"Negligible", "Minor", "Moderate", "Major", "Severe"},
+			"auto_score":        true,
+			"mandatory_scoring": true,
+		})
+		return
+	}
+	var lik, imp []string
+	_ = json.Unmarshal(likRaw, &lik)
+	_ = json.Unmarshal(impRaw, &imp)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"likelihood_levels": lik, "impact_levels": imp, "auto_score": auto, "mandatory_scoring": mand,
+	})
+}
+
+func (s *Server) handleUpdateRiskMatrixConfig(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		LikelihoodLevels []string `json:"likelihood_levels"`
+		ImpactLevels     []string `json:"impact_levels"`
+		AutoScore        bool     `json:"auto_score"`
+		MandatoryScoring bool     `json:"mandatory_scoring"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	lb, _ := json.Marshal(req.LikelihoodLevels)
+	ib, _ := json.Marshal(req.ImpactLevels)
+	_, err := s.pool.Exec(r.Context(), `
+		INSERT INTO risk_matrix_configs (org_id, likelihood_levels_json, impact_levels_json, auto_score, mandatory_scoring, updated_at)
+		VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, NOW())
+		ON CONFLICT (org_id) DO UPDATE SET likelihood_levels_json = EXCLUDED.likelihood_levels_json, impact_levels_json = EXCLUDED.impact_levels_json, auto_score = EXCLUDED.auto_score, mandatory_scoring = EXCLUDED.mandatory_scoring, updated_at = NOW()
+	`, ac.ActiveOrgID, string(lb), string(ib), req.AutoScore, req.MandatoryScoring)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// Public "Boss Approval" Link (Executive Risk Sign-off without requiring a Chainmark login)
+func (s *Server) handleCreateBusinessApproval(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+	var req struct {
+		ApproverName  string `json:"approver_name"`
+		ApproverEmail string `json:"approver_email"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.ApproverName) == "" || !isValidEmail(req.ApproverEmail) {
+		writeError(w, http.StatusBadRequest, "approver_name and valid approver_email are required")
+		return
+	}
+
+	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "connection not found")
+		return
+	}
+	var openRisks int
+	_ = s.pool.QueryRow(r.Context(), `SELECT count(*) FROM risks WHERE connection_id = $1 AND status = 'open'`, connID).Scan(&openRisks)
+
+	snapshot := map[string]any{
+		"supplier_name":       report.SupplierName,
+		"policy_name":         report.PolicyName,
+		"compliance_score":    report.ComplianceScore,
+		"non_compliant_count": report.NonCompliantCount,
+		"contradiction_count": report.ContradictionCount,
+		"open_risks_count":    openRisks,
+	}
+	snapBytes, _ := json.Marshal(snapshot)
+
+	rawToken, _ := crypto.RandomToken(32)
+	tokenHash := crypto.SHA256Hex(rawToken)
+	expires := time.Now().UTC().Add(14 * 24 * time.Hour)
+
+	var id string
+	err = s.pool.QueryRow(r.Context(), `
+		INSERT INTO business_approval_requests (connection_id, token_hash, approver_name, approver_email, context_snapshot_json, expires_at, created_by)
+		VALUES ($1, $2, $3, $4, $5::jsonb, $6, NULLIF($7, '')::uuid) RETURNING id
+	`, connID, tokenHash, req.ApproverName, req.ApproverEmail, string(snapBytes), expires, ac.UserID).Scan(&id)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+
+	publicPath := fmt.Sprintf("/p/approval/%s", rawToken)
+	_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskSendEmail, "critical", integrations.EmailPayload{
+		To:      req.ApproverEmail,
+		Subject: fmt.Sprintf("[Executive Sign-Off Requested] Vendor: %s", report.SupplierName),
+		HTML:    fmt.Sprintf("<p>Hi %s, Security requests your business risk decision for <strong>%s</strong> (Score: %.1f%%, Open Risks: %d). <a href='%s%s'>Open Decision Page (No Login Needed)</a></p>", req.ApproverName, report.SupplierName, report.ComplianceScore, openRisks, s.cfg.AppURL, publicPath),
+	})
+
+	s.auditLog(r, "business_approval.requested", "connection", connID, map[string]string{"approver_email": req.ApproverEmail})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":          id,
+		"token":       rawToken,
+		"public_path": publicPath,
+		"expires_at":  expires,
+	})
+}
+
+func (s *Server) handleListBusinessApprovals(w http.ResponseWriter, r *http.Request) {
+	connID := chi.URLParam(r, "id")
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, approver_name, approver_email, status, decision_comment, expires_at, decided_at, created_at
+		FROM business_approval_requests WHERE connection_id = $1 ORDER BY created_at DESC
+	`, connID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, email, st, comment string
+		var exp, created time.Time
+		var decided *time.Time
+		if rows.Scan(&id, &name, &email, &st, &comment, &exp, &decided, &created) == nil {
+			out = append(out, map[string]any{
+				"id": id, "approver_name": name, "approver_email": email, "status": st,
+				"decision_comment": comment, "expires_at": exp, "decided_at": decided, "created_at": created,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+}
+
+func (s *Server) handleGetPublicApproval(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	var id, name, email, st, comment string
+	var snapRaw []byte
+	var exp time.Time
+	var decided *time.Time
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT id, approver_name, approver_email, context_snapshot_json, status, decision_comment, expires_at, decided_at
+		FROM business_approval_requests WHERE token_hash = $1
+	`, crypto.SHA256Hex(token)).Scan(&id, &name, &email, &snapRaw, &st, &comment, &exp, &decided)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "approval link invalid or not found")
+		return
+	}
+	if st == "pending" && time.Now().After(exp) {
+		st = "expired"
+	}
+	var snap map[string]any
+	_ = json.Unmarshal(snapRaw, &snap)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": id, "approver_name": name, "approver_email": email,
+		"context": snap, "status": st, "decision_comment": comment,
+		"expires_at": exp, "decided_at": decided,
+	})
+}
+
+func (s *Server) handleDecidePublicApproval(w http.ResponseWriter, r *http.Request) {
+	token := chi.URLParam(r, "token")
+	var req struct {
+		Decision string `json:"decision"` // approved or rejected
+		Comment  string `json:"comment"`
+	}
+	if err := decodeJSON(r, &req); err != nil || (req.Decision != "approved" && req.Decision != "rejected") {
+		writeError(w, http.StatusBadRequest, "decision must be approved or rejected")
+		return
+	}
+	var id, connID, approverEmail, clientOrgID string
+	err := s.pool.QueryRow(r.Context(), `
+		UPDATE business_approval_requests bar
+		SET status = $1, decision_comment = $2, decided_at = NOW()
+		FROM connections c
+		WHERE bar.connection_id = c.id AND bar.token_hash = $3 AND bar.status = 'pending' AND bar.expires_at > NOW()
+		RETURNING bar.id, bar.connection_id, bar.approver_email, c.client_org_id
+	`, req.Decision, req.Comment, crypto.SHA256Hex(token)).Scan(&id, &connID, &approverEmail, &clientOrgID)
+	if err != nil {
+		writeError(w, http.StatusConflict, "approval link already decided, invalid, or expired")
+		return
+	}
+
+	// Record formal connection_review reflecting executive risk acceptance
+	reviewStatus := "reviewed_approved"
+	if req.Decision == "rejected" {
+		reviewStatus = "reviewed_rejected"
+	}
+	_, _ = s.pool.Exec(r.Context(), `
+		INSERT INTO connection_reviews (connection_id, status, summary_notes)
+		VALUES ($1, $2, $3)
+	`, connID, reviewStatus, fmt.Sprintf("Executive Boss Approval (%s) by %s: %s", req.Decision, approverEmail, req.Comment))
+
+	// Permanent audit log entry with executive identity & timestamp
+	_, _ = s.pool.Exec(r.Context(), `
+		INSERT INTO audit_logs (org_id, actor_label, action, resource_type, resource_id, after_json, ip_address)
+		VALUES ($1, $2, $3, 'business_approval', $4, $5, $6)
+	`, clientOrgID, "Executive: "+approverEmail, "business_approval."+req.Decision, id,
+		fmt.Sprintf(`{"decision":%q,"comment":%q}`, req.Decision, req.Comment), r.RemoteAddr)
+
+	// Fire outbound procurement webhook
+	evName := "vendor.approved"
+	if req.Decision == "rejected" {
+		evName = "vendor.rejected"
+	}
+	_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "critical", map[string]any{
+		"org_id":     clientOrgID,
+		"event_type": evName,
+		"data": map[string]any{
+			"connection_id":  connID,
+			"approved_by":    approverEmail,
+			"decision":       req.Decision,
+			"summary":        fmt.Sprintf("Executive %s %s vendor onboarding", approverEmail, req.Decision),
+		},
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Decision, "decided_at": time.Now().UTC()})
+}
