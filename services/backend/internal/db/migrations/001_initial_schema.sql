@@ -335,3 +335,172 @@ CREATE TABLE IF NOT EXISTS documents (
     expires_at DATE,
     expiry_reminder_sent_at TIMESTAMPTZ,
     uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_org_id);
+CREATE INDEX IF NOT EXISTS idx_documents_connection ON documents(connection_id);
+CREATE INDEX IF NOT EXISTS idx_documents_expiry ON documents(expires_at) WHERE expires_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS document_control_links (
+    document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    control_answer_id UUID NOT NULL REFERENCES control_answers(id) ON DELETE CASCADE,
+    PRIMARY KEY (document_id, control_answer_id)
+);
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    document_id UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    page_number INT NOT NULL DEFAULT 1,
+    chunk_index INT NOT NULL DEFAULT 0,
+    content TEXT NOT NULL,
+    embedding vector(256),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_doc_chunks_document ON document_chunks(document_id);
+
+CREATE TABLE IF NOT EXISTS trust_centre_records (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    supplier_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    source_url TEXT NOT NULL,
+    access_type TEXT NOT NULL DEFAULT 'open' CHECK (access_type IN ('open', 'portal', 'email')),
+    structured_data_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    last_fetched_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(supplier_org_id, source_url)
+);
+
+CREATE TABLE IF NOT EXISTS ai_mapping_runs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    answer_set_id UUID NOT NULL REFERENCES answer_sets(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'sources_indexing', 'run_in_progress', 'completed', 'failed', 'stuck')),
+    source_document_ids UUID[] NOT NULL DEFAULT '{}',
+    include_trust_centre BOOLEAN NOT NULL DEFAULT TRUE,
+    controls_mapped_count INT NOT NULL DEFAULT 0,
+    error_message TEXT,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS ai_review_findings (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    control_id UUID REFERENCES controls(id) ON DELETE SET NULL,
+    finding_type TEXT NOT NULL CHECK (finding_type IN ('gap', 'contradiction', 'evidence_mismatch', 'summary')),
+    severity TEXT NOT NULL DEFAULT 'medium' CHECK (severity IN ('critical', 'high', 'medium', 'low', 'info')),
+    summary_text TEXT NOT NULL,
+    recommended_action TEXT NOT NULL DEFAULT '',
+    analyst_feedback TEXT CHECK (analyst_feedback IN ('accepted', 'edited', 'dismissed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- ============================================================================
+-- F. REVIEWS, DISCUSSIONS, REMEDIATIONS, RISK REGISTER & BOSS APPROVAL
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS connection_reviews (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('in_review', 'reviewed', 'reviewed_approved', 'reviewed_rejected')),
+    compliance_score DOUBLE PRECISION NOT NULL DEFAULT 0,
+    non_compliant_count INT NOT NULL DEFAULT 0,
+    open_risks_count INT NOT NULL DEFAULT 0,
+    expires_at DATE,
+    summary_notes TEXT NOT NULL DEFAULT '',
+    reviewed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS control_reviews (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    control_id UUID NOT NULL REFERENCES controls(id) ON DELETE CASCADE,
+    assigned_to_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    override_status TEXT NOT NULL DEFAULT 'none' CHECK (override_status IN ('none', 'compliant', 'not_compliant', 'out_of_scope')),
+    review_status TEXT NOT NULL DEFAULT 'pending' CHECK (review_status IN ('pending', 'approved', 'rejected')),
+    notes TEXT NOT NULL DEFAULT '',
+    reviewed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at TIMESTAMPTZ,
+    UNIQUE(connection_id, control_id)
+);
+
+CREATE TABLE IF NOT EXISTS remediation_requests (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    control_id UUID REFERENCES controls(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('critical', 'high', 'medium', 'low')),
+    due_date DATE,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'submitted', 'verified', 'closed', 'rejected')),
+    jira_issue_key TEXT,
+    linear_issue_id TEXT,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS discussions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    control_id UUID REFERENCES controls(id) ON DELETE SET NULL,
+    remediation_id UUID REFERENCES remediation_requests(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS discussion_messages (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    discussion_id UUID NOT NULL REFERENCES discussions(id) ON DELETE CASCADE,
+    sender_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    sender_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    body TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS risk_matrix_configs (
+    org_id UUID PRIMARY KEY REFERENCES organisations(id) ON DELETE CASCADE,
+    likelihood_levels_json JSONB NOT NULL DEFAULT '["Rare","Unlikely","Possible","Likely","Almost Certain"]'::jsonb,
+    impact_levels_json JSONB NOT NULL DEFAULT '["Negligible","Minor","Moderate","Major","Severe"]'::jsonb,
+    auto_score BOOLEAN NOT NULL DEFAULT TRUE,
+    mandatory_scoring BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS risks (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    client_org_id UUID NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+    connection_id UUID REFERENCES connections(id) ON DELETE SET NULL,
+    risk_number SERIAL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    risk_type TEXT NOT NULL DEFAULT 'Cybersecurity',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'mitigated', 'accepted', 'closed')),
+    likelihood INT NOT NULL DEFAULT 3 CHECK (likelihood BETWEEN 1 AND 5),
+    impact INT NOT NULL DEFAULT 3 CHECK (impact BETWEEN 1 AND 5),
+    risk_score INT GENERATED ALWAYS AS (likelihood * impact) STORED,
+    owner_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    jira_issue_key TEXT,
+    opened_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    closed_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    closed_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_risks_client ON risks(client_org_id, status);
+
+CREATE TABLE IF NOT EXISTS business_approval_requests (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connection_id UUID NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    approver_name TEXT NOT NULL,
+    approver_email TEXT NOT NULL,
+    context_snapshot_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'expired')),
+    decision_comment TEXT NOT NULL DEFAULT '',
+    signoff_document_id UUID REFERENCES documents(id) ON DELETE SET NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    decided_at TIMESTAMPTZ,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
