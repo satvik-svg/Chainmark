@@ -16,13 +16,13 @@ import (
 )
 
 type ScanSummary struct {
-	AssetID        string         `json:"asset_id"`
-	Domain         string         `json:"domain"`
-	TLS            ScanResultItem `json:"tls"`
-	HTTPHeaders    ScanResultItem `json:"http_headers"`
-	DNSEmail       ScanResultItem `json:"dns_email"`
-	Ports          ScanResultItem `json:"ports"`
-	ScannedAt      time.Time      `json:"scanned_at"`
+	AssetID     string         `json:"asset_id"`
+	Domain      string         `json:"domain"`
+	TLS         ScanResultItem `json:"tls"`
+	HTTPHeaders ScanResultItem `json:"http_headers"`
+	DNSEmail    ScanResultItem `json:"dns_email"`
+	Ports       ScanResultItem `json:"ports"`
+	ScannedAt   time.Time      `json:"scanned_at"`
 }
 
 type ScanResultItem struct {
@@ -93,11 +93,11 @@ func ScanDomain(ctx context.Context, rawHost string) (*ScanSummary, error) {
 	}
 
 	var (
-		wg          sync.WaitGroup
-		tlsRes      ScanResultItem
-		headersRes  ScanResultItem
-		dnsRes      ScanResultItem
-		portsRes    ScanResultItem
+		wg         sync.WaitGroup
+		tlsRes     ScanResultItem
+		headersRes ScanResultItem
+		dnsRes     ScanResultItem
+		portsRes   ScanResultItem
 	)
 
 	wg.Add(4)
@@ -385,7 +385,7 @@ func PersistScanSummary(ctx context.Context, pool *pgxpool.Pool, assetID string,
 }
 
 // LatestSignalsForSupplier returns boolean check signals keyed by scanner_check_key (tls_valid, dmarc_enforced, etc.)
-func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierOrgID string) (map[string]bool, map[string]string) {
+func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierOrgID string) (map[string]bool, map[string]string, error) {
 	signals := map[string]bool{}
 	details := map[string]string{}
 
@@ -397,7 +397,7 @@ func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierO
 		ORDER BY r.scan_type, r.scanned_at DESC
 	`, supplierOrgID)
 	if err != nil {
-		return signals, details
+		return nil, nil, err
 	}
 	defer rows.Close()
 
@@ -405,10 +405,12 @@ func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierO
 		var scanType, grade, host string
 		var raw []byte
 		if err := rows.Scan(&scanType, &grade, &raw, &host); err != nil {
-			continue
+			return nil, nil, err
 		}
 		var m map[string]any
-		_ = json.Unmarshal(raw, &m)
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, nil, err
+		}
 		switch scanType {
 		case "tls":
 			if ok, exists := m["tls_valid"].(bool); exists {
@@ -444,5 +446,5 @@ func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierO
 			}
 		}
 	}
-	return signals, details
+	return signals, details, rows.Err()
 }

@@ -44,6 +44,8 @@ type ComplianceReport struct {
 	ConnectionID       string              `json:"connection_id"`
 	SupplierOrgID      string              `json:"supplier_org_id"`
 	SupplierName       string              `json:"supplier_name"`
+	ProductID          *string             `json:"product_id,omitempty"`
+	ProductName        string              `json:"product_name,omitempty"`
 	PolicyID           *string             `json:"policy_id,omitempty"`
 	PolicyName         string              `json:"policy_name"`
 	ComplianceScore    float64             `json:"compliance_score"`
@@ -75,16 +77,19 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		supplierOrgID string
 		supplierName  string
 		productID     *string
+		productName   string
 		policyID      *string
 		policyName    string
+		connected     bool
 	)
 	err := pool.QueryRow(ctx, `
-		SELECT c.client_org_id, c.supplier_org_id, o.name, c.product_id, c.policy_id, COALESCE(p.name, 'Default Standard Policy')
+		SELECT c.mode='network_connected',c.client_org_id, c.supplier_org_id, o.name, c.product_id, COALESCE(pr.name, ''), c.policy_id, COALESCE(p.name, 'Default Standard Policy')
 		FROM connections c
 		JOIN organisations o ON o.id = c.supplier_org_id
+		LEFT JOIN products pr ON pr.id = c.product_id
 		LEFT JOIN policies p ON p.id = c.policy_id
 		WHERE c.id = $1
-	`, connectionID).Scan(&clientOrgID, &supplierOrgID, &supplierName, &productID, &policyID, &policyName)
+	`, connectionID).Scan(&connected, &clientOrgID, &supplierOrgID, &supplierName, &productID, &productName, &policyID, &policyName)
 	if err != nil {
 		return nil, err
 	}
@@ -98,18 +103,20 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 	policyRules := map[string]pRule{}
 	if policyID != nil {
 		rRows, err := pool.Query(ctx, `SELECT control_id, is_required, threshold_json, severity FROM policy_rules WHERE policy_id = $1`, *policyID)
-		if err == nil {
-			defer rRows.Close()
-			for rRows.Next() {
-				var cid, sev string
-				var req bool
-				var raw []byte
-				if rRows.Scan(&cid, &req, &raw, &sev) == nil {
-					t := map[string]any{}
-					_ = json.Unmarshal(raw, &t)
-					policyRules[cid] = pRule{Required: req, Threshold: t, Severity: sev}
-				}
+		if err != nil {
+			return nil, err
+		}
+		defer rRows.Close()
+		for rRows.Next() {
+			var cid string
+			var rule pRule
+			if err := rRows.Scan(&cid, &rule.Required, &rule.Threshold, &rule.Severity); err != nil {
+				return nil, err
 			}
+			policyRules[cid] = rule
+		}
+		if err := rRows.Err(); err != nil {
+			return nil, err
 		}
 	}
 
@@ -121,60 +128,12 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 	answers := map[string]rawAnswer{}
 	scopingMap := map[string]bool{}
 
-	loadLayer := func(query string, args ...any) {
-		rows, err := pool.Query(ctx, query, args...)
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var cid, layer, notes, evStatus, evNotes string
-			var valRaw, citRaw []byte
-			var expDate, perfDate *time.Time
-			var aiGen bool
-			var aiConf *float64
-			if err := rows.Scan(&cid, &layer, &valRaw, &expDate, &perfDate, &notes, &aiGen, &aiConf, &citRaw, &evStatus, &evNotes); err != nil {
-				continue
-			}
-			val := map[string]any{}
-			_ = json.Unmarshal(valRaw, &val)
-			var cits []any
-			_ = json.Unmarshal(citRaw, &cits)
-			answers[cid] = rawAnswer{
-				SourceLayer:              layer,
-				Value:                    val,
-				ExpiryDate:               expDate,
-				PerformedDate:            perfDate,
-				Notes:                    notes,
-				AIGenerated:              aiGen,
-				AIConfidence:             aiConf,
-				AICitations:              cits,
-				EvidenceVerification:     evStatus,
-				EvidenceVerificationNote: evNotes,
-			}
-		}
-	}
-
-	loadScoping := func(query string, args ...any) {
-		rows, err := pool.Query(ctx, query, args...)
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var code string
-			var b bool
-			if rows.Scan(&code, &b) == nil {
-				scopingMap[code] = b
-			}
-		}
-	}
-
 	const baseAnsSQL = `
 		SELECT ca.control_id, a.source_layer, ca.value_json, ca.expiry_date, ca.performed_date, ca.notes,
 		       ca.ai_generated, ca.ai_confidence, ca.ai_citations_json, ca.evidence_verification_status, ca.evidence_verification_notes
 		FROM control_answers ca
 		JOIN answer_sets a ON a.id = ca.answer_set_id
+ JOIN controls ctrl ON ctrl.id=ca.control_id AND (a.product_id IS NULL OR ctrl.product_overridable)
 	`
 	const baseScpSQL = `
 		SELECT sq.code, sa.answer_bool
@@ -183,33 +142,88 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		JOIN answer_sets a ON a.id = sa.answer_set_id
 	`
 
-	// Layer order: client_ai_private -> vendor_official company -> vendor_official product override
-	loadLayer(baseAnsSQL+` WHERE a.connection_id = $1 AND a.source_layer = 'client_ai_private'`, connectionID)
-	loadScoping(baseScpSQL+` WHERE a.connection_id = $1 AND a.source_layer = 'client_ai_private'`, connectionID)
-
-	loadLayer(baseAnsSQL+` WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND a.product_id IS NULL`, supplierOrgID)
-	loadScoping(baseScpSQL+` WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND a.product_id IS NULL`, supplierOrgID)
-
-	if productID != nil {
-		loadLayer(baseAnsSQL+` WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND a.product_id = $2`, supplierOrgID, *productID)
-		loadScoping(baseScpSQL+` WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND a.product_id = $2`, supplierOrgID, *productID)
+	loadLayer := func(where string, args ...any) error {
+		rows, err := pool.Query(ctx, baseAnsSQL+where, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cid string
+			var a rawAnswer
+			if err := rows.Scan(&cid, &a.SourceLayer, &a.Value, &a.ExpiryDate, &a.PerformedDate, &a.Notes, &a.AIGenerated, &a.AIConfidence, &a.AICitations, &a.EvidenceVerification, &a.EvidenceVerificationNote); err != nil {
+				return err
+			}
+			if a.AIGenerated {
+				// Older keyword mappings may contain inferred values. Only citations are reliable.
+				a.Value = nil
+				a.PerformedDate = nil
+				a.ExpiryDate = nil
+				a.AIConfidence = nil
+				a.EvidenceVerification = "unverified"
+				a.EvidenceVerificationNote = "Evidence suggestion requires review"
+			}
+			answers[cid] = a
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		scope, err := pool.Query(ctx, baseScpSQL+where, args...)
+		if err != nil {
+			return err
+		}
+		defer scope.Close()
+		for scope.Next() {
+			var code string
+			var b bool
+			if err := scope.Scan(&code, &b); err != nil {
+				return err
+			}
+			scopingMap[code] = b
+		}
+		return scope.Err()
 	}
 
+	// Layer order: client_ai_private -> vendor_official company -> vendor_official product override
+	if err := loadLayer(` WHERE a.connection_id = $1 AND a.source_layer = 'client_ai_private'`, connectionID); err != nil {
+		return nil, err
+	}
+
+	if connected {
+		if err := loadLayer(` WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND a.product_id IS NULL`, supplierOrgID); err != nil {
+			return nil, err
+		}
+
+		if productID != nil {
+			if err := loadLayer(` WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND a.product_id = $2`, supplierOrgID, *productID); err != nil {
+				return nil, err
+			}
+		}
+
+	}
 	// Analyst overrides on this connection
 	overrides := map[string]string{}
 	ovRows, err := pool.Query(ctx, `SELECT control_id, override_status FROM control_reviews WHERE connection_id = $1`, connectionID)
-	if err == nil {
-		defer ovRows.Close()
-		for ovRows.Next() {
-			var cid, ov string
-			if ovRows.Scan(&cid, &ov) == nil && ov != "none" {
-				overrides[cid] = ov
-			}
+	if err != nil {
+		return nil, err
+	}
+	defer ovRows.Close()
+	for ovRows.Next() {
+		var cid, ov string
+		if err := ovRows.Scan(&cid, &ov); err != nil {
+			return nil, err
+		}
+		if ov != "none" {
+			overrides[cid] = ov
 		}
 	}
-
-	// Live Go outside-in scanner signals for contradiction detection
-	scanSignals, scanDetails := scanner.LatestSignalsForSupplier(ctx, pool, supplierOrgID)
+	if err := ovRows.Err(); err != nil {
+		return nil, err
+	}
+	scanSignals, scanDetails, err := scanner.LatestSignalsForSupplier(ctx, pool, supplierOrgID)
+	if err != nil {
+		return nil, err
+	}
 
 	// Load all active framework controls
 	cRows, err := pool.Query(ctx, `
@@ -231,6 +245,8 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		ConnectionID:  connectionID,
 		SupplierOrgID: supplierOrgID,
 		SupplierName:  supplierName,
+		ProductID:     productID,
+		ProductName:   productName,
 		PolicyID:      policyID,
 		PolicyName:    policyName,
 		DomainScores:  map[string]float64{},
@@ -249,15 +265,21 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 			scannerKey                                       *string
 		)
 		if err := cRows.Scan(&cid, &domCode, &domName, &code, &title, &qText, &cType, &defThreshRaw, &prodOver, &scopeRaw, &scannerKey, &mapRaw); err != nil {
-			continue
+			return nil, err
 		}
 
 		threshold := map[string]any{}
-		_ = json.Unmarshal(defThreshRaw, &threshold)
+		if err := json.Unmarshal(defThreshRaw, &threshold); err != nil {
+			return nil, err
+		}
 		scopeRule := map[string]any{}
-		_ = json.Unmarshal(scopeRaw, &scopeRule)
+		if err := json.Unmarshal(scopeRaw, &scopeRule); err != nil {
+			return nil, err
+		}
 		var mappings []string
-		_ = json.Unmarshal(mapRaw, &mappings)
+		if err := json.Unmarshal(mapRaw, &mappings); err != nil {
+			return nil, err
+		}
 
 		required := true
 		severity := "medium"
@@ -321,7 +343,10 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		}
 
 		// 3. Evaluate 7 typed control formats
-		if !hasAns {
+		if ans.AIGenerated {
+			ev.Status = "NotScored"
+			ev.Reason = "Evidence suggestion requires analyst review"
+		} else if !hasAns {
 			ev.Status = "NotScored"
 			ev.Reason = "No answer submitted yet"
 		} else {
@@ -342,7 +367,7 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		}
 
 		// 5. Analyst Override
-		if ov, hasOv := overrides[cid]; hasOv {
+		if ov, hasOv := overrides[cid]; hasOv && ev.AnswerSource != "vendor_official" {
 			ev.AnalystOverride = ov
 			switch ov {
 			case "compliant":
@@ -385,6 +410,9 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		report.Controls = append(report.Controls, ev)
 	}
 
+	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
 	if totalScored > 0 {
 		passed := 0
 		for _, p := range domainPass {
@@ -401,7 +429,17 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 	return report, nil
 }
 
+func calendarUTC(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+}
+
 func evaluateTypedControl(cType string, ans rawAnswer, threshold map[string]any) (string, string) {
+	return evaluateTypedControlAt(cType, ans, threshold, time.Now().UTC())
+}
+
+func evaluateTypedControlAt(cType string, ans rawAnswer, threshold map[string]any, now time.Time) (string, string) {
+	todayUTC := calendarUTC(now.UTC())
 	switch cType {
 	case "yes_compliant":
 		b, ok := ans.Value["bool"].(bool)
@@ -431,7 +469,7 @@ func evaluateTypedControl(cType string, ans rawAnswer, threshold map[string]any)
 		if ans.ExpiryDate == nil {
 			return "NotCompliant", "Missing certificate expiry date"
 		}
-		if ans.ExpiryDate.Before(time.Now().UTC().Truncate(24 * time.Hour)) {
+		if calendarUTC(*ans.ExpiryDate).Before(todayUTC) {
 			return "NotCompliant", fmt.Sprintf("Certificate expired on %s", ans.ExpiryDate.Format("2006-01-02"))
 		}
 		return "Compliant", fmt.Sprintf("Valid until %s", ans.ExpiryDate.Format("2006-01-02"))
@@ -448,7 +486,10 @@ func evaluateTypedControl(cType string, ans rawAnswer, threshold map[string]any)
 		if v, ok := threshold["max_days"].(float64); ok && v > 0 {
 			maxDays = v
 		}
-		ageDays := time.Since(*ans.PerformedDate).Hours() / 24
+		ageDays := todayUTC.Sub(calendarUTC(*ans.PerformedDate)).Hours() / 24
+		if ageDays < 0 {
+			return "NotCompliant", "Activity date is in the future"
+		}
 		if ageDays > maxDays {
 			return "NotCompliant", fmt.Sprintf("Last performed %.0f days ago (policy max %.0f days)", ageDays, maxDays)
 		}
