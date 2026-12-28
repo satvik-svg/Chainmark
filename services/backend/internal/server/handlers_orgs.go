@@ -217,7 +217,7 @@ func (s *Server) handleSearchNetworkOrgs(w http.ResponseWriter, r *http.Request)
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT id, name, COALESCE(primary_domain, ''), COALESCE(industry, ''), COALESCE(trust_centre_url, '')
 		FROM organisations
-		WHERE is_private_record = FALSE
+		WHERE is_private_record = FALSE AND org_type IN ('supplier','both') AND id IN (SELECT supplier_id FROM directory_listings WHERE visibility IN ('listed','limited'))
 		  AND ($1 = '' OR LOWER(name) LIKE '%' || $1 || '%' OR normalized_name LIKE '%' || $1 || '%')
 		  AND ($2 = '' OR LOWER(COALESCE(primary_domain, '')) LIKE '%' || $2 || '%')
 		ORDER BY name LIMIT 25
@@ -329,6 +329,8 @@ func (s *Server) handleCreatePrivateVendor(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
+		ProductID          string `json:"product_id"`
+		StandardPolicy     bool   `json:"standard_policy"`
 		ExistingSupplierID string `json:"existing_supplier_id"`
 		Name               string `json:"name"`
 		Domain             string `json:"domain"`
@@ -365,6 +367,31 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 	}
 
 	supplierID := req.ExistingSupplierID
+	if req.ProductID != "" {
+		var ok bool
+		if supplierID == "" || s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM products WHERE id=$1 AND supplier_org_id=$2)`, req.ProductID, supplierID).Scan(&ok) != nil || !ok {
+			writeError(w, 400, "invalid product")
+			return
+		}
+	}
+	if supplierID != "" {
+		var ok bool
+		if s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 `+visibleListing+`)`, ac.ActiveOrgID, supplierID).Scan(&ok) != nil || !ok {
+			writeError(w, 403, "listing unavailable")
+			return
+		}
+	}
+	if req.PolicyID != "" && req.StandardPolicy {
+		writeError(w, http.StatusBadRequest, "cannot combine standard_policy with a custom policy_id")
+		return
+	}
+	if req.PolicyID != "" {
+		var ok bool
+		if s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM policies WHERE id=$1 AND client_org_id=$2)`, req.PolicyID, ac.ActiveOrgID).Scan(&ok) != nil || !ok {
+			writeError(w, 400, "invalid policy")
+			return
+		}
+	}
 	duplicateHint := ""
 
 	if supplierID == "" {
@@ -435,24 +462,37 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 
 	// Check if vendor previously blocked this client
 	var existingMode string
-	_ = s.pool.QueryRow(r.Context(), `SELECT mode FROM connections WHERE client_org_id = $1 AND supplier_org_id = $2 AND product_id IS NULL`, ac.ActiveOrgID, supplierID).Scan(&existingMode)
+	_ = s.pool.QueryRow(r.Context(), `SELECT mode FROM connections WHERE client_org_id = $1 AND supplier_org_id = $2 AND product_id IS NOT DISTINCT FROM NULLIF($3,'')::uuid`, ac.ActiveOrgID, supplierID, req.ProductID).Scan(&existingMode)
+	var blocked bool
+	if err := s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM directory_enquiries WHERE supplier_id=$1 AND buyer_id=$2 AND status='blocked')`, supplierID, ac.ActiveOrgID).Scan(&blocked); err != nil || blocked {
+		writeError(w, 403, "request unavailable")
+		return
+	}
+	if existingMode == "network_connected" || existingMode == "network_invited" {
+		writeError(w, 409, "connection already active or pending")
+		return
+	}
 	if existingMode == "blocked" {
 		writeError(w, http.StatusForbidden, "this vendor has blocked connection requests from your organisation")
 		return
 	}
 
-	if req.PolicyID == "" {
+	if req.PolicyID == "" && !req.StandardPolicy {
 		_ = s.pool.QueryRow(r.Context(), `SELECT id FROM policies WHERE client_org_id = $1 ORDER BY is_default DESC, created_at LIMIT 1`, ac.ActiveOrgID).Scan(&req.PolicyID)
 	}
 
+	conflict := "(client_org_id, supplier_org_id) WHERE product_id IS NULL"
+	if req.ProductID != "" {
+		conflict = "(client_org_id, supplier_org_id, product_id)"
+	}
 	var connID string
 	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO connections (client_org_id, supplier_org_id, mode, criticality, policy_id, invite_email, invited_at, next_review_due_at)
-		VALUES ($1, $2, 'network_invited', $3, NULLIF($4, '')::uuid, NULLIF($5, ''), NOW(), NOW() + INTERVAL '365 days')
-		ON CONFLICT (client_org_id, supplier_org_id) WHERE product_id IS NULL
-		DO UPDATE SET mode = 'network_invited', invite_email = EXCLUDED.invite_email, invited_at = NOW(), updated_at = NOW()
+ INSERT INTO connections (client_org_id, supplier_org_id, mode, criticality, policy_id, product_id, invite_email, invited_at, next_review_due_at)
+		VALUES ($1, $2, 'network_invited', $3, NULLIF($4, '')::uuid, NULLIF($6, '')::uuid, NULLIF($5, ''), NOW(), NOW() + INTERVAL '365 days')
+		ON CONFLICT `+conflict+`
+		DO UPDATE SET mode = 'network_invited', invite_email = EXCLUDED.invite_email, invited_at = NOW(), updated_at = NOW(), policy_id=EXCLUDED.policy_id WHERE connections.mode IN ('declined','revoked')
 		RETURNING id
-	`, ac.ActiveOrgID, supplierID, req.Criticality, req.PolicyID, req.InviteEmail).Scan(&connID)
+	`, ac.ActiveOrgID, supplierID, req.Criticality, req.PolicyID, req.InviteEmail, req.ProductID).Scan(&connID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
@@ -483,7 +523,7 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 	if side == "supplier" {
 		query = `
 			SELECT c.id, c.client_org_id, co.name, COALESCE(co.primary_domain, ''), c.supplier_org_id, so.name,
-			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default'),
+			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default Standard Policy'),
 			       c.invite_email, c.next_review_due_at, c.created_at
 			FROM connections c
 			JOIN organisations co ON co.id = c.client_org_id
@@ -496,7 +536,7 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 	} else {
 		query = `
 			SELECT c.id, c.client_org_id, co.name, COALESCE(so.primary_domain, ''), c.supplier_org_id, so.name,
-			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default'),
+			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default Standard Policy'),
 			       c.invite_email, c.next_review_due_at, c.created_at
 			FROM connections c
 			JOIN organisations co ON co.id = c.client_org_id
@@ -522,6 +562,13 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 		var nextDue *time.Time
 		var createdAt time.Time
 		if rows.Scan(&id, &clientID, &clientName, &domain, &supplierID, &supplierName, &prodID, &prodName, &mode, &crit, &polID, &polName, &invEmail, &nextDue, &createdAt) == nil {
+			if side == "supplier" {
+				polID = nil
+				polName = ""
+				crit = ""
+				nextDue = nil
+				invEmail = nil
+			}
 			out = append(out, map[string]any{
 				"id": id, "client_org_id": clientID, "client_name": clientName,
 				"supplier_org_id": supplierID, "supplier_name": supplierName, "domain": domain,
@@ -537,24 +584,31 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetConnection(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
-	var clientID, supplierID, supplierName, domain, tcURL, mode, crit, notes string
+	var clientID, supplierID, supplierName, domain, tcURL, prodName, mode, crit, notes string
 	var prodID, polID *string
 	var nextDue *time.Time
 	err := s.pool.QueryRow(r.Context(), `
 		SELECT c.client_org_id, c.supplier_org_id, so.name, COALESCE(so.primary_domain, ''), COALESCE(so.trust_centre_url, ''),
-		       c.product_id, c.mode, c.criticality, c.policy_id, c.client_notes, c.next_review_due_at
+		       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, c.client_notes, c.next_review_due_at
 		FROM connections c
 		JOIN organisations so ON so.id = c.supplier_org_id
+		LEFT JOIN products pr ON pr.id = c.product_id
 		WHERE c.id = $1 AND (c.client_org_id = $2 OR (c.supplier_org_id = $2 AND c.mode <> 'private_only'))
-	`, id, ac.ActiveOrgID).Scan(&clientID, &supplierID, &supplierName, &domain, &tcURL, &prodID, &mode, &crit, &polID, &notes, &nextDue)
+	`, id, ac.ActiveOrgID).Scan(&clientID, &supplierID, &supplierName, &domain, &tcURL, &prodID, &prodName, &mode, &crit, &polID, &notes, &nextDue)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "connection not found")
 		return
 	}
+	if ac.ActiveOrgID != clientID {
+		notes = ""
+		crit = ""
+		polID = nil
+		nextDue = nil
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": id, "client_org_id": clientID, "supplier_org_id": supplierID,
 		"supplier_name": supplierName, "domain": domain, "trust_centre_url": tcURL,
-		"product_id": prodID, "mode": mode, "criticality": crit, "policy_id": polID,
+		"product_id": prodID, "product_name": prodName, "mode": mode, "criticality": crit, "policy_id": polID,
 		"client_notes": notes, "next_review_due_at": nextDue,
 	})
 }
@@ -579,10 +633,17 @@ func (s *Server) handleUpdateConnection(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	if req.PolicyID != nil && *req.PolicyID != "" {
+		var ok bool
+		if s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM policies WHERE id = $1 AND client_org_id = $2)`, *req.PolicyID, ac.ActiveOrgID).Scan(&ok) != nil || !ok {
+			writeError(w, http.StatusBadRequest, "invalid policy")
+			return
+		}
+	}
 	_, err := s.pool.Exec(r.Context(), `
 		UPDATE connections SET
 			criticality = COALESCE($1, criticality),
-			policy_id = COALESCE(NULLIF($2, '')::uuid, policy_id),
+			policy_id = CASE WHEN $2::text IS NULL THEN policy_id ELSE NULLIF($2, '')::uuid END,
 			product_id = COALESCE(NULLIF($3, '')::uuid, product_id),
 			client_notes = COALESCE($4, client_notes),
 			updated_at = NOW()
@@ -620,7 +681,7 @@ func (s *Server) handleRespondConnection(w http.ResponseWriter, r *http.Request)
 	}
 	tag, err := s.pool.Exec(r.Context(), `
 		UPDATE connections SET mode = $1, approved_at = CASE WHEN $1 = 'network_connected' THEN NOW() ELSE approved_at END, updated_at = NOW()
-		WHERE id = $2 AND supplier_org_id = $3
+		WHERE id = $2 AND supplier_org_id = $3 AND mode='network_invited'
 	`, newMode, id, ac.ActiveOrgID)
 	if err != nil || tag.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "connection request not found")
@@ -779,10 +840,10 @@ func (s *Server) handleFederatedOverview(w http.ResponseWriter, r *http.Request)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sub_entities":       subs,
-		"rolled_up_vendors":  totalVendors,
-		"rolled_up_risks":    totalRisks,
-		"communications":     comms,
+		"sub_entities":      subs,
+		"rolled_up_vendors": totalVendors,
+		"rolled_up_risks":   totalRisks,
+		"communications":    comms,
 	})
 }
 
