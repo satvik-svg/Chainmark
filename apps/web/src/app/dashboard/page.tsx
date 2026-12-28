@@ -347,3 +347,352 @@ export default function DashboardPage() {
                     className={`flex h-9 w-full items-center justify-between rounded-[8px] px-2.5 text-[14px] transition-colors duration-150 ${
                       active
                         ? "bg-[#1C212E] font-medium text-[#F1F3F7] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                        : "text-[#B2BAC9] hover:bg-[#151922] hover:text-[#F1F3F7]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <span className="flex h-4 w-4 items-center justify-center">
+                        <Icon className={`h-4 w-4 ${active ? "text-[#2DD4BF]" : "text-[#858E9F]"}`} strokeWidth={1.5} />
+                      </span>
+                      <span>{item.label}</span>
+                    </span>
+                    {typeof item.count === "number" && item.count > 0 && (
+                      <span className="font-mono text-[12px] tabular-nums text-[#858E9F]">{item.count}</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* User Footer */}
+      <div className="border-t border-[#F1F3F7]/8 p-4">
+        <div className="truncate text-[13px] font-medium text-[#F1F3F7]">{session.user?.full_name}</div>
+        <div className="truncate text-[12px] text-[#858E9F]">{session.user?.email}</div>
+        <button
+          onClick={logout}
+          className="mt-3 inline-flex items-center gap-2 text-[13px] text-[#858E9F] transition-colors hover:text-[#F1F3F7]"
+        >
+          <LogOut className="h-4 w-4" strokeWidth={1.5} />
+          <span>Sign out</span>
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen w-full overflow-x-hidden bg-[#10131A] text-[#F1F3F7]">
+      {/* Desktop Sidebar (>= lg) */}
+      <aside className="hidden w-[252px] shrink-0 border-r border-[#F1F3F7]/8 lg:block">
+        <div className="sticky top-0 h-screen">{SidebarContent}</div>
+      </aside>
+
+      {/* Mobile Drawer Sidebar (< lg) */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div className="fixed inset-0 bg-black/70" onClick={() => setMobileMenuOpen(false)} />
+          <div className="relative z-10 w-[264px] max-w-[82vw] border-r border-[#F1F3F7]/10">
+            {SidebarContent}
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Column */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Bar (56px) */}
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#F1F3F7]/8 bg-[#0E1117]/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              onClick={() => setMobileMenuOpen(true)}
+              className="rounded-[6px] p-1.5 text-[#B2BAC9] hover:bg-[#1C212E] hover:text-[#F1F3F7] lg:hidden"
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" strokeWidth={1.5} />
+            </button>
+            <span className="truncate text-[14px] font-medium text-[#F1F3F7]">{activeTitle}</span>
+            <span className="hidden h-3.5 w-px bg-[#F1F3F7]/12 sm:block" />
+            <span className="hidden truncate font-mono text-[12px] text-[#858E9F] sm:block">
+              {session.active_org?.name}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-3">
+            <div className="hidden sm:block">
+              <StatusIndicator
+                status="Compliant"
+                label={session.active_org?.ai_enabled ? "AI ready" : "AI off"}
+                mono
+              />
+            </div>
+            <button
+              onClick={() => setNav("vendors")}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#F1F3F7] px-3 text-[13px] font-medium text-[#0B0D12] transition-[background-color,transform] duration-150 hover:bg-white active:scale-[0.98]"
+            >
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Add vendor
+            </button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
+          {toast && (
+            <div className="mb-6 flex items-center justify-between gap-3 rounded-[10px] border border-[#2DD4BF]/30 bg-[#151922] px-4 py-3 text-[13px] text-[#F1F3F7]">
+              <span className="flex items-center gap-2.5">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2DD4BF]" />
+                {toast}
+              </span>
+              <button onClick={() => setToast("")} className="shrink-0 text-[12px] text-[#858E9F] hover:text-[#F1F3F7]">
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {nav === "overview" && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <div>
+                  <h1 className="text-[26px] font-medium leading-[1.15] tracking-[-0.02em] text-[#F1F3F7] sm:text-[30px]">
+                    {session.active_org?.name}
+                  </h1>
+                  <p className="mt-1 text-[14px] text-[#B2BAC9]">
+                    Third-party posture, open risks, and fourth-party dependencies
+                  </p>
+                </div>
+                <span className="font-mono text-[12px] text-[#858E9F]">Framework v2026.2</span>
+              </div>
+
+              {/* 4 Pure Stat Cards */}
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {[
+                  {
+                    label: "Managed vendors",
+                    value: String(reporting?.total_vendors ?? 0),
+                    meta: `${reporting?.private_vendors ?? 0} private · ${reporting?.network_vendors ?? 0} network`,
+                  },
+                  {
+                    label: "Reviewed score",
+                    value: `${reporting?.avg_compliance_score ?? 0}%`,
+                    meta: `${reporting?.completed_scans ?? 0} live domain scans`,
+                    accent: true,
+                  },
+                  {
+                    label: "Open risks",
+                    value: String(reporting?.open_risks ?? 0),
+                    meta: `${reporting?.critical_high_risks ?? 0} critical or high`,
+                  },
+                  {
+                    label: "Open fixes",
+                    value: String(reporting?.open_remediations ?? 0),
+                    meta: `${reporting?.expiring_documents ?? 0} certs expiring in 30d`,
+                  },
+                ].map((kpi) => (
+                  <div key={kpi.label} className="rounded-[12px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
+                    <div className="text-[13px] text-[#B2BAC9]">{kpi.label}</div>
+                    <div className={`mt-3 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2DD4BF]" : "text-[#F1F3F7]"}`}>
+                      {kpi.value}
+                    </div>
+                    <div className="mt-3 text-[13px] text-[#858E9F]">{kpi.meta}</div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Honest Empty Onboarding State OR Live Populated Chart + Watchlist */}
+              {connections.length === 0 ? (
+                <div className="rounded-[14px] border border-[#F1F3F7]/10 bg-[#151922] p-6 sm:p-8">
+                  <h2 className="text-[20px] font-medium text-[#F1F3F7]">Start monitoring your supply chain</h2>
+                  <p className="mt-2 max-w-[34rem] text-[14px] leading-[1.6] text-[#B2BAC9]">
+                    Your ledger has no vendors yet. Add a silent private vendor to upload PDFs and run live scans, or populate three real sample vendors to explore the workspace right away.
+                  </p>
+                  <div className="mt-6 flex flex-wrap gap-3">
+                    <button
+                      onClick={() => setNav("vendors")}
+                      className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#F1F3F7] px-4 text-[14px] font-medium text-[#0B0D12] hover:bg-white"
+                    >
+                      <Plus className="h-4 w-4" strokeWidth={1.5} />
+                      Add first vendor
+                    </button>
+                    <button
+                      disabled={seeding}
+                      onClick={seedSampleSupplyChain}
+                      className="inline-flex h-10 items-center whitespace-nowrap rounded-[8px] border border-[#F1F3F7]/14 bg-[#1C212E] px-4 text-[14px] font-medium text-[#F1F3F7] hover:bg-[#252C3D] disabled:opacity-50"
+                    >
+                      {seeding ? "Populating..." : "Load sample supply chain"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid gap-6 lg:grid-cols-12">
+                  {/* Live Vendor Criticality & Posture Breakdown (8 cols) */}
+                  <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 lg:col-span-8">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div>
+                        <div className="text-[15px] font-medium text-[#F1F3F7]">Portfolio exposure by tier</div>
+                        <div className="mt-0.5 text-[13px] text-[#858E9F]">Live vendor count grouped by assigned criticality</div>
+                      </div>
+                      <span className="font-mono text-[12px] text-[#2DD4BF]">{connections.length} total</span>
+                    </div>
+
+                    <div className="mt-8 space-y-5">
+                      {[
+                        { label: "Critical tier", count: critCounts.critical, color: "bg-[#E5484D]" },
+                        { label: "High tier", count: critCounts.high, color: "bg-[#D99B26]" },
+                        { label: "Medium tier", count: critCounts.medium, color: "bg-[#2DD4BF]" },
+                        { label: "Low tier", count: critCounts.low, color: "bg-[#858E9F]" },
+                      ].map((row) => (
+                        <div key={row.label}>
+                          <div className="flex items-baseline justify-between text-[14px]">
+                            <span className="text-[#F1F3F7]">{row.label}</span>
+                            <span className="font-mono text-[13px] tabular-nums text-[#B2BAC9]">{row.count}</span>
+                          </div>
+                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#10131A]">
+                            <div
+                              className={`h-full rounded-full ${row.color}`}
+                              style={{ width: `${row.count === 0 ? 0 : Math.max(8, Math.round((row.count / maxCrit) * 100))}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Active Vendors Watchlist (4 cols) */}
+                  <div className="flex flex-col justify-between rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 lg:col-span-4">
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-[15px] font-medium text-[#F1F3F7]">Recent vendors</span>
+                        <button
+                          onClick={() => setNav("vendors")}
+                          className="inline-flex items-center gap-1 text-[13px] text-[#B2BAC9] hover:text-[#F1F3F7]"
+                        >
+                          View all <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
+                        </button>
+                      </div>
+                      <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                        {connections.slice(0, 5).map((c) => (
+                          <button
+                            key={c.id}
+                            onClick={() => setNav("vendors")}
+                            className="flex w-full items-center justify-between gap-2 py-3 text-left"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-[14px] font-medium text-[#F1F3F7]">{c.supplier_name}</div>
+                              <div className="truncate font-mono text-[12px] text-[#858E9F]">{c.domain || "No domain"}</div>
+                            </div>
+                            <StatusIndicator status={c.mode} />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[#F1F3F7]/8 pt-4">
+                      <button
+                        onClick={() => setNav("network")}
+                        className="rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] px-3 py-2 text-left text-[13px] text-[#B2BAC9] hover:bg-[#1C212E] hover:text-[#F1F3F7]"
+                      >
+                        4th-party map
+                      </button>
+                      <button
+                        onClick={() => setNav("insights")}
+                        className="rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] px-3 py-2 text-left text-[13px] text-[#B2BAC9] hover:bg-[#1C212E] hover:text-[#F1F3F7]"
+                      >
+                        Audit export
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {nav === "action_centre" && (
+            <div className="space-y-6">
+              <div>
+                <h1 className="text-[26px] font-medium tracking-[-0.02em] text-[#F1F3F7] sm:text-[30px]">Action centre</h1>
+                <p className="mt-1 text-[14px] text-[#B2BAC9]">Items awaiting your team across all vendors</p>
+              </div>
+              <div className="grid gap-6 lg:grid-cols-2">
+                <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[15px] font-medium text-[#F1F3F7]">Open remediations</span>
+                    <span className="font-mono text-[12px] text-[#858E9F]">{actionCentre?.remediations?.length || 0}</span>
+                  </div>
+                  <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                    {(actionCentre?.remediations || []).length === 0 && (
+                      <p className="py-4 text-[14px] text-[#858E9F]">No open remediation tasks</p>
+                    )}
+                    {(actionCentre?.remediations || []).map((r: any) => (
+                      <button
+                        key={r.id}
+                        onClick={() => setNav("vendors")}
+                        className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:bg-[#1C212D]/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-[14px] font-medium text-[#F1F3F7]">{r.title}</div>
+                          <div className="mt-0.5 font-mono text-[12px] text-[#858E9F]">
+                            {r.supplier_name} · Due {r.due_date || "Unscheduled"}
+                          </div>
+                        </div>
+                        <StatusIndicator status={r.priority} label={formatLabel(r.priority)} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-6">
+                  <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[15px] font-medium text-[#F1F3F7]">Incoming requests</span>
+                      <span className="font-mono text-[12px] text-[#858E9F]">{actionCentre?.pending_connections?.length || 0}</span>
+                    </div>
+                    <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                      {(actionCentre?.pending_connections || []).length === 0 && (
+                        <p className="py-3 text-[14px] text-[#858E9F]">No pending profile requests</p>
+                      )}
+                      {(actionCentre?.pending_connections || []).map((p: any) => (
+                        <div key={p.connection_id} className="flex items-center justify-between py-3">
+                          <span className="text-[14px] font-medium text-[#F1F3F7]">{p.client_name}</span>
+                          <button onClick={() => setNav("vendors")} className="h-8 rounded-[6px] border border-[#F1F3F7]/14 bg-[#1C212E] px-3 text-[13px] font-medium text-[#F1F3F7]">
+                            Review
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[15px] font-medium text-[#F1F3F7]">Expiring documents</span>
+                      <span className="font-mono text-[12px] text-[#858E9F]">{actionCentre?.expiring_documents?.length || 0}</span>
+                    </div>
+                    <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                      {(actionCentre?.expiring_documents || []).length === 0 && (
+                        <p className="py-3 text-[14px] text-[#858E9F]">All documents are current</p>
+                      )}
+                      {(actionCentre?.expiring_documents || []).map((d: any) => (
+                        <div key={d.id} className="flex items-center justify-between py-3">
+                          <span className="truncate text-[14px] text-[#F1F3F7]">{d.file_name}</span>
+                          <span className="shrink-0 font-mono text-[12px] text-[#D99B26]">{d.expires_at}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {nav === "vendors" && <VendorsModule activeOrgId={session.active_org?.id} onNotify={notify} />}
+          {nav === "profile" && <MyProfileModule onNotify={notify} />}
+          {nav === "policies" && <PoliciesModule onNotify={notify} />}
+          {nav === "risks" && <RiskRegisterModule onNotify={notify} />}
+          {nav === "network" && <SupplyChainMapModule onNotify={notify} />}
+          {nav === "threats" && <EmergingThreatsModule onNotify={notify} />}
+          {nav === "communities" && <CommunitiesFederatedModule onNotify={notify} />}
+          {nav === "insights" && <InsightsAuditModule onNotify={notify} />}
+          {nav === "settings" && <SettingsIntegrationsModule onNotify={notify} />}
+        </main>
+      </div>
+    </div>
+  );
+}
