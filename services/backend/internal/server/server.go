@@ -129,6 +129,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/org/users", s.handleListOrgUsers)
 			r.Post("/org/users/invite", s.handleInviteOrgUser)
 			r.Patch("/org/users/{id}/role", s.handleUpdateOrgUserRole)
+			r.Get("/directory", s.directory)
+			r.Post("/directory/{action}", s.updateDirectory)
 			r.Get("/orgs/search", s.handleSearchNetworkOrgs)
 			r.Post("/vendors/private", s.handleCreatePrivateVendor)
 			r.Post("/vendors/invite", s.handleInviteNetworkVendor)
@@ -265,7 +267,9 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 				OrgRole:     "admin",
 				ViaAPIKey:   true,
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authCtxKey{}, ac)))
+			if s.connectionAccess(w, r, ac) {
+				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authCtxKey{}, ac)))
+			}
 			return
 		}
 
@@ -285,11 +289,11 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		var ac AuthContext
 		err := s.pool.QueryRow(ctx, `
 			SELECT s.id, u.id, u.email, u.full_name, u.mfa_enabled, s.mfa_verified,
-			       COALESCE(s.active_org_id::text, ''), COALESCE(m.role, 'analyst')
+			       COALESCE(s.active_org_id::text, ''), COALESCE(m.role, 'viewer')
 			FROM sessions s
 			JOIN users u ON u.id = s.user_id
 			LEFT JOIN org_memberships m ON m.user_id = u.id AND m.org_id = s.active_org_id
-			WHERE s.token_hash = $1 AND s.expires_at > NOW()
+			WHERE s.token_hash = $1 AND s.expires_at > NOW() AND (s.active_org_id IS NULL OR m.user_id IS NOT NULL)
 		`, tokenHash).Scan(&ac.SessionID, &ac.UserID, &ac.Email, &ac.FullName, &ac.MFAEnabled, &ac.MFAVerified, &ac.ActiveOrgID, &ac.OrgRole)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "session expired or invalid")
@@ -328,7 +332,9 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 
-		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authCtxKey{}, &ac)))
+		if s.connectionAccess(w, r, &ac) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authCtxKey{}, &ac)))
+		}
 	})
 }
 
@@ -462,4 +468,21 @@ func normalizeOrgName(name string) string {
 		}
 	}
 	return out.String()
+}
+
+// Only the buyer may read private assessments. A connected supplier participates in discussions.
+func (s *Server) connectionAccess(w http.ResponseWriter, r *http.Request, ac *AuthContext) bool {
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/connections/")
+	if !ok {
+		return true
+	}
+	id, action, _ := strings.Cut(path, "/")
+	var buyer, supplier, mode string
+	if s.pool.QueryRow(r.Context(), `SELECT client_org_id,supplier_org_id,mode FROM connections WHERE id=$1`, id).Scan(&buyer, &supplier, &mode) == nil {
+		if ac.ActiveOrgID == buyer || (ac.ActiveOrgID == supplier && (action == "respond" || mode == "network_connected" && (action == "" || action == "discussions" || action == "custom-answers"))) {
+			return true
+		}
+	}
+	writeError(w, http.StatusForbidden, "connection access denied")
+	return false
 }
