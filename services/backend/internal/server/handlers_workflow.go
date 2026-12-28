@@ -2,12 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"chainmark/backend/internal/crypto"
 	"chainmark/backend/internal/integrations"
@@ -171,7 +173,11 @@ func (s *Server) handleCreateConnectionReview(w http.ResponseWriter, r *http.Req
 
 	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "connection not found")
+		} else {
+			writeServerError(w, err, "compliance assessment unavailable")
+		}
 		return
 	}
 
@@ -250,14 +256,14 @@ func (s *Server) handleUpsertControlReview(w http.ResponseWriter, r *http.Reques
 	// Do not allow overriding a vendor's official submitted answer (keeps two-layer integrity)
 	if req.OverrideStatus != "none" {
 		var hasVendorOfficial bool
-		_ = s.pool.QueryRow(r.Context(), `
+		err := s.pool.QueryRow(r.Context(), `
 			SELECT EXISTS(
 				SELECT 1 FROM control_answers ca
 				JOIN answer_sets a ON a.id = ca.answer_set_id
-				WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND ca.control_id = $2
+				WHERE EXISTS(SELECT 1 FROM connections WHERE id=$3 AND mode='network_connected') AND a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND ca.control_id = $2
 			)
-		`, supplierOrgID, controlID).Scan(&hasVendorOfficial)
-		if hasVendorOfficial {
+		`, supplierOrgID, controlID, connID).Scan(&hasVendorOfficial)
+		if err != nil || hasVendorOfficial {
 			writeError(w, http.StatusForbidden, "vendor official answers cannot be overridden; raise a remediation or discussion instead")
 			return
 		}
@@ -265,6 +271,7 @@ func (s *Server) handleUpsertControlReview(w http.ResponseWriter, r *http.Reques
 	if req.ReviewStatus == "" {
 		req.ReviewStatus = "approved"
 	}
+	req.OverrideStatus = strings.TrimPrefix(req.OverrideStatus, "override_")
 	_, err := s.pool.Exec(r.Context(), `
 		INSERT INTO control_reviews (connection_id, control_id, override_status, review_status, notes, reviewed_by, reviewed_at)
 		VALUES ($1, $2, $3, $4, $5, NULLIF($6, '')::uuid, NOW())
@@ -489,15 +496,19 @@ func (s *Server) handleUpdateRemediationStatus(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusForbidden, "not authorized to update this remediation")
 		return
 	}
-	if ac.ActiveOrgID == supplierOrgID && ac.ActiveOrgID != clientOrgID && (req.Status == "verified" || req.Status == "closed") {
-		writeError(w, http.StatusForbidden, "only the client can verify or close a remediation; submit it for review instead")
+	if (ac.ActiveOrgID == supplierOrgID && !(req.Status == "in_progress" && (currentStatus == "open" || currentStatus == "rejected") || req.Status == "submitted" && currentStatus == "in_progress")) || (ac.ActiveOrgID == clientOrgID && !(req.Status == "verified" || req.Status == "closed" && currentStatus == "verified" || req.Status == "rejected" && currentStatus == "submitted")) {
+		writeError(w, http.StatusForbidden, "invalid remediation transition for your organisation")
 		return
 	}
 	if req.Status == "verified" && currentStatus != "submitted" {
 		writeError(w, http.StatusBadRequest, "remediation must be submitted by the vendor before it can be verified as fixed")
 		return
 	}
-	_, err = s.pool.Exec(r.Context(), `UPDATE remediation_requests SET status = $1, updated_at = NOW() WHERE id = $2`, req.Status, id)
+	tag, err := s.pool.Exec(r.Context(), `UPDATE remediation_requests SET status = $1, updated_at = NOW() WHERE id = $2 AND status=$3`, req.Status, id, currentStatus)
+	if err == nil && tag.RowsAffected() == 0 {
+		writeError(w, 409, "status changed, refresh and try again")
+		return
+	}
 	if err != nil {
 		writeServerError(w, err, "failed to update remediation")
 		return
@@ -727,7 +738,11 @@ func (s *Server) handleCreateBusinessApproval(w http.ResponseWriter, r *http.Req
 
 	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "connection not found")
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "connection not found")
+		} else {
+			writeServerError(w, err, "compliance assessment unavailable")
+		}
 		return
 	}
 	var openRisks int
@@ -874,10 +889,10 @@ func (s *Server) handleDecidePublicApproval(w http.ResponseWriter, r *http.Reque
 		"org_id":     clientOrgID,
 		"event_type": evName,
 		"data": map[string]any{
-			"connection_id":  connID,
-			"approved_by":    approverEmail,
-			"decision":       req.Decision,
-			"summary":        fmt.Sprintf("Executive %s %s vendor onboarding", approverEmail, req.Decision),
+			"connection_id": connID,
+			"approved_by":   approverEmail,
+			"decision":      req.Decision,
+			"summary":       fmt.Sprintf("Executive %s %s vendor onboarding", approverEmail, req.Decision),
 		},
 	})
 
