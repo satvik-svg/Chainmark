@@ -371,9 +371,9 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		SELECT t.id, t.title, t.cve_ids, t.severity, t.description, t.published_at,
 		       COALESCE(t.created_by_org_id::text, '') = $1 AS is_publisher,
 		       COALESCE(mr.status, 'unanswered') AS my_status,
-		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.client_org_id = $1 AND r2.status = 'affected') AS affected_count,
-		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.client_org_id = $1) AS responded_count,
-		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1) AS total_vendors
+		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.mode IN ('network_connected','private_only') AND c.client_org_id = $1 AND r2.status = 'affected') AS affected_count,
+		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.mode IN ('network_connected','private_only') AND c.client_org_id = $1) AS responded_count,
+		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1 AND c.mode IN ('network_connected','private_only')) AS total_vendors
 		FROM emerging_threats t
 		LEFT JOIN emerging_threat_responses mr ON mr.threat_id = t.id AND mr.supplier_org_id = $1
 		WHERE t.created_by_org_id IS NULL
@@ -450,12 +450,12 @@ func (s *Server) handleGetThreatMetrics(w http.ResponseWriter, r *http.Request) 
 	ac := getAuth(r)
 	threatID := chi.URLParam(r, "id")
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT c.id, so.id, so.name, c.criticality, COALESCE(tr.status, 'unanswered'), COALESCE(tr.notes, ''), tr.updated_at
+		SELECT DISTINCT ON (so.id) c.id, so.id, so.name, c.criticality, COALESCE(tr.status, 'unanswered'), COALESCE(tr.notes, ''), tr.updated_at
 		FROM connections c
 		JOIN organisations so ON so.id = c.supplier_org_id
 		LEFT JOIN emerging_threat_responses tr ON tr.threat_id = $1 AND tr.supplier_org_id = so.id
-		WHERE c.client_org_id = $2
-		ORDER BY c.criticality, so.name
+		WHERE c.client_org_id = $2 AND c.mode IN ('network_connected','private_only') AND EXISTS(SELECT 1 FROM emerging_threats WHERE id=$1 AND (created_by_org_id=$2 OR created_by_org_id IS NULL))
+ ORDER BY so.id,c.criticality,so.name
 	`, threatID, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
@@ -682,9 +682,9 @@ func (s *Server) handleListReviewSharingGrants(w http.ResponseWriter, r *http.Re
 func (s *Server) handleRequestReviewSharing(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
-		CommunityID     string `json:"community_id"`
-		SupplierOrgID   string `json:"supplier_org_id"`
-		OwnerClientOrg  string `json:"owner_client_org_id"`
+		CommunityID    string `json:"community_id"`
+		SupplierOrgID  string `json:"supplier_org_id"`
+		OwnerClientOrg string `json:"owner_client_org_id"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -744,7 +744,7 @@ func (s *Server) handleInsightsQuery(w http.ResponseWriter, r *http.Request) {
 		JOIN controls ctrl ON ($2 = '' OR ctrl.code = $2)
 		LEFT JOIN answer_sets a ON (
 			(a.connection_id = c.id AND a.source_layer = 'client_ai_private') OR
-			(a.supplier_org_id = c.supplier_org_id AND a.source_layer = 'vendor_official' AND a.product_id IS NULL)
+			(c.mode='network_connected' AND a.supplier_org_id = c.supplier_org_id AND a.source_layer = 'vendor_official' AND a.product_id IS NULL)
 		)
 		LEFT JOIN control_answers ca ON ca.answer_set_id = a.id AND ca.control_id = ctrl.id
 		WHERE c.client_org_id = $1
@@ -848,14 +848,14 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 	`, ac.ActiveOrgID).Scan(&avgScore)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"total_vendors":       totalVendors,
-		"private_vendors":     privateVendors,
-		"network_vendors":     networkVendors,
-		"open_risks":          openRisks,
-		"critical_high_risks": highRisks,
-		"open_remediations":   openRemediations,
-		"expiring_documents":  expiringDocs,
-		"completed_scans":     totalScans,
+		"total_vendors":        totalVendors,
+		"private_vendors":      privateVendors,
+		"network_vendors":      networkVendors,
+		"open_risks":           openRisks,
+		"critical_high_risks":  highRisks,
+		"open_remediations":    openRemediations,
+		"expiring_documents":   expiringDocs,
+		"completed_scans":      totalScans,
 		"avg_compliance_score": float64(int(avgScore*10)) / 10.0,
 	})
 }
