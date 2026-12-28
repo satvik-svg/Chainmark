@@ -153,8 +153,19 @@ func (s *Server) handleGetOrCreateOfficialAnswerSet(w http.ResponseWriter, r *ht
 	ac := getAuth(r)
 	productID := r.URL.Query().Get("product_id")
 
+	if productID != "" {
+		var ok bool
+		if !isValidUUID(productID) || s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND supplier_org_id = $2)`, productID, ac.ActiveOrgID).Scan(&ok) != nil || !ok {
+			writeError(w, http.StatusNotFound, "product not found")
+			return
+		}
+	}
+
 	var fwID string
-	_ = s.pool.QueryRow(r.Context(), `SELECT id FROM framework_versions WHERE is_active = TRUE LIMIT 1`).Scan(&fwID)
+	if err := s.pool.QueryRow(r.Context(), `SELECT id FROM framework_versions WHERE is_active = TRUE LIMIT 1`).Scan(&fwID); err != nil {
+		writeServerError(w, err, "no active framework available")
+		return
+	}
 
 	var asID string
 	var err error
@@ -162,9 +173,13 @@ func (s *Server) handleGetOrCreateOfficialAnswerSet(w http.ResponseWriter, r *ht
 		err = s.pool.QueryRow(r.Context(), `
 			SELECT id FROM answer_sets WHERE supplier_org_id = $1 AND source_layer = 'vendor_official' AND product_id IS NULL LIMIT 1
 		`, ac.ActiveOrgID).Scan(&asID)
+		if err != nil && ac.OrgRole == "viewer" {
+			writeJSON(w, http.StatusOK, map[string]any{"answer_set_id": "", "product_id": "", "read_only": true, "answers": map[string]any{}, "scoping": map[string]bool{}})
+			return
+		}
 		if err != nil {
 			err = s.pool.QueryRow(r.Context(), `
-				INSERT INTO answer_sets (supplier_org_id, source_layer, framework_version_id)
+ INSERT INTO answer_sets (supplier_org_id, source_layer, framework_version_id)
 				VALUES ($1, 'vendor_official', $2) RETURNING id
 			`, ac.ActiveOrgID, fwID).Scan(&asID)
 		}
@@ -172,9 +187,13 @@ func (s *Server) handleGetOrCreateOfficialAnswerSet(w http.ResponseWriter, r *ht
 		err = s.pool.QueryRow(r.Context(), `
 			SELECT id FROM answer_sets WHERE supplier_org_id = $1 AND source_layer = 'vendor_official' AND product_id = $2 LIMIT 1
 		`, ac.ActiveOrgID, productID).Scan(&asID)
+		if err != nil && ac.OrgRole == "viewer" {
+			writeJSON(w, http.StatusOK, map[string]any{"answer_set_id": "", "product_id": productID, "read_only": true, "answers": map[string]any{}, "scoping": map[string]bool{}})
+			return
+		}
 		if err != nil {
 			err = s.pool.QueryRow(r.Context(), `
-				INSERT INTO answer_sets (supplier_org_id, product_id, source_layer, framework_version_id)
+ INSERT INTO answer_sets (supplier_org_id, product_id, source_layer, framework_version_id)
 				VALUES ($1, $2, 'vendor_official', $3) RETURNING id
 			`, ac.ActiveOrgID, productID, fwID).Scan(&asID)
 		}
@@ -185,45 +204,64 @@ func (s *Server) handleGetOrCreateOfficialAnswerSet(w http.ResponseWriter, r *ht
 	}
 
 	scoping := map[string]bool{}
-	sRows, _ := s.pool.Query(r.Context(), `
+	sRows, err := s.pool.Query(r.Context(), `
 		SELECT sq.code, sa.answer_bool FROM scoping_answers sa JOIN scoping_questions sq ON sq.id = sa.scoping_question_id
 		WHERE sa.answer_set_id = $1
 	`, asID)
-	if sRows != nil {
-		defer sRows.Close()
-		for sRows.Next() {
-			var code string
-			var b bool
-			if sRows.Scan(&code, &b) == nil {
-				scoping[code] = b
-			}
+	if err != nil {
+		writeServerError(w, err, "failed to load profile scoping")
+		return
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var code string
+		var b bool
+		if err := sRows.Scan(&code, &b); err != nil {
+			writeServerError(w, err, "failed to read profile scoping")
+			return
 		}
+		scoping[code] = b
+	}
+	if err := sRows.Err(); err != nil {
+		writeServerError(w, err, "failed to read profile scoping")
+		return
 	}
 
 	answers := map[string]any{}
-	aRows, _ := s.pool.Query(r.Context(), `
-		SELECT control_id, value_json, expiry_date, performed_date, notes
+	aRows, err := s.pool.Query(r.Context(), `
+		SELECT control_id, value_json, expiry_date, performed_date, notes, evidence_verification_status
 		FROM control_answers WHERE answer_set_id = $1
 	`, asID)
-	if aRows != nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			var cid, notes string
-			var valRaw []byte
-			var exp, perf *time.Time
-			if aRows.Scan(&cid, &valRaw, &exp, &perf, &notes) == nil {
-				var val map[string]any
-				_ = json.Unmarshal(valRaw, &val)
-				item := map[string]any{"value": val, "notes": notes}
-				if exp != nil {
-					item["expiry_date"] = exp.Format("2006-01-02")
-				}
-				if perf != nil {
-					item["performed_date"] = perf.Format("2006-01-02")
-				}
-				answers[cid] = item
-			}
+	if err != nil {
+		writeServerError(w, err, "failed to load profile answers")
+		return
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		var cid, notes, verStatus string
+		var valRaw []byte
+		var exp, perf *time.Time
+		if err := aRows.Scan(&cid, &valRaw, &exp, &perf, &notes, &verStatus); err != nil {
+			writeServerError(w, err, "failed to read profile answers")
+			return
 		}
+		var val map[string]any
+		if err := json.Unmarshal(valRaw, &val); err != nil {
+			writeServerError(w, err, "failed to decode profile answer")
+			return
+		}
+		item := map[string]any{"value": val, "notes": notes, "evidence_verification_status": verStatus}
+		if exp != nil {
+			item["expiry_date"] = exp.Format("2006-01-02")
+		}
+		if perf != nil {
+			item["performed_date"] = perf.Format("2006-01-02")
+		}
+		answers[cid] = item
+	}
+	if err := aRows.Err(); err != nil {
+		writeServerError(w, err, "failed to read profile answers")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -248,21 +286,35 @@ func (s *Server) handleSaveScopingAnswers(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		writeServerError(w, err, "Cannot start save")
+		return
+	}
+	defer tx.Rollback(r.Context())
 	for key, val := range req.Answers {
 		var sqID string
-		if err := s.pool.QueryRow(r.Context(), `SELECT id FROM scoping_questions WHERE id::text = $1 OR code = $1 LIMIT 1`, key).Scan(&sqID); err != nil {
-			continue
+		if err = tx.QueryRow(r.Context(), `SELECT id FROM scoping_questions WHERE id::text = $1 OR code = $1 LIMIT 1`, key).Scan(&sqID); err != nil {
+			writeError(w, 400, "unknown scoping question")
+			return
 		}
-		_, _ = s.pool.Exec(r.Context(), `
+		_, err = tx.Exec(r.Context(), `
 			INSERT INTO scoping_answers (answer_set_id, scoping_question_id, answer_bool, updated_at)
 			VALUES ($1, $2, $3, NOW())
 			ON CONFLICT (answer_set_id, scoping_question_id) DO UPDATE SET answer_bool = EXCLUDED.answer_bool, updated_at = NOW()
 		`, asID, sqID, val)
+		if err != nil {
+			writeServerError(w, err, "Save failed. No changes were committed.")
+			return
+		}
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		writeServerError(w, err, "Could not confirm save")
+		return
 	}
 	s.auditLog(r, "assessment.scoping_updated", "answer_set", asID, req.Answers)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
-
 
 func (s *Server) handleSaveControlAnswers(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
@@ -284,6 +336,12 @@ func (s *Server) handleSaveControlAnswers(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		writeServerError(w, err, "Cannot start save")
+		return
+	}
+	defer tx.Rollback(r.Context())
 	saved := 0
 	for _, a := range req.Answers {
 		valBytes, _ := json.Marshal(a.Value)
@@ -294,17 +352,25 @@ func (s *Server) handleSaveControlAnswers(w http.ResponseWriter, r *http.Request
 		if a.PerformedDate != nil && *a.PerformedDate != "" {
 			perf = *a.PerformedDate
 		}
-		_, err := s.pool.Exec(r.Context(), `
+		_, err := tx.Exec(r.Context(), `
 			INSERT INTO control_answers (answer_set_id, control_id, value_json, expiry_date, performed_date, notes, updated_by, updated_at)
 			VALUES ($1, $2, $3::jsonb, $4, $5, $6, NULLIF($7, '')::uuid, NOW())
 			ON CONFLICT (answer_set_id, control_id)
 			DO UPDATE SET value_json = EXCLUDED.value_json, expiry_date = EXCLUDED.expiry_date,
 			              performed_date = EXCLUDED.performed_date, notes = EXCLUDED.notes,
-			              ai_generated = FALSE, updated_by = EXCLUDED.updated_by, updated_at = NOW()
-		`, asID, a.ControlID, string(valBytes), exp, perf, a.Notes, ac.UserID)
-		if err == nil {
-			saved++
+			              evidence_verification_status='unverified', ai_generated = FALSE, updated_by = EXCLUDED.updated_by, updated_at = NOW(), evidence_verification_notes='', ai_citations_json='[]', ai_confidence=NULL
+ WHERE (control_answers.value_json,control_answers.expiry_date,control_answers.performed_date,control_answers.notes)
+ IS DISTINCT FROM (EXCLUDED.value_json,EXCLUDED.expiry_date,EXCLUDED.performed_date,EXCLUDED.notes)
+  `, asID, a.ControlID, string(valBytes), exp, perf, a.Notes, ac.UserID)
+		if err != nil {
+			writeServerError(w, err, "Unable to save answers. No changes were committed.")
+			return
 		}
+		saved++
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		writeServerError(w, err, "Could not confirm save")
+		return
 	}
 	s.auditLog(r, "assessment.answers_saved", "answer_set", asID, map[string]int{"saved_count": saved})
 	writeJSON(w, http.StatusOK, map[string]any{"saved_count": saved})
@@ -412,8 +478,14 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		writeServerError(w, err, "Cannot start save")
+		return
+	}
+	defer tx.Rollback(r.Context())
 	var id string
-	err := s.pool.QueryRow(r.Context(), `
+	err = tx.QueryRow(r.Context(), `
 		INSERT INTO policies (client_org_id, name, description, is_default)
 		VALUES ($1, $2, $3, $4) RETURNING id
 	`, ac.ActiveOrgID, strings.TrimSpace(req.Name), req.Description, req.IsDefault).Scan(&id)
@@ -426,11 +498,19 @@ func (s *Server) handleCreatePolicy(w http.ResponseWriter, r *http.Request) {
 			rl.Severity = "medium"
 		}
 		tb, _ := json.Marshal(rl.Threshold)
-		_, _ = s.pool.Exec(r.Context(), `
+		_, err = tx.Exec(r.Context(), `
 			INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
 			VALUES ($1, $2, $3, $4::jsonb, $5) ON CONFLICT (policy_id, control_id)
 			DO UPDATE SET is_required = EXCLUDED.is_required, threshold_json = EXCLUDED.threshold_json, severity = EXCLUDED.severity
 		`, id, rl.ControlID, rl.IsRequired, string(tb), rl.Severity)
+		if err != nil {
+			writeServerError(w, err, "Save failed. No changes were committed.")
+			return
+		}
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		writeServerError(w, err, "Could not confirm save")
+		return
 	}
 	s.auditLog(r, "policy.created", "policy", id, map[string]any{"name": req.Name, "rules": len(req.Rules)})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name})
@@ -459,11 +539,21 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tag, err := s.pool.Exec(r.Context(), `
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		writeServerError(w, err, "Cannot start save")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	tag, err := tx.Exec(r.Context(), `
 		UPDATE policies SET name = COALESCE(NULLIF($1, ''), name), description = $2, updated_at = NOW()
 		WHERE id = $3 AND client_org_id = $4
 	`, req.Name, req.Description, id, ac.ActiveOrgID)
-	if err != nil || tag.RowsAffected() == 0 {
+	if err != nil {
+		writeServerError(w, err, "Save failed. No changes were committed.")
+		return
+	}
+	if tag.RowsAffected() == 0 {
 		writeError(w, http.StatusNotFound, "policy not found")
 		return
 	}
@@ -472,16 +562,23 @@ func (s *Server) handleUpdatePolicy(w http.ResponseWriter, r *http.Request) {
 			rl.Severity = "medium"
 		}
 		tb, _ := json.Marshal(rl.Threshold)
-		_, _ = s.pool.Exec(r.Context(), `
+		_, err = tx.Exec(r.Context(), `
 			INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
 			VALUES ($1, $2, $3, $4::jsonb, $5) ON CONFLICT (policy_id, control_id)
 			DO UPDATE SET is_required = EXCLUDED.is_required, threshold_json = EXCLUDED.threshold_json, severity = EXCLUDED.severity
 		`, id, rl.ControlID, rl.IsRequired, string(tb), rl.Severity)
+		if err != nil {
+			writeServerError(w, err, "Save failed. No changes were committed.")
+			return
+		}
+	}
+	if err = tx.Commit(r.Context()); err != nil {
+		writeServerError(w, err, "Could not confirm save")
+		return
 	}
 	s.auditLog(r, "policy.updated", "policy", id, map[string]any{"rules": len(req.Rules)})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
-
 
 func (s *Server) handleListCustomQuestions(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
