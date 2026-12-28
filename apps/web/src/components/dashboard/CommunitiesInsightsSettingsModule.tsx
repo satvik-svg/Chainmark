@@ -6,13 +6,13 @@ import { apiFetch } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 
 const INPUT_CLS =
-  "h-9 rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] px-3 text-[13px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/50 focus:outline-none";
+  "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
 
 const BTN_PRIMARY =
-  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] bg-[#F1F3F7] px-4 text-[13px] font-medium text-[#0B0D12] transition-[background-color,transform] duration-150 hover:bg-white active:scale-[0.98]";
+  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] bg-[#172235] px-4 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]";
 
 const BTN_SECONDARY =
-  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3.5 text-[13px] font-medium text-[#F1F3F7] transition-[background-color,transform] duration-150 hover:bg-[#242A38] active:scale-[0.98]";
+  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235] transition-[background-color,transform] duration-150 hover:bg-[#CCD7E8] active:scale-[0.98]";
 
 export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [communities, setCommunities] = useState<any[]>([]);
@@ -49,22 +49,22 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
     <div className="space-y-8">
       <div className="space-y-4">
         <div>
-          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">Communities & federation</h1>
-          <p className="mt-1 text-[14px] text-[#858E9F]">
+          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Communities & federation</h1>
+          <p className="mt-1 text-[14px] text-[#546174]">
             Sector cohorts for sharing peer risk signals and parent/sub-entity supplier rollups
           </p>
         </div>
 
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {communities.map((c) => (
-            <div key={c.id} className="flex flex-col justify-between rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
+            <div key={c.id} className="flex flex-col justify-between rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
               <div>
-                <div className="flex items-center justify-between font-mono text-[12px] text-[#858E9F]">
-                  <span className="text-[#2DD4BF]">{c.sector}</span>
+                <div className="flex items-center justify-between font-mono text-[12px] text-[#546174]">
+                  <span className="text-[#2456A2]">{c.sector}</span>
                   <span>{c.member_count} orgs</span>
                 </div>
-                <div className="mt-2.5 text-[15px] font-medium text-[#F1F3F7]">{c.name}</div>
-                <p className="mt-1 text-[13px] leading-[1.5] text-[#B2BAC9]">{c.description}</p>
+                <div className="mt-2.5 text-[15px] font-medium text-[#172235]">{c.name}</div>
+                <p className="mt-1 text-[13px] leading-[1.5] text-[#39475C]">{c.description}</p>
               </div>
               <div className="mt-5">
                 {!c.is_member ? (
@@ -89,8 +89,8 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
         </div>
 
         {activeComm && (
-          <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
-            <div className="text-[15px] font-medium text-[#F1F3F7]">Community signals</div>
+          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
+            <div className="text-[15px] font-medium text-[#172235]">Community signals</div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -105,12 +105,12 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
               <input required value={postForm.body} onChange={(e) => setPostForm({ ...postForm, body: e.target.value })} placeholder="Share analyst observation" className={`flex-1 ${INPUT_CLS}`} />
               <button type="submit" className={BTN_PRIMARY}>Post</button>
             </form>
-            <div className="divide-y divide-[#F1F3F7]/6">
+            <div className="divide-y divide-[#172235]/6">
               {posts.map((p) => (
                 <div key={p.id} className="py-3 text-[13px]">
-                  <div className="font-medium text-[#F1F3F7]">{p.title}</div>
-                  <div className="font-mono text-[11px] text-[#858E9F]">{p.author_name} · {p.org_name}</div>
-                  <p className="mt-1 text-[#B2BAC9]">{p.body}</p>
+                  <div className="font-medium text-[#172235]">{p.title}</div>
+                  <div className="font-mono text-[11px] text-[#546174]">{p.author_name} · {p.org_name}</div>
+                  <p className="mt-1 text-[#39475C]">{p.body}</p>
                 </div>
               ))}
             </div>
@@ -119,19 +119,19 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
       </div>
 
       {/* Federated Rollup */}
-      <div className="space-y-4 border-t border-[#F1F3F7]/8 pt-8">
+      <div className="space-y-4 border-t border-[#172235]/8 pt-8">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h2 className="text-[20px] font-medium text-[#F1F3F7]">Federated sub-entities</h2>
-            <p className="mt-0.5 text-[13px] text-[#858E9F]">Roll up vendor counts and risks across subsidiaries or regional trusts</p>
+            <h2 className="text-[20px] font-medium text-[#172235]">Federated sub-entities</h2>
+            <p className="mt-0.5 text-[13px] text-[#546174]">Roll up vendor counts and risks across subsidiaries or regional trusts</p>
           </div>
-          <span className="font-mono text-[12px] text-[#B2BAC9]">
+          <span className="font-mono text-[12px] text-[#39475C]">
             {fed?.rolled_up_vendors || 0} vendors · {fed?.rolled_up_risks || 0} open risks
           </span>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-2">
-          <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
+          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -146,18 +146,18 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
               <input value={subForm.domain} onChange={(e) => setSubForm({ ...subForm, domain: e.target.value })} placeholder="Domain" className={`w-36 ${INPUT_CLS}`} />
               <button type="submit" className={BTN_PRIMARY}>Add</button>
             </form>
-            <div className="divide-y divide-[#F1F3F7]/6">
+            <div className="divide-y divide-[#172235]/6">
               {(fed?.sub_entities || []).map((se: any) => (
                 <div key={se.id} className="flex items-center justify-between py-2.5 text-[13px]">
-                  <span className="font-medium text-[#F1F3F7]">{se.name}</span>
-                  <span className="font-mono text-[12px] text-[#858E9F]">{se.vendor_count} vendors · {se.open_risks} risks</span>
+                  <span className="font-medium text-[#172235]">{se.name}</span>
+                  <span className="font-mono text-[12px] text-[#546174]">{se.vendor_count} vendors · {se.open_risks} risks</span>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
-            <div className="text-[14px] font-medium text-[#F1F3F7]">Group announcements</div>
+          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
+            <div className="text-[14px] font-medium text-[#172235]">Group announcements</div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -172,11 +172,11 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
               <input required value={commForm.body} onChange={(e) => setCommForm({ ...commForm, body: e.target.value })} placeholder="Message to sub-entities" className={`w-full ${INPUT_CLS}`} />
               <button type="submit" className={BTN_SECONDARY}>Broadcast</button>
             </form>
-            <div className="divide-y divide-[#F1F3F7]/6">
+            <div className="divide-y divide-[#172235]/6">
               {(fed?.communications || []).map((c: any) => (
                 <div key={c.id} className="py-2.5 text-[13px]">
-                  <div className="font-medium text-[#F1F3F7]">{c.title}</div>
-                  <p className="text-[#B2BAC9]">{c.body}</p>
+                  <div className="font-medium text-[#172235]">{c.title}</div>
+                  <p className="text-[#39475C]">{c.body}</p>
                 </div>
               ))}
             </div>
@@ -215,13 +215,13 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
     <div className="space-y-8">
       <div className="space-y-4">
         <div>
-          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">Insights & audit trail</h1>
-          <p className="mt-1 text-[14px] text-[#858E9F]">
+          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Insights & audit trail</h1>
+          <p className="mt-1 text-[14px] text-[#546174]">
             Query any standardized control across every supplier and export the append-only compliance log
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-4">
+        <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
           <input value={controlCode} onChange={(e) => setControlCode(e.target.value)} placeholder="Control code (e.g. D.1, K.1)" className={`w-48 font-mono ${INPUT_CLS}`} />
           <select value={criticality} onChange={(e) => setCriticality(e.target.value)} className={INPUT_CLS}>
             <option value="">All criticalities</option>
@@ -243,25 +243,25 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           </button>
         </div>
 
-        <div className="overflow-hidden rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922]">
+        <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
           <table className="w-full text-left">
             <thead>
-              <tr className="border-b border-[#F1F3F7]/8 text-[12px] text-[#858E9F]">
+              <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
                 <th className="px-5 py-3 font-normal">Supplier</th>
                 <th className="px-5 py-3 font-normal">Control</th>
                 <th className="px-5 py-3 font-normal">Recorded value</th>
                 <th className="px-5 py-3 font-normal">Source layer</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#F1F3F7]/6 text-[13px]">
+            <tbody className="divide-y divide-[#172235]/6 text-[13px]">
               {results.length === 0 && (
-                <tr><td colSpan={4} className="px-5 py-8 text-center text-[#858E9F]">No matching records for this filter</td></tr>
+                <tr><td colSpan={4} className="px-5 py-8 text-center text-[#546174]">No matching records for this filter</td></tr>
               )}
               {results.map((r, i) => (
                 <tr key={i}>
-                  <td className="px-5 py-3 font-medium text-[#F1F3F7]">{r.supplier_name}</td>
-                  <td className="px-5 py-3"><span className="font-mono text-[#2DD4BF]">{r.control_code}</span> · {r.control_title}</td>
-                  <td className="px-5 py-3 font-mono text-[12px] text-[#B2BAC9]">
+                  <td className="px-5 py-3 font-medium text-[#172235]">{r.supplier_name}</td>
+                  <td className="px-5 py-3"><span className="font-mono text-[#2456A2]">{r.control_code}</span> · {r.control_title}</td>
+                  <td className="px-5 py-3 font-mono text-[12px] text-[#39475C]">
                     {r.value?.bool === true
                       ? "Yes"
                       : r.value?.bool === false
@@ -274,7 +274,7 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
                       ? "Unanswered"
                       : JSON.stringify(r.value)}
                   </td>
-                  <td className="px-5 py-3 font-mono text-[12px] text-[#858E9F]">{r.source_layer}</td>
+                  <td className="px-5 py-3 font-mono text-[12px] text-[#546174]">{r.source_layer}</td>
                 </tr>
               ))}
             </tbody>
@@ -283,11 +283,11 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
       </div>
 
       {/* Immutable Audit Log */}
-      <div className="space-y-4 border-t border-[#F1F3F7]/8 pt-8">
+      <div className="space-y-4 border-t border-[#172235]/8 pt-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-[20px] font-medium text-[#F1F3F7]">Append-only audit trail</h2>
-            <p className="mt-0.5 text-[13px] text-[#858E9F]">Protected by a PostgreSQL database trigger rejecting updates and deletes</p>
+            <h2 className="text-[20px] font-medium text-[#172235]">Append-only audit trail</h2>
+            <p className="mt-0.5 text-[13px] text-[#546174]">Protected by a PostgreSQL database trigger rejecting updates and deletes</p>
           </div>
           <a href="/api/v1/audit-logs/export.csv" className={BTN_SECONDARY}>
             <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -295,23 +295,23 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           </a>
         </div>
 
-        <div className="overflow-hidden rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922]">
+        <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
           <table className="w-full text-left">
             <thead>
-              <tr className="border-b border-[#F1F3F7]/8 text-[12px] text-[#858E9F]">
+              <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
                 <th className="px-5 py-3 font-normal">Timestamp (UTC)</th>
                 <th className="px-5 py-3 font-normal">Actor</th>
                 <th className="px-5 py-3 font-normal">Action</th>
                 <th className="px-5 py-3 font-normal">Resource</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#F1F3F7]/6 text-[13px]">
+            <tbody className="divide-y divide-[#172235]/6 text-[13px]">
               {auditLogs.slice(0, 25).map((al) => (
                 <tr key={al.id}>
-                  <td className="px-5 py-2.5 font-mono text-[12px] tabular-nums text-[#858E9F]">{new Date(al.created_at).toISOString()}</td>
-                  <td className="px-5 py-2.5 text-[#F1F3F7]">{al.actor_label}</td>
-                  <td className="px-5 py-2.5 font-mono text-[12px] text-[#2DD4BF]">{al.action}</td>
-                  <td className="px-5 py-2.5 font-mono text-[12px] text-[#858E9F]">{al.resource_type} · {al.resource_id?.slice(0, 8)}</td>
+                  <td className="px-5 py-2.5 font-mono text-[12px] tabular-nums text-[#546174]">{new Date(al.created_at).toISOString()}</td>
+                  <td className="px-5 py-2.5 text-[#172235]">{al.actor_label}</td>
+                  <td className="px-5 py-2.5 font-mono text-[12px] text-[#2456A2]">{al.action}</td>
+                  <td className="px-5 py-2.5 font-mono text-[12px] text-[#546174]">{al.resource_type} · {al.resource_id?.slice(0, 8)}</td>
                 </tr>
               ))}
             </tbody>
@@ -366,17 +366,17 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">Settings & integrations</h1>
-        <p className="mt-1 text-[14px] text-[#858E9F]">
+        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Settings & integrations</h1>
+        <p className="mt-1 text-[14px] text-[#546174]">
           Credentials, MFA secrets, and webhook signing keys are encrypted at rest with AES-256-GCM
         </p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* AI Toggle + TOTP MFA */}
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <span className="text-[15px] font-medium text-[#F1F3F7]">AI controls & TOTP MFA</span>
+            <span className="text-[15px] font-medium text-[#172235]">AI controls & TOTP MFA</span>
             {org && (
               <button
                 onClick={async () => {
@@ -384,14 +384,14 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
                   onNotify(`AI features ${!org.ai_enabled ? "enabled" : "disabled"}`);
                   await load();
                 }}
-                className={`h-8 rounded-[6px] px-3 font-mono text-[12px] font-medium ${org.ai_enabled ? "bg-[#2DD4BF] text-[#071A17]" : "border border-[#F1F3F7]/12 bg-[#1C212D] text-[#B2BAC9]"}`}
+                className={`h-8 rounded-[6px] px-3 font-mono text-[12px] font-medium ${org.ai_enabled ? "bg-[#2456A2] text-white" : "border border-[#172235]/12 bg-[#E1E9F7] text-[#39475C]"}`}
               >
                 AI: {org.ai_enabled ? "On" : "Off"}
               </button>
             )}
           </div>
-          <div className="border-t border-[#F1F3F7]/6 pt-4 space-y-3">
-            <div className="text-[13px] text-[#B2BAC9]">Two-factor authentication (authenticator app)</div>
+          <div className="border-t border-[#172235]/6 pt-4 space-y-3">
+            <div className="text-[13px] text-[#39475C]">Two-factor authentication (authenticator app)</div>
             {!mfaSetup ? (
               <button
                 onClick={async () => {
@@ -403,8 +403,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
                 Generate TOTP secret
               </button>
             ) : (
-              <div className="space-y-3 rounded-[10px] border border-[#F1F3F7]/8 bg-[#10131A] p-4 text-[13px]">
-                <div className="text-[#B2BAC9]">Secret: <code className="font-mono text-[#2DD4BF]">{mfaSetup.secret}</code></div>
+              <div className="space-y-3 rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-4 text-[13px]">
+                <div className="text-[#39475C]">Secret: <code className="font-mono text-[#2456A2]">{mfaSetup.secret}</code></div>
                 <div className="flex gap-2">
                   <input value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} placeholder="6-digit code" className={`flex-1 font-mono ${INPUT_CLS}`} />
                   <button
@@ -428,8 +428,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
         </div>
 
         {/* Slack & Jira */}
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
-          <div className="text-[15px] font-medium text-[#F1F3F7]">Slack & Jira two-way sync</div>
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
+          <div className="text-[15px] font-medium text-[#172235]">Slack & Jira two-way sync</div>
           <div className="flex gap-2">
             <input value={slackURL} onChange={(e) => setSlackURL(e.target.value)} placeholder="Slack or Teams webhook URL" className={`flex-1 ${INPUT_CLS}`} />
             <button
@@ -442,7 +442,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
               Save
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-2.5 border-t border-[#F1F3F7]/6 pt-4">
+          <div className="grid grid-cols-2 gap-2.5 border-t border-[#172235]/6 pt-4">
             <input value={jira.base_url} onChange={(e) => setJira({ ...jira, base_url: e.target.value })} placeholder="https://org.atlassian.net" className={INPUT_CLS} />
             <input value={jira.project_key} onChange={(e) => setJira({ ...jira, project_key: e.target.value })} placeholder="Project key (SEC)" className={INPUT_CLS} />
             <input value={jira.email} onChange={(e) => setJira({ ...jira, email: e.target.value })} placeholder="Jira email" className={INPUT_CLS} />
@@ -463,8 +463,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
         </div>
 
         {/* Procurement Webhooks */}
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
-          <div className="text-[15px] font-medium text-[#F1F3F7]">Signed procurement webhooks</div>
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
+          <div className="text-[15px] font-medium text-[#172235]">Signed procurement webhooks</div>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -479,20 +479,20 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             <input required value={whForm.target_url} onChange={(e) => setWhForm({ ...whForm, target_url: e.target.value })} placeholder="https://erp.company.com/hooks/chainmark" className={`flex-1 ${INPUT_CLS}`} />
             <button type="submit" className={BTN_PRIMARY}>Add</button>
           </form>
-          {createdSecret && <div className="rounded-[8px] border border-[#D99B26]/30 bg-[#10131A] p-2.5 font-mono text-[11px] text-[#E5B85C]">Signing secret: {createdSecret}</div>}
-          <div className="divide-y divide-[#F1F3F7]/6">
+          {createdSecret && <div className="rounded-[8px] border border-[#8B5100]/30 bg-[#FFFFFF] p-2.5 font-mono text-[11px] text-[#875007]">Signing secret: {createdSecret}</div>}
+          <div className="divide-y divide-[#172235]/6">
             {webhooks.map((w) => (
               <div key={w.id} className="flex items-center justify-between py-2.5 text-[12px]">
-                <span className="truncate font-mono text-[#B2BAC9]">{w.target_url}</span>
-                <button onClick={async () => { await apiFetch(`/api/v1/webhooks/${w.id}`, { method: "DELETE" }); await load(); }} className="text-[#E5484D]">Delete</button>
+                <span className="truncate font-mono text-[#39475C]">{w.target_url}</span>
+                <button onClick={async () => { await apiFetch(`/api/v1/webhooks/${w.id}`, { method: "DELETE" }); await load(); }} className="text-[#B32837]">Delete</button>
               </div>
             ))}
           </div>
         </div>
 
         {/* API Keys & SSO */}
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
-          <div className="text-[15px] font-medium text-[#F1F3F7]">API keys & enterprise SSO</div>
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
+          <div className="text-[15px] font-medium text-[#172235]">API keys & enterprise SSO</div>
           <div className="flex gap-2">
             <input value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} placeholder="Key label" className={`flex-1 ${INPUT_CLS}`} />
             <button
@@ -507,18 +507,18 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
               Mint key
             </button>
           </div>
-          {createdApiKey && <div className="rounded-[8px] border border-[#2DD4BF]/30 bg-[#10131A] p-2.5 font-mono text-[11px] text-[#2DD4BF] break-all">{createdApiKey}</div>}
-          <div className="divide-y divide-[#F1F3F7]/6">
+          {createdApiKey && <div className="rounded-[8px] border border-[#2456A2]/30 bg-[#FFFFFF] p-2.5 font-mono text-[11px] text-[#2456A2] break-all">{createdApiKey}</div>}
+          <div className="divide-y divide-[#172235]/6">
             {apiKeys.map((k) => (
               <div key={k.id} className="flex items-center justify-between py-2 text-[12px]">
-                <span className="text-[#F1F3F7]">{k.name} <code className="font-mono text-[#858E9F]">{k.key_prefix}…</code></span>
-                <button onClick={async () => { await apiFetch(`/api/v1/auth/api-keys/${k.id}`, { method: "DELETE" }); await load(); }} className="text-[#E5484D]">Revoke</button>
+                <span className="text-[#172235]">{k.name} <code className="font-mono text-[#546174]">{k.key_prefix}…</code></span>
+                <button onClick={async () => { await apiFetch(`/api/v1/auth/api-keys/${k.id}`, { method: "DELETE" }); await load(); }} className="text-[#B32837]">Revoke</button>
               </div>
             ))}
           </div>
 
-          <div className="border-t border-[#F1F3F7]/6 pt-4 space-y-2.5">
-            <div className="text-[13px] text-[#B2BAC9]">SAML / OIDC single sign-on</div>
+          <div className="border-t border-[#172235]/6 pt-4 space-y-2.5">
+            <div className="text-[13px] text-[#39475C]">SAML / OIDC single sign-on</div>
             <div className="grid grid-cols-2 gap-2">
               <select value={sso.provider} onChange={(e) => setSso({ ...sso, provider: e.target.value })} className={INPUT_CLS}>
                 <option value="oidc">OIDC</option>
@@ -543,8 +543,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
         </div>
 
         {/* Custom Private Questions */}
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
-          <div className="text-[15px] font-medium text-[#F1F3F7]">Custom private questions</div>
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
+          <div className="text-[15px] font-medium text-[#172235]">Custom private questions</div>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -559,28 +559,28 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             <input required value={cqForm.question_text} onChange={(e) => setCqForm({ ...cqForm, question_text: e.target.value })} placeholder="Question prompt" className={`w-full ${INPUT_CLS}`} />
             <button type="submit" className={BTN_PRIMARY}>Add question</button>
           </form>
-          <div className="divide-y divide-[#F1F3F7]/6">
+          <div className="divide-y divide-[#172235]/6">
             {customQs.map((q) => (
               <div key={q.id} className="py-2.5 text-[13px]">
-                <div className="font-medium text-[#F1F3F7]">{q.title}</div>
-                <div className="text-[#858E9F]">{q.question_text}</div>
+                <div className="font-medium text-[#172235]">{q.title}</div>
+                <div className="text-[#546174]">{q.question_text}</div>
               </div>
             ))}
           </div>
         </div>
 
         {/* Duplicate Merge Requests */}
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
-          <div className="text-[15px] font-medium text-[#F1F3F7]">Duplicate vendor merge requests</div>
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
+          <div className="text-[15px] font-medium text-[#172235]">Duplicate vendor merge requests</div>
           {merges.length === 0 ? (
-            <p className="text-[13px] text-[#858E9F]">No pending merge requests. Human confirmation is required before merging two vendor identities.</p>
+            <p className="text-[13px] text-[#546174]">No pending merge requests. Human confirmation is required before merging two vendor identities.</p>
           ) : (
-            <div className="divide-y divide-[#F1F3F7]/6">
+            <div className="divide-y divide-[#172235]/6">
               {merges.map((m) => (
                 <div key={m.id} className="flex items-center justify-between py-2.5 text-[13px]">
                   <div>
-                    <div className="font-medium text-[#F1F3F7]">{m.source_org_name} → {m.target_org_name}</div>
-                    <div className="text-[12px] text-[#858E9F]">{m.detection_reason}</div>
+                    <div className="font-medium text-[#172235]">{m.source_org_name} → {m.target_org_name}</div>
+                    <div className="text-[12px] text-[#546174]">{m.detection_reason}</div>
                   </div>
                   <StatusIndicator status={m.status} />
                 </div>
@@ -589,8 +589,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
           )}
         </div>
         {/* Team Members & Roles */}
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3 lg:col-span-2">
-          <div className="text-[15px] font-medium text-[#F1F3F7]">Team members & roles</div>
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3 lg:col-span-2">
+          <div className="text-[15px] font-medium text-[#172235]">Team members & roles</div>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -613,15 +613,15 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             </select>
             <button type="submit" className={BTN_PRIMARY}>Add teammate</button>
           </form>
-          <div className="divide-y divide-[#F1F3F7]/6">
+          <div className="divide-y divide-[#172235]/6">
             {teamUsers.map((u) => (
               <div key={u.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[13px]">
                 <div>
-                  <span className="font-medium text-[#F1F3F7]">{u.full_name}</span>{" "}
-                  <span className="font-mono text-[12px] text-[#858E9F]">({u.email})</span>
+                  <span className="font-medium text-[#172235]">{u.full_name}</span>{" "}
+                  <span className="font-mono text-[12px] text-[#546174]">({u.email})</span>
                 </div>
                 {u.role === "owner" ? (
-                  <span className="font-mono text-[12px] text-[#2DD4BF]">owner</span>
+                  <span className="font-mono text-[12px] text-[#2456A2]">owner</span>
                 ) : (
                   <select
                     value={u.role}
@@ -634,7 +634,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
                         onNotify(err.message);
                       }
                     }}
-                    className="h-8 rounded-[6px] border border-[#F1F3F7]/12 bg-[#10131A] px-2 text-[12px] text-[#F1F3F7]"
+                    className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#FFFFFF] px-2 text-[12px] text-[#172235]"
                   >
                     <option value="admin">admin</option>
                     <option value="analyst">analyst</option>
