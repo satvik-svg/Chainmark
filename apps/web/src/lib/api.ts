@@ -23,7 +23,7 @@ export async function apiFetch<T = any>(path: string, init?: RequestInit): Promi
   }
   if (!res.ok) {
     const msg = data?.error || `Request failed (${res.status})`;
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { status: res.status });
   }
   return data as T;
 }
@@ -41,7 +41,7 @@ export function statusDotColor(status?: string | null): string {
     case "closed":
     case "A":
     case "B":
-      return "bg-[#4CC38A]";
+      return "bg-[#15604D]";
     case "NotCompliant":
     case "infected":
     case "contradiction":
@@ -51,7 +51,7 @@ export function statusDotColor(status?: string | null): string {
     case "critical":
     case "blocked":
     case "F":
-      return "bg-[#E5484D]";
+      return "bg-[#B32837]";
     case "warning":
     case "investigating":
     case "in_progress":
@@ -60,9 +60,9 @@ export function statusDotColor(status?: string | null): string {
     case "high":
     case "C":
     case "D":
-      return "bg-[#D99B26]";
+      return "bg-[#8B5100]";
     default:
-      return "bg-[#858E9F]";
+      return "bg-[#546174]";
   }
 }
 
@@ -70,14 +70,14 @@ export function gradeTextClass(grade?: string | null): string {
   switch (grade) {
     case "A":
     case "B":
-      return "text-[#4CC38A]";
+      return "text-[#15604D]";
     case "C":
     case "D":
-      return "text-[#D99B26]";
+      return "text-[#8B5100]";
     case "F":
-      return "text-[#E5484D]";
+      return "text-[#B32837]";
     default:
-      return "text-[#B2BAC9]";
+      return "text-[#39475C]";
   }
 }
 
