@@ -1,6 +1,6 @@
 import { statusDotColor, formatLabel } from "@/lib/api";
 
-// Chainmark Plimsoll verification emblem — flat geometric mark, zero gradients
+// Interlocking supplier links
 export function BrandMark({ size = 22 }: { size?: number }) {
   return (
     <svg
@@ -11,20 +11,10 @@ export function BrandMark({ size = 22 }: { size?: number }) {
       aria-hidden="true"
       className="shrink-0"
     >
-      <path
-        d="M16 5C9.92487 5 5 9.92487 5 16C5 22.0751 9.92487 27 16 27C20.2 27 23.85 24.64 25.7 21.18"
-        stroke="#F1F3F7"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M27 16C27 9.92487 22.0751 5 16 5"
-        stroke="#2DD4BF"
-        strokeWidth="2.5"
-        strokeLinecap="round"
-      />
-      <line x1="9.5" y1="16" x2="22.5" y2="16" stroke="#F1F3F7" strokeWidth="2.2" strokeLinecap="round" />
-      <circle cx="22.5" cy="16" r="2.4" fill="#2DD4BF" />
+      <g strokeWidth="4.5" strokeLinecap="round">
+        <path stroke="#154fc1" d="M17 9 14 6A7 7 0 0 0 4 16l5 5a7 7 0 0 0 10-1"/>
+        <path stroke="#172235" d="m15 23 3 3a7 7 0 0 0 10-10l-5-5a7 7 0 0 0-10 1"/>
+      </g>
     </svg>
   );
 }
@@ -40,7 +30,7 @@ export function StatusIndicator({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-2 whitespace-nowrap text-[#B2BAC9] ${
+      className={`inline-flex items-center gap-2 whitespace-nowrap text-[#39475C] ${
         mono ? "font-mono text-[12px]" : "text-[13px]"
       }`}
     >
