@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"chainmark/backend/internal/ai"
 	"chainmark/backend/internal/jobs"
@@ -64,7 +66,7 @@ func (s *Server) handleListDocuments(w http.ResponseWriter, r *http.Request) {
 			FROM documents d
 			JOIN connections c ON c.id = $1
 			WHERE (d.connection_id = $1 AND c.client_org_id = $2)
-			   OR (d.connection_id IS NULL AND d.owner_org_id = c.supplier_org_id AND c.mode = 'network_connected')
+			   OR (c.client_org_id=$2 AND d.connection_id IS NULL AND d.owner_org_id = c.supplier_org_id AND c.mode = 'network_connected')
 			ORDER BY d.created_at DESC
 		`
 		args = []any{connID, ac.ActiveOrgID}
@@ -426,7 +428,11 @@ func (s *Server) handleGenerateAISummary(w http.ResponseWriter, r *http.Request)
 	}
 	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "connection not found")
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "connection not found")
+		} else {
+			writeServerError(w, err, "compliance assessment unavailable")
+		}
 		return
 	}
 	summary := fmt.Sprintf("Executive Summary for %s (%s): Compliance score %.1f%% (%d compliant, %d failing, %d live scanner contradictions, %d out of scope).",
@@ -452,7 +458,11 @@ func (s *Server) handleGenerateAIReview(w http.ResponseWriter, r *http.Request) 
 
 	report, err := scoring.EvaluateConnection(r.Context(), s.pool, connID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "connection not found")
+		} else {
+			writeServerError(w, err, "compliance assessment unavailable")
+		}
 		return
 	}
 
