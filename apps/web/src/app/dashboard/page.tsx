@@ -22,12 +22,14 @@ import {
 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
+import { Directory } from "@/components/dashboard/Directory";
 import { VendorsModule } from "@/components/dashboard/VendorsModule";
 import { MyProfileModule, PoliciesModule } from "@/components/dashboard/ProfilePoliciesModule";
 import { RiskRegisterModule, SupplyChainMapModule, EmergingThreatsModule } from "@/components/dashboard/RisksNetworkThreatsModule";
 import { CommunitiesFederatedModule, InsightsAuditModule, SettingsIntegrationsModule } from "@/components/dashboard/CommunitiesInsightsSettingsModule";
 
 type NavKey =
+  | "directory"
   | "overview"
   | "action_centre"
   | "vendors"
@@ -42,7 +44,8 @@ type NavKey =
 
 export default function DashboardPage() {
   const router = useRouter();
-  const [nav, setNav] = useState<NavKey>("overview");
+  const [nav,setNav]=useState<NavKey>(()=>typeof window!=="undefined" && new URLSearchParams(window.location.search).has("listing")?"directory":"overview");
+ const [selling,setSelling]=useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [session, setSession] = useState<any>(null);
   const [orgs, setOrgs] = useState<any[]>([]);
@@ -59,14 +62,24 @@ export default function DashboardPage() {
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 4500);
   }
 
+  const [loadError, setLoadError] = useState("");
   async function loadCore() {
     try {
-      const [sRes, oRes] = await Promise.all([
-        apiFetch("/api/v1/auth/session"),
-        apiFetch("/api/v1/auth/available-orgs"),
-      ]);
+      setLoadError("");
+      const sRes = await apiFetch("/api/v1/auth/session");
+      const unavailable: string[] = [];
+      async function panel(path: string, name: string) {
+        try {
+          return await apiFetch("/api/v1/" + path);
+        } catch (err: any) {
+          if (err.status === 401) throw err;
+          unavailable.push(name);
+          return null;
+        }
+      }
+      const oRes = await panel("auth/available-orgs", "Organisation list");
       setSession(sRes);
-      setOrgs(oRes.organisations || []);
+      setOrgs(oRes?.organisations || (sRes?.active_org?.id ? [sRes.active_org] : []));
       if (!sRes?.active_org?.id) {
         setReporting(null);
         setActionCentre(null);
@@ -74,15 +87,17 @@ export default function DashboardPage() {
         return;
       }
       const [rRes, aRes, cRes] = await Promise.all([
-        apiFetch("/api/v1/reporting/executive"),
-        apiFetch("/api/v1/action-centre"),
-        apiFetch("/api/v1/connections"),
+        panel("reporting/executive", "Reporting"),
+        panel("action-centre", "Action centre"),
+        panel("connections", "Connections"),
       ]);
       setReporting(rRes);
       setActionCentre(aRes);
-      setConnections(cRes.connections || []);
-    } catch {
-      router.push("/login");
+      setConnections(cRes?.connections || []);
+      if (unavailable.length) setLoadError("Temporarily unavailable — " + unavailable.join(", "));
+    } catch (err: any) {
+      if (err.status === 401) router.push("/login");
+      else setLoadError("Workspace unavailable. Please reload to retry.");
     }
   }
 
@@ -91,9 +106,9 @@ export default function DashboardPage() {
   }, [nav]);
 
   async function switchOrg(orgId: string) {
-    await apiFetch("/api/v1/auth/switch-org", { method: "POST", body: JSON.stringify({ org_id: orgId }) });
-    notify("Switched organisation");
-    await loadCore();
+
+ await apiFetch("/api/v1/auth/switch-org", { method: "POST", body: JSON.stringify({ org_id: orgId }) });
+    window.location.replace("/dashboard");
   }
 
   async function createOrg(e: React.FormEvent) {
@@ -191,23 +206,23 @@ export default function DashboardPage() {
 
   if (!session) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0B0D12] text-[14px] text-[#858E9F]">
-        Loading workspace
+      <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-[14px] text-[#546174]">
+        {loadError || "Loading workspace"}
       </div>
     );
   }
 
   if (!session.active_org?.id) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0B0D12] p-6 text-[#F1F3F7]">
-        <div className="w-full max-w-[440px] rounded-[16px] border border-[#F1F3F7]/10 bg-[#151922] p-8">
+      <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] p-6 text-[#172235]">
+        <div className="w-full max-w-[440px] rounded-[16px] border border-[#172235]/10 bg-[#F1F4F8] p-8">
           <div className="flex items-center gap-2.5">
             <BrandMark size={20} />
             <span className="text-[16px] font-medium">Chainmark</span>
           </div>
           <h1 className="mt-6 text-[22px] font-medium tracking-[-0.02em]">Create an organisation</h1>
-          <p className="mt-2 text-[14px] leading-[1.6] text-[#B2BAC9]">
-            Signed in as <span className="text-[#F1F3F7]">{session.user?.email}</span>. You do not belong to any active organisation yet—create one below to open your workspace.
+          <p className="mt-2 text-[14px] leading-[1.6] text-[#39475C]">
+            Signed in as <span className="text-[#172235]">{session.user?.email}</span>. You do not belong to any active organisation yet—create one below to open your workspace.
           </p>
           <form onSubmit={createOrg} className="mt-6 space-y-4">
             <input
@@ -216,13 +231,13 @@ export default function DashboardPage() {
               value={newOrgName}
               onChange={(e) => setNewOrgName(e.target.value)}
               placeholder="Organisation name (e.g. Meridian Bank)"
-              className="h-11 w-full rounded-[8px] border border-[#F1F3F7]/12 bg-[#0B0D12] px-3.5 text-[14px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/60 focus:outline-none"
+              className="h-11 w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] px-3.5 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
             />
             <div className="flex items-center gap-3">
-              <button type="submit" className="h-10 flex-1 rounded-[8px] bg-[#F1F3F7] px-4 text-[14px] font-medium text-[#0B0D12] hover:bg-white">
+              <button type="submit" className="h-10 flex-1 rounded-[8px] bg-[#172235] px-4 text-[14px] font-medium text-white hover:bg-[#304663]">
                 Create workspace
               </button>
-              <button type="button" onClick={logout} className="h-10 rounded-[8px] border border-[#F1F3F7]/12 bg-[#1C212D] px-4 text-[14px] text-[#B2BAC9] hover:text-[#F1F3F7]">
+              <button type="button" onClick={logout} className="h-10 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-4 text-[14px] text-[#39475C] hover:text-[#172235]">
                 Sign out
               </button>
             </div>
@@ -237,13 +252,17 @@ export default function DashboardPage() {
     (actionCentre?.pending_connections?.length || 0) +
     (actionCentre?.merge_requests?.length || 0);
 
-  const navGroups: { label: string; items: { key: NavKey; label: string; icon: any; count?: number }[] }[] = [
+  const org=session.active_org;
+const supplier=org.org_type==="supplier" || (org.org_type==="both"&&selling);
+const viewer=org.role==="viewer";
+const navGroups: { label: string; items: { key: NavKey; label: string; icon: any; count?: number }[] }[] = [
     {
       label: "Operations",
       items: [
-        { key: "overview", label: "Overview", icon: LayoutDashboard },
+        { key: "overview", label: supplier?"My listing":"Overview", icon: LayoutDashboard },
+ ...(!supplier?[{ key:"directory" as const, label:"Discover vendors", icon: Search }]:[]),
         { key: "action_centre", label: "Action centre", icon: Inbox, count: inboxCount },
-        { key: "vendors", label: "Vendors", icon: Building2, count: reporting?.total_vendors },
+        { key: "vendors", label: supplier?"Clients":"Vendors", icon: Building2, count: supplier?undefined:reporting?.total_vendors },
         { key: "threats", label: "Emerging threats", icon: Flame },
       ],
     },
@@ -279,15 +298,15 @@ export default function DashboardPage() {
   const maxCrit = Math.max(1, critCounts.critical, critCounts.high, critCounts.medium, critCounts.low);
 
   const SidebarContent = (
-    <div className="flex h-full flex-col bg-[#0B0D12]">
-      <div className="flex h-14 items-center justify-between border-b border-[#F1F3F7]/8 px-4">
+    <div className="flex h-full flex-col bg-[#F8F9FB]">
+      <div className="flex h-14 items-center justify-between border-b border-[#172235]/8 px-4">
         <div className="flex items-center gap-2.5">
           <BrandMark size={19} />
-          <span className="text-[15px] font-medium tracking-tight text-[#F1F3F7]">Chainmark</span>
+          <span className="text-[15px] font-medium tracking-tight text-[#172235]">Chainmark</span>
         </div>
         <button
           onClick={() => setMobileMenuOpen(false)}
-          className="rounded-[6px] p-1 text-[#858E9F] hover:text-[#F1F3F7] lg:hidden"
+          className="rounded-[6px] p-1 text-[#546174] hover:text-[#172235] lg:hidden"
           aria-label="Close navigation"
         >
           <X className="h-5 w-5" strokeWidth={1.5} />
@@ -295,22 +314,24 @@ export default function DashboardPage() {
       </div>
 
       {/* Organisation Switcher */}
-      <div className="border-b border-[#F1F3F7]/8 p-4">
+      <div className="border-b border-[#172235]/8 p-4">
         <select
           value={session.active_org?.id || ""}
           onChange={(e) => switchOrg(e.target.value)}
-          className="h-9 w-full rounded-[8px] border border-[#F1F3F7]/12 bg-[#151922] px-2.5 text-[13px] font-medium text-[#F1F3F7] focus:border-[#2DD4BF]/60 focus:outline-none"
+          className="h-9 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-2.5 text-[13px] font-medium text-[#172235] focus:border-[#2456A2]/60 focus:outline-none"
         >
           {orgs.map((o) => (
-            <option key={o.id} value={o.id} className="bg-[#151922] text-[#F1F3F7]">
+            <option key={o.id} value={o.id} className="bg-[#F1F4F8] text-[#172235]">
               {o.name}
             </option>
           ))}
         </select>
-        {!newOrgOpen ? (
+        {org.org_type==="both"&&<select aria-label="Workspace" className="mt-2 w-full rounded-lg border bg-white p-2 text-sm" value={supplier?"supplier":"client"} onChange={e=>{setSelling(e.target.value==="supplier");setNav("overview")}}><option value="client">Buyer workspace</option><option value="supplier">Vendor workspace</option></select>}
+{viewer&&<p className="text-sm">Viewer · read only</p>}
+{!newOrgOpen ? (
           <button
             onClick={() => setNewOrgOpen(true)}
-            className="mt-2.5 inline-flex items-center gap-1.5 text-[12px] text-[#858E9F] transition-colors hover:text-[#F1F3F7]"
+            className="mt-2.5 inline-flex items-center gap-1.5 text-[12px] text-[#546174] transition-colors hover:text-[#172235]"
           >
             <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
             New organisation
@@ -322,9 +343,9 @@ export default function DashboardPage() {
               value={newOrgName}
               onChange={(e) => setNewOrgName(e.target.value)}
               placeholder="Name"
-              className="h-8 w-full rounded-[6px] border border-[#F1F3F7]/12 bg-[#151922] px-2 text-[12px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/60 focus:outline-none"
+              className="h-8 w-full rounded-[6px] border border-[#172235]/12 bg-[#F1F4F8] px-2 text-[12px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
             />
-            <button type="submit" className="h-8 rounded-[6px] bg-[#F1F3F7] px-2.5 text-[12px] font-medium text-[#0B0D12]">
+            <button type="submit" className="h-8 rounded-[6px] bg-[#172235] px-2.5 text-[12px] font-medium text-white">
               Add
             </button>
           </form>
@@ -335,29 +356,30 @@ export default function DashboardPage() {
       <nav className="flex-1 overflow-y-auto px-3 pb-4">
         {navGroups.map((group, gIdx) => (
           <div key={group.label} className={gIdx === 0 ? "mt-4" : "mt-6"}>
-            <div className="mb-2 px-2.5 text-[12px] text-[#858E9F]">{group.label}</div>
+            <div className="mb-2 px-2.5 text-[12px] text-[#546174]">{group.label}</div>
             <div className="space-y-0.5">
-              {group.items.map((item) => {
+              {group.items.filter(item=>supplier?!["policies","risks","insights"].includes(item.key):item.key!=="profile").map((item) => {
                 const Icon = item.icon;
                 const active = nav === item.key;
                 return (
                   <button
                     key={item.key}
+                    aria-current={active ? "page" : undefined}
                     onClick={() => { setNav(item.key); setMobileMenuOpen(false); }}
                     className={`flex h-9 w-full items-center justify-between rounded-[8px] px-2.5 text-[14px] transition-colors duration-150 ${
                       active
-                        ? "bg-[#1C212E] font-medium text-[#F1F3F7] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                        : "text-[#B2BAC9] hover:bg-[#151922] hover:text-[#F1F3F7]"
+                        ? "bg-[#DFE8F6] font-medium text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                        : "text-[#39475C] hover:bg-[#F1F4F8] hover:text-[#172235]"
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
                       <span className="flex h-4 w-4 items-center justify-center">
-                        <Icon className={`h-4 w-4 ${active ? "text-[#2DD4BF]" : "text-[#858E9F]"}`} strokeWidth={1.5} />
+                        <Icon className={`h-4 w-4 ${active ? "text-[#2456A2]" : "text-[#546174]"}`} strokeWidth={1.5} />
                       </span>
                       <span>{item.label}</span>
                     </span>
                     {typeof item.count === "number" && item.count > 0 && (
-                      <span className="font-mono text-[12px] tabular-nums text-[#858E9F]">{item.count}</span>
+                      <span className="font-mono text-[12px] tabular-nums text-[#546174]">{item.count}</span>
                     )}
                   </button>
                 );
@@ -368,12 +390,12 @@ export default function DashboardPage() {
       </nav>
 
       {/* User Footer */}
-      <div className="border-t border-[#F1F3F7]/8 p-4">
-        <div className="truncate text-[13px] font-medium text-[#F1F3F7]">{session.user?.full_name}</div>
-        <div className="truncate text-[12px] text-[#858E9F]">{session.user?.email}</div>
+      <div className="border-t border-[#172235]/8 p-4">
+        <div className="truncate text-[13px] font-medium text-[#172235]">{session.user?.full_name}</div>
+        <div className="truncate text-[12px] text-[#546174]">{session.user?.email}</div>
         <button
           onClick={logout}
-          className="mt-3 inline-flex items-center gap-2 text-[13px] text-[#858E9F] transition-colors hover:text-[#F1F3F7]"
+          className="mt-3 inline-flex items-center gap-2 text-[13px] text-[#546174] transition-colors hover:text-[#172235]"
         >
           <LogOut className="h-4 w-4" strokeWidth={1.5} />
           <span>Sign out</span>
@@ -383,9 +405,9 @@ export default function DashboardPage() {
   );
 
   return (
-    <div className="flex min-h-screen w-full overflow-x-hidden bg-[#10131A] text-[#F1F3F7]">
+    <div className="workspace flex min-h-screen w-full overflow-x-hidden bg-[#FFFFFF] text-[#172235]">
       {/* Desktop Sidebar (>= lg) */}
-      <aside className="hidden w-[252px] shrink-0 border-r border-[#F1F3F7]/8 lg:block">
+      <aside className="hidden w-[252px] shrink-0 border-r border-[#172235]/8 lg:block">
         <div className="sticky top-0 h-screen">{SidebarContent}</div>
       </aside>
 
@@ -393,7 +415,7 @@ export default function DashboardPage() {
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div className="fixed inset-0 bg-black/70" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative z-10 w-[264px] max-w-[82vw] border-r border-[#F1F3F7]/10">
+          <div className="relative z-10 w-[264px] max-w-[82vw] border-r border-[#172235]/10">
             {SidebarContent}
           </div>
         </div>
@@ -402,18 +424,18 @@ export default function DashboardPage() {
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Bar (56px) */}
-        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#F1F3F7]/8 bg-[#0E1117]/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#172235]/8 bg-[#FFFFFF]/95 px-4 backdrop-blur sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded-[6px] p-1.5 text-[#B2BAC9] hover:bg-[#1C212E] hover:text-[#F1F3F7] lg:hidden"
+              className="rounded-[6px] p-1.5 text-[#39475C] hover:bg-[#DFE8F6] hover:text-[#172235] lg:hidden"
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" strokeWidth={1.5} />
             </button>
-            <span className="truncate text-[14px] font-medium text-[#F1F3F7]">{activeTitle}</span>
-            <span className="hidden h-3.5 w-px bg-[#F1F3F7]/12 sm:block" />
-            <span className="hidden truncate font-mono text-[12px] text-[#858E9F] sm:block">
+            <span className="truncate text-[14px] font-medium text-[#172235]">{activeTitle}</span>
+            <span className="hidden h-3.5 w-px bg-[#172235]/12 sm:block" />
+            <span className="hidden truncate font-mono text-[12px] text-[#546174] sm:block">
               {session.active_org?.name}
             </span>
           </div>
@@ -426,45 +448,47 @@ export default function DashboardPage() {
                 mono
               />
             </div>
-            <button
+            {!supplier&&!viewer&&<button
               onClick={() => setNav("vendors")}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#F1F3F7] px-3 text-[13px] font-medium text-[#0B0D12] transition-[background-color,transform] duration-150 hover:bg-white active:scale-[0.98]"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#172235] px-3 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
               Add vendor
-            </button>
+            </button>}
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
+        <main data-page={nav} key={org.id+String(supplier)} className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
           {toast && (
-            <div className="mb-6 flex items-center justify-between gap-3 rounded-[10px] border border-[#2DD4BF]/30 bg-[#151922] px-4 py-3 text-[13px] text-[#F1F3F7]">
+            <div className="mb-6 flex items-center justify-between gap-3 rounded-[10px] border border-[#2456A2]/30 bg-[#F1F4F8] px-4 py-3 text-[13px] text-[#172235]">
               <span className="flex items-center gap-2.5">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2DD4BF]" />
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2456A2]" />
                 {toast}
               </span>
-              <button onClick={() => setToast("")} className="shrink-0 text-[12px] text-[#858E9F] hover:text-[#F1F3F7]">
+              <button onClick={() => setToast("")} className="shrink-0 text-[12px] text-[#546174] hover:text-[#172235]">
                 Dismiss
               </button>
             </div>
           )}
 
-          {nav === "overview" && (
+          {loadError && <p role="alert">{loadError}</p>}
+          {((supplier&&nav==="overview")||nav==="directory")&&<Directory supplier={supplier} org={org} onNotify={notify}/>}
+ {nav === "overview" && !supplier && (
             <div className="space-y-6">
-              <div className="flex flex-wrap items-baseline justify-between gap-3">
+              <div className="overview-banner flex flex-wrap items-baseline justify-between gap-3">
                 <div>
-                  <h1 className="text-[26px] font-medium leading-[1.15] tracking-[-0.02em] text-[#F1F3F7] sm:text-[30px]">
+                  <h1 className="text-[26px] font-medium leading-[1.15] tracking-[-0.02em] text-[#172235] sm:text-[30px]">
                     {session.active_org?.name}
                   </h1>
-                  <p className="mt-1 text-[14px] text-[#B2BAC9]">
-                    Third-party posture, open risks, and fourth-party dependencies
+                  <p className="mt-1 text-[14px] text-[#39475C]">
+                    Vendor security, open risks and shared dependencies
                   </p>
                 </div>
-                <span className="font-mono text-[12px] text-[#858E9F]">Framework v2026.2</span>
+                <i aria-hidden="true" className="etch lighthouse" />
               </div>
 
               {/* 4 Pure Stat Cards */}
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="readings grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {[
                   {
                     label: "Managed vendors",
@@ -488,35 +512,35 @@ export default function DashboardPage() {
                     meta: `${reporting?.expiring_documents ?? 0} certs expiring in 30d`,
                   },
                 ].map((kpi) => (
-                  <div key={kpi.label} className="rounded-[12px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
-                    <div className="text-[13px] text-[#B2BAC9]">{kpi.label}</div>
-                    <div className={`mt-3 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2DD4BF]" : "text-[#F1F3F7]"}`}>
-                      {kpi.value}
+                  <div key={kpi.label} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+                    <div className="text-[13px] text-[#39475C]">{kpi.label}</div>
+                    <div className={`mt-3 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2456A2]" : "text-[#172235]"}`}>
+                      {reporting ? kpi.value : "—"}
                     </div>
-                    <div className="mt-3 text-[13px] text-[#858E9F]">{kpi.meta}</div>
+                    <div className="mt-3 text-[13px] text-[#546174]">{reporting && kpi.meta}</div>
                   </div>
                 ))}
               </div>
 
               {/* Honest Empty Onboarding State OR Live Populated Chart + Watchlist */}
-              {connections.length === 0 ? (
-                <div className="rounded-[14px] border border-[#F1F3F7]/10 bg-[#151922] p-6 sm:p-8">
-                  <h2 className="text-[20px] font-medium text-[#F1F3F7]">Start monitoring your supply chain</h2>
-                  <p className="mt-2 max-w-[34rem] text-[14px] leading-[1.6] text-[#B2BAC9]">
-                    Your ledger has no vendors yet. Add a silent private vendor to upload PDFs and run live scans, or populate three real sample vendors to explore the workspace right away.
+              {loadError.includes("Connections") ? null : connections.length === 0 ? (
+                <div className="welcome rounded-[14px] border border-[#172235]/10 bg-[#F1F4F8] p-6 sm:p-8">
+                  <h2 className="text-[20px] font-medium text-[#172235]">Start monitoring your supply chain</h2>
+                  <p className="mt-2 max-w-[34rem] text-[14px] leading-[1.6] text-[#39475C]">
+                    Find a supplier in the directory or add a vendor you already know.
                   </p>
                   <div className="mt-6 flex flex-wrap gap-3">
                     <button
-                      onClick={() => setNav("vendors")}
-                      className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#F1F3F7] px-4 text-[14px] font-medium text-[#0B0D12] hover:bg-white"
+                      onClick={() => setNav("directory")}
+                      className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#172235] px-4 text-[14px] font-medium text-white hover:bg-[#304663]"
                     >
                       <Plus className="h-4 w-4" strokeWidth={1.5} />
-                      Add first vendor
+                      Discover vendors
                     </button>
                     <button
-                      disabled={seeding}
+                      disabled={viewer||seeding}
                       onClick={seedSampleSupplyChain}
-                      className="inline-flex h-10 items-center whitespace-nowrap rounded-[8px] border border-[#F1F3F7]/14 bg-[#1C212E] px-4 text-[14px] font-medium text-[#F1F3F7] hover:bg-[#252C3D] disabled:opacity-50"
+                      className="inline-flex h-10 items-center whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#DFE8F6] px-4 text-[14px] font-medium text-[#172235] hover:bg-[#CAD6E9] disabled:opacity-50"
                     >
                       {seeding ? "Populating..." : "Load sample supply chain"}
                     </button>
@@ -525,28 +549,28 @@ export default function DashboardPage() {
               ) : (
                 <div className="grid gap-6 lg:grid-cols-12">
                   {/* Live Vendor Criticality & Posture Breakdown (8 cols) */}
-                  <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 lg:col-span-8">
+                  <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 lg:col-span-8">
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
                       <div>
-                        <div className="text-[15px] font-medium text-[#F1F3F7]">Portfolio exposure by tier</div>
-                        <div className="mt-0.5 text-[13px] text-[#858E9F]">Live vendor count grouped by assigned criticality</div>
+                        <div className="text-[15px] font-medium text-[#172235]">Portfolio exposure by tier</div>
+                        <div className="mt-0.5 text-[13px] text-[#546174]">Live vendor count grouped by assigned criticality</div>
                       </div>
-                      <span className="font-mono text-[12px] text-[#2DD4BF]">{connections.length} total</span>
+                      <span className="font-mono text-[12px] text-[#2456A2]">{connections.length} total</span>
                     </div>
 
                     <div className="mt-8 space-y-5">
                       {[
-                        { label: "Critical tier", count: critCounts.critical, color: "bg-[#E5484D]" },
-                        { label: "High tier", count: critCounts.high, color: "bg-[#D99B26]" },
-                        { label: "Medium tier", count: critCounts.medium, color: "bg-[#2DD4BF]" },
-                        { label: "Low tier", count: critCounts.low, color: "bg-[#858E9F]" },
+                        { label: "Critical tier", count: critCounts.critical, color: "bg-[#B32837]" },
+                        { label: "High tier", count: critCounts.high, color: "bg-[#8B5100]" },
+                        { label: "Medium tier", count: critCounts.medium, color: "bg-[#2456A2]" },
+                        { label: "Low tier", count: critCounts.low, color: "bg-[#546174]" },
                       ].map((row) => (
                         <div key={row.label}>
                           <div className="flex items-baseline justify-between text-[14px]">
-                            <span className="text-[#F1F3F7]">{row.label}</span>
-                            <span className="font-mono text-[13px] tabular-nums text-[#B2BAC9]">{row.count}</span>
+                            <span className="text-[#172235]">{row.label}</span>
+                            <span className="font-mono text-[13px] tabular-nums text-[#39475C]">{row.count}</span>
                           </div>
-                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#10131A]">
+                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#FFFFFF]">
                             <div
                               className={`h-full rounded-full ${row.color}`}
                               style={{ width: `${row.count === 0 ? 0 : Math.max(8, Math.round((row.count / maxCrit) * 100))}%` }}
@@ -558,18 +582,18 @@ export default function DashboardPage() {
                   </div>
 
                   {/* Active Vendors Watchlist (4 cols) */}
-                  <div className="flex flex-col justify-between rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 lg:col-span-4">
+                  <div className="flex flex-col justify-between rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 lg:col-span-4">
                     <div>
                       <div className="flex items-center justify-between">
-                        <span className="text-[15px] font-medium text-[#F1F3F7]">Recent vendors</span>
+                        <span className="text-[15px] font-medium text-[#172235]">Recent vendors</span>
                         <button
                           onClick={() => setNav("vendors")}
-                          className="inline-flex items-center gap-1 text-[13px] text-[#B2BAC9] hover:text-[#F1F3F7]"
+                          className="inline-flex items-center gap-1 text-[13px] text-[#39475C] hover:text-[#172235]"
                         >
                           View all <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
                         </button>
                       </div>
-                      <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                      <div className="mt-4 divide-y divide-[#172235]/6">
                         {connections.slice(0, 5).map((c) => (
                           <button
                             key={c.id}
@@ -577,24 +601,24 @@ export default function DashboardPage() {
                             className="flex w-full items-center justify-between gap-2 py-3 text-left"
                           >
                             <div className="min-w-0">
-                              <div className="truncate text-[14px] font-medium text-[#F1F3F7]">{c.supplier_name}</div>
-                              <div className="truncate font-mono text-[12px] text-[#858E9F]">{c.domain || "No domain"}</div>
+                              <div className="truncate text-[14px] font-medium text-[#172235]">{c.supplier_name}</div>
+                              <div className="truncate font-mono text-[12px] text-[#546174]">{c.domain || "No domain"}</div>
                             </div>
                             <StatusIndicator status={c.mode} />
                           </button>
                         ))}
                       </div>
                     </div>
-                    <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[#F1F3F7]/8 pt-4">
+                    <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[#172235]/8 pt-4">
                       <button
                         onClick={() => setNav("network")}
-                        className="rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] px-3 py-2 text-left text-[13px] text-[#B2BAC9] hover:bg-[#1C212E] hover:text-[#F1F3F7]"
+                        className="rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 py-2 text-left text-[13px] text-[#39475C] hover:bg-[#DFE8F6] hover:text-[#172235]"
                       >
                         4th-party map
                       </button>
                       <button
                         onClick={() => setNav("insights")}
-                        className="rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] px-3 py-2 text-left text-[13px] text-[#B2BAC9] hover:bg-[#1C212E] hover:text-[#F1F3F7]"
+                        className="rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 py-2 text-left text-[13px] text-[#39475C] hover:bg-[#DFE8F6] hover:text-[#172235]"
                       >
                         Audit export
                       </button>
@@ -608,28 +632,28 @@ export default function DashboardPage() {
           {nav === "action_centre" && (
             <div className="space-y-6">
               <div>
-                <h1 className="text-[26px] font-medium tracking-[-0.02em] text-[#F1F3F7] sm:text-[30px]">Action centre</h1>
-                <p className="mt-1 text-[14px] text-[#B2BAC9]">Items awaiting your team across all vendors</p>
+                <h1 className="text-[26px] font-medium tracking-[-0.02em] text-[#172235] sm:text-[30px]">Action centre</h1>
+                <p className="mt-1 text-[14px] text-[#39475C]">Items awaiting your team across all vendors</p>
               </div>
               <div className="grid gap-6 lg:grid-cols-2">
-                <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
+                <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
                   <div className="flex items-center justify-between">
-                    <span className="text-[15px] font-medium text-[#F1F3F7]">Open remediations</span>
-                    <span className="font-mono text-[12px] text-[#858E9F]">{actionCentre?.remediations?.length || 0}</span>
+                    <span className="text-[15px] font-medium text-[#172235]">Open remediations</span>
+                    <span className="font-mono text-[12px] text-[#546174]">{actionCentre?.remediations?.length || 0}</span>
                   </div>
-                  <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                  <div className="mt-4 divide-y divide-[#172235]/6">
                     {(actionCentre?.remediations || []).length === 0 && (
-                      <p className="py-4 text-[14px] text-[#858E9F]">No open remediation tasks</p>
+                      <p className="py-4 text-[14px] text-[#546174]">No open remediation tasks</p>
                     )}
                     {(actionCentre?.remediations || []).map((r: any) => (
                       <button
                         key={r.id}
                         onClick={() => setNav("vendors")}
-                        className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:bg-[#1C212D]/40"
+                        className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:bg-[#E1E9F7]/40"
                       >
                         <div className="min-w-0">
-                          <div className="truncate text-[14px] font-medium text-[#F1F3F7]">{r.title}</div>
-                          <div className="mt-0.5 font-mono text-[12px] text-[#858E9F]">
+                          <div className="truncate text-[14px] font-medium text-[#172235]">{r.title}</div>
+                          <div className="mt-0.5 font-mono text-[12px] text-[#546174]">
                             {r.supplier_name} · Due {r.due_date || "Unscheduled"}
                           </div>
                         </div>
@@ -640,19 +664,19 @@ export default function DashboardPage() {
                 </div>
 
                 <div className="space-y-6">
-                  <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
+                  <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
                     <div className="flex items-center justify-between">
-                      <span className="text-[15px] font-medium text-[#F1F3F7]">Incoming requests</span>
-                      <span className="font-mono text-[12px] text-[#858E9F]">{actionCentre?.pending_connections?.length || 0}</span>
+                      <span className="text-[15px] font-medium text-[#172235]">Incoming requests</span>
+                      <span className="font-mono text-[12px] text-[#546174]">{actionCentre?.pending_connections?.length || 0}</span>
                     </div>
-                    <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                    <div className="mt-4 divide-y divide-[#172235]/6">
                       {(actionCentre?.pending_connections || []).length === 0 && (
-                        <p className="py-3 text-[14px] text-[#858E9F]">No pending profile requests</p>
+                        <p className="py-3 text-[14px] text-[#546174]">No pending profile requests</p>
                       )}
                       {(actionCentre?.pending_connections || []).map((p: any) => (
                         <div key={p.connection_id} className="flex items-center justify-between py-3">
-                          <span className="text-[14px] font-medium text-[#F1F3F7]">{p.client_name}</span>
-                          <button onClick={() => setNav("vendors")} className="h-8 rounded-[6px] border border-[#F1F3F7]/14 bg-[#1C212E] px-3 text-[13px] font-medium text-[#F1F3F7]">
+                          <span className="text-[14px] font-medium text-[#172235]">{p.client_name}</span>
+                          <button onClick={() => setNav("vendors")} className="h-8 rounded-[6px] border border-[#172235]/14 bg-[#DFE8F6] px-3 text-[13px] font-medium text-[#172235]">
                             Review
                           </button>
                         </div>
@@ -660,19 +684,19 @@ export default function DashboardPage() {
                     </div>
                   </div>
 
-                  <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
+                  <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
                     <div className="flex items-center justify-between">
-                      <span className="text-[15px] font-medium text-[#F1F3F7]">Expiring documents</span>
-                      <span className="font-mono text-[12px] text-[#858E9F]">{actionCentre?.expiring_documents?.length || 0}</span>
+                      <span className="text-[15px] font-medium text-[#172235]">Expiring documents</span>
+                      <span className="font-mono text-[12px] text-[#546174]">{actionCentre?.expiring_documents?.length || 0}</span>
                     </div>
-                    <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                    <div className="mt-4 divide-y divide-[#172235]/6">
                       {(actionCentre?.expiring_documents || []).length === 0 && (
-                        <p className="py-3 text-[14px] text-[#858E9F]">All documents are current</p>
+                        <p className="py-3 text-[14px] text-[#546174]">All documents are current</p>
                       )}
                       {(actionCentre?.expiring_documents || []).map((d: any) => (
                         <div key={d.id} className="flex items-center justify-between py-3">
-                          <span className="truncate text-[14px] text-[#F1F3F7]">{d.file_name}</span>
-                          <span className="shrink-0 font-mono text-[12px] text-[#D99B26]">{d.expires_at}</span>
+                          <span className="truncate text-[14px] text-[#172235]">{d.file_name}</span>
+                          <span className="shrink-0 font-mono text-[12px] text-[#8B5100]">{d.expires_at}</span>
                         </div>
                       ))}
                     </div>
@@ -682,7 +706,7 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {nav === "vendors" && <VendorsModule activeOrgId={session.active_org?.id} onNotify={notify} />}
+          {nav === "vendors" && <VendorsModule supplier={supplier} viewer={viewer} activeOrgId={session.active_org?.id} onNotify={notify} />}
           {nav === "profile" && <MyProfileModule onNotify={notify} />}
           {nav === "policies" && <PoliciesModule onNotify={notify} />}
           {nav === "risks" && <RiskRegisterModule onNotify={notify} />}
