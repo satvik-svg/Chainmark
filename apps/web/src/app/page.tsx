@@ -1,16 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Search, ArrowRight, AlertTriangle, Check, Shield, Globe, Lock, Bell } from "lucide-react";
+import { Radar, Search, ArrowRight, AlertTriangle, Check, Shield, Globe, Lock, Bell } from "lucide-react";
 import { apiFetch, gradeTextClass } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
 
 const PREVIEW_VENDORS = [
-  { name: "Northstar Payroll", mode: "network_connected", dmarc: "A", score: "94%" },
-  { name: "Stratos Analytics", mode: "private_only", dmarc: "F", score: "78%" },
-  { name: "Harbourline Cloud", mode: "network_connected", dmarc: "B", score: "88%" },
-  { name: "Meridian Vault", mode: "network_invited", dmarc: "A", score: "91%" },
+  { name: "Northstar Payroll", mode: "network_connected", dmarc: "A", score: "94%", finding: "Email authentication passed. The next review is due when the supplier’s certificate expires." },
+  { name: "Stratos Analytics", mode: "private_only", dmarc: "F", score: "78%", finding: "The supplier reported an enforced email policy, but the domain check found no DMARC record." },
+  { name: "Harbourline Cloud", mode: "network_connected", dmarc: "B", score: "88%", finding: "The domain has a DMARC record. Its monitoring policy still allows suspicious mail through." },
+  { name: "Meridian Vault", mode: "network_invited", dmarc: "A", score: "91%", finding: "Email authentication passed. The vendor has yet to confirm its official security profile." },
 ];
 
 const UPSTREAM_NODES = [
@@ -20,15 +20,29 @@ const UPSTREAM_NODES = [
 ];
 
 export default function HomePage() {
+  const [preview, setPreview] = useState(PREVIEW_VENDORS[1]);
   const [domain, setDomain] = useState("");
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<any>(null);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    const observer = new IntersectionObserver(entries => {
+      for (const item of entries) {
+        if (!item.isIntersecting) continue;
+        item.target.classList.add("arrived");
+        observer.unobserve(item.target);
+      }
+    }, { threshold: 0.08 });
+    document.querySelectorAll(".landing section[id], .landing .features").forEach(el => observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
+
   async function runQuickScan(e: React.FormEvent) {
     e.preventDefault();
     const clean = domain.trim();
     if (!clean) return;
+    setScanResult(null);
     setScanning(true);
     setError("");
     try {
@@ -45,126 +59,82 @@ export default function HomePage() {
   }
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-[#0B0D12] text-[#F1F3F7]">
-      {/* Navigation */}
-      <header className="relative z-20 border-b border-[#F1F3F7]/8 bg-[#0B0D12]/90 backdrop-blur-sm">
-        <div className="mx-auto flex h-20 max-w-[1160px] items-center justify-between px-6 lg:px-8">
-          <div className="flex items-center gap-10">
-            <Link href="/" className="flex items-center gap-2.5 text-[16px] font-medium tracking-tight text-[#F1F3F7]">
-              <BrandMark size={20} />
-              <span>Chainmark</span>
-            </Link>
-            <nav className="hidden items-center gap-8 text-[14px] text-[#B2BAC9] md:flex">
-              <a href="#scanner" className="transition-colors duration-150 hover:text-[#F1F3F7]">Scanner</a>
-              <a href="#workflow" className="transition-colors duration-150 hover:text-[#F1F3F7]">How it works</a>
-              <a href="#ledger" className="transition-colors duration-150 hover:text-[#F1F3F7]">Verification</a>
-              <a href="#privacy" className="transition-colors duration-150 hover:text-[#F1F3F7]">Privacy</a>
+    <div className="landing">
+      <div className="ocean" onPointerMove={e => {
+        if (e.pointerType !== "mouse" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        const {width,left} = e.currentTarget.getBoundingClientRect();
+        e.currentTarget.style.setProperty("--wind", ((e.clientX-left)/width - .5)*34+"px");
+      }}>
+        <header>
+          <div className="frame topbar">
+            <Link href="/" className="wordmark"><BrandMark size={34} />Chainmark</Link>
+            <nav>
+              <a href="#scanner">Scanner</a>
+              <a href="#workflow">How it works</a>
+              <a href="#ledger">Verification</a>
+              <a href="#privacy">Privacy</a>
             </nav>
-          </div>
-
-          <div className="flex items-center gap-6">
-            <Link
-              href="/login"
-              className="text-[14px] text-[#B2BAC9] transition-colors duration-150 hover:text-[#F1F3F7]"
-            >
-              Log in
-            </Link>
-            <Link
-              href="/login?mode=register"
-              className="inline-flex h-10 shrink-0 items-center whitespace-nowrap rounded-[8px] bg-[#F1F3F7] px-4 text-[14px] font-medium text-[#0B0D12] transition-[background-color,transform] duration-150 hover:bg-white active:scale-[0.98]"
-            >
-              Create workspace
-            </Link>
-          </div>
-        </div>
-      </header>
-
-      {/* Hero — Spacious Scene with Calm Left Space */}
-      <section className="relative overflow-hidden border-b border-[#F1F3F7]/8">
-        <div className="pointer-events-none absolute inset-0 z-0">
-          <img
-            src="/images/hero-vessel.jpg"
-            alt="Container vessel crossing a dark midnight sea"
-            className="h-full w-full object-cover object-right opacity-80"
-          />
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                "linear-gradient(90deg, #0B0D12 0%, rgba(11,13,18,0.94) 42%, rgba(11,13,18,0.52) 72%, rgba(11,13,18,0.22) 100%)",
-            }}
-          />
-          <div
-            className="absolute inset-0"
-            style={{
-              background:
-                "linear-gradient(180deg, rgba(11,13,18,0.35) 0%, rgba(11,13,18,0.12) 45%, #0B0D12 100%)",
-            }}
-          />
-        </div>
-
-        <div className="relative z-10 mx-auto flex min-h-[580px] max-w-[1160px] items-center px-6 py-24 lg:min-h-[640px] lg:px-8 lg:py-32">
-          <div className="max-w-[580px]">
-            <h1 className="text-[40px] font-medium leading-[1.08] tracking-[-0.03em] text-[#F1F3F7] sm:text-[56px]">
-              Verify every vendor once. Map the entire chain
-            </h1>
-            <p className="mt-6 max-w-[480px] text-[17px] leading-[1.65] text-[#B2BAC9] sm:text-[18px]">
-              One shared supplier profile, cited evidence checks, live outside-in domain scans, and fourth-party visibility in a single workspace.
-            </p>
-            <div className="mt-10 flex flex-wrap items-center gap-4">
-              <Link
-                href="/login?mode=register"
-                className="inline-flex h-12 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#F1F3F7] px-6 text-[14px] font-medium text-[#0B0D12] transition-[background-color,transform] duration-150 hover:bg-white active:scale-[0.98]"
-              >
-                Create workspace
-                <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
-              </Link>
-              <a
-                href="#scanner"
-                className="inline-flex h-12 items-center whitespace-nowrap rounded-[8px] border border-[#F1F3F7]/16 bg-[#151922]/90 px-6 text-[14px] font-medium text-[#F1F3F7] transition-[background-color,transform] duration-150 hover:bg-[#1C212E] active:scale-[0.98]"
-              >
-                Try live scanner
-              </a>
+            <div className="account">
+              <Link href="/login">Log in</Link>
+              <Link href="/login?mode=register" className="join">Create workspace</Link>
             </div>
           </div>
+        </header>
+        <section className="frame intro">
+          <div className="eyebrow">Supply chain security</div>
+          <h1>Verify every vendor.<br />Map the <em>entire chain.<svg viewBox="0 0 350 20" aria-hidden="true" preserveAspectRatio="none"><path d="M3 15 Q145 -3 346 10 Q188 5 85 17" /></svg></em></h1>
+          <p>Discover suppliers, verify their security, and see who they depend on. All in one workspace.</p>
+          <div className="actions">
+            <Link href="/login?mode=register">Create workspace <ArrowRight size={18}/></Link>
+            <a href="#scanner"><Radar size={19}/>Try live scanner</a>
+          </div>
+        </section>
+        <div className="harbour" aria-hidden="true">
+          <img className="port" src="/images/harbour.webp" alt="" fetchPriority="high" />
+          <div className="flight">
+            <svg viewBox="0 0 300 100" preserveAspectRatio="none">
+              <path d="M-10 94 Q83 93 122 54 C161 15 104 22 120 52 S198 49 245 19"/>
+            </svg>
+            <i className="etch plane" />
+          </div>
         </div>
-      </section>
+      </div>
 
       {/* Section 1: Dedicated Live Outside-In Scanner */}
-      <section id="scanner" className="mx-auto max-w-[1160px] px-6 py-24 lg:px-8 lg:py-28">
+      <section id="scanner" className="mx-auto max-w-[1280px] px-6 py-24 lg:px-8 lg:py-28">
         <div className="max-w-[600px]">
-          <p className="font-mono text-[13px] text-[#2DD4BF]">Outside-in verification</p>
-          <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#F1F3F7] sm:text-[36px]">
-            Inspect any vendor domain live
+          <p className="font-mono text-[13px] text-[#2456A2]">Outside-in verification</p>
+          <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#172235] sm:text-[36px]">
+            Check a vendor’s domain
           </h2>
-          <p className="mt-4 text-[16px] leading-[1.65] text-[#B2BAC9]">
-            Run a real-time check on TLS certificates, HTTP security headers, email DMARC records, and exposed ports before trusting a questionnaire.
+          <p className="mt-4 text-[16px] leading-[1.65] text-[#39475C]">
+            Check TLS certificates, security headers, email authentication and exposed ports.
           </p>
         </div>
 
-        <div className="mt-10 rounded-[16px] border border-[#F1F3F7]/10 bg-[#10131A] p-6 sm:p-8">
-          <form onSubmit={runQuickScan} className="flex flex-col gap-3 sm:flex-row">
+        <div className="mt-10 rounded-[16px] border border-[#172235]/10 bg-[#FFFFFF] p-6 sm:p-8">
+          <form aria-busy={scanning} onSubmit={runQuickScan} className="flex flex-col gap-3 sm:flex-row">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-[#858E9F]" strokeWidth={1.5} />
+              <Search className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-[#546174]" strokeWidth={1.5} />
               <input
-                type="text"
+                required aria-label="Public vendor domain" type="text"
                 value={domain}
                 onChange={(e) => setDomain(e.target.value)}
-                placeholder="Enter any public domain, e.g. github.com"
-                className="h-12 w-full rounded-[8px] border border-[#F1F3F7]/12 bg-[#0B0D12] pr-4 pl-11 text-[14px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/60 focus:outline-none"
+                placeholder="example.com"
+                className="h-12 w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] pr-4 pl-11 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
               />
             </div>
             <button
               type="submit"
               disabled={scanning}
-              className="inline-flex h-12 shrink-0 items-center justify-center rounded-[8px] bg-[#2DD4BF] px-6 text-[14px] font-medium text-[#071A17] transition-[background-color,transform] duration-150 hover:bg-[#5EEAD4] active:scale-[0.98] disabled:opacity-50"
+              className="inline-flex h-12 shrink-0 items-center justify-center rounded-[8px] bg-[#2456A2] px-6 text-[14px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#183F80] active:scale-[0.98] disabled:opacity-50"
             >
               {scanning ? "Scanning..." : "Run live scan"}
             </button>
           </form>
 
           {error && (
-            <div className="mt-4 flex items-center gap-2 text-[14px] text-[#F38B8E]">
+            <div role="alert" className="mt-4 flex items-center gap-2 text-[14px] text-[#9E2230]">
               <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.5} />
               <span>{error}</span>
             </div>
@@ -172,10 +142,10 @@ export default function HomePage() {
 
           {scanResult ? (
             <div className="mt-8 space-y-6">
-              <div className="flex flex-wrap items-baseline justify-between gap-3 border-t border-[#F1F3F7]/8 pt-6">
+              <div className="flex flex-wrap items-baseline justify-between gap-3 border-t border-[#172235]/8 pt-6">
                 <div>
-                  <span className="text-[13px] text-[#858E9F]">Scanned domain</span>
-                  <div className="mt-1 font-mono text-[20px] font-medium text-[#F1F3F7]">{scanResult.domain}</div>
+                  <span className="text-[13px] text-[#546174]">Scanned domain</span>
+                  <div className="mt-1 font-mono text-[20px] font-medium text-[#172235]">{scanResult.domain}</div>
                 </div>
                 <StatusIndicator status="Compliant" label="Verified live" mono />
               </div>
@@ -186,33 +156,33 @@ export default function HomePage() {
                   { code: "F.2", label: "Email DMARC", grade: scanResult.dns_email?.grade, detail: `Policy: ${scanResult.dns_email?.findings?.dmarc_policy || "missing"}` },
                   { code: "F.4", label: "Exposed ports", grade: scanResult.ports?.grade, detail: `${scanResult.ports?.open_ports_count ?? 0} exposed` },
                 ].map((c) => (
-                  <div key={c.code} className="rounded-[12px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
-                    <div className="flex items-center justify-between text-[13px] text-[#B2BAC9]">
+                  <div key={c.code} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
+                    <div className="flex items-center justify-between text-[13px] text-[#39475C]">
                       <span>{c.label}</span>
-                      <span className="font-mono text-[12px] text-[#858E9F]">{c.code}</span>
+                      <span className="font-mono text-[12px] text-[#546174]">{c.code}</span>
                     </div>
                     <div className={`mt-4 font-mono text-[32px] font-medium leading-none ${gradeTextClass(c.grade)}`}>
                       {c.grade || "-"}
                     </div>
-                    <div className="mt-4 text-[13px] text-[#858E9F]">{c.detail}</div>
+                    <div className="mt-4 text-[13px] text-[#546174]">{c.detail}</div>
                   </div>
                 ))}
               </div>
             </div>
           ) : (
-            <div className="mt-8 grid gap-5 border-t border-[#F1F3F7]/8 pt-8 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="mt-8 grid gap-5 border-t border-[#172235]/8 pt-8 sm:grid-cols-2 lg:grid-cols-4">
               {[
                 { code: "F.1", label: "TLS certificate", desc: "Checks protocol version, chain validity, and days until expiry." },
                 { code: "F.2", label: "Email DMARC", desc: "Verifies SPF, DMARC enforcement policy, and spoofing protection." },
                 { code: "F.3", label: "HTTP headers", desc: "Inspects HSTS, CSP, frame protection, and content-type headers." },
                 { code: "F.4", label: "Exposed ports", desc: "Scans sensitive administrative ports like SSH, RDP, and databases." },
               ].map((item) => (
-                <div key={item.code} className="rounded-[12px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
+                <div key={item.code} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[14px] font-medium text-[#F1F3F7]">{item.label}</span>
-                    <span className="font-mono text-[12px] text-[#858E9F]">{item.code}</span>
+                    <span className="text-[14px] font-medium text-[#172235]">{item.label}</span>
+                    <span className="font-mono text-[12px] text-[#546174]">{item.code}</span>
                   </div>
-                  <p className="mt-3 text-[13px] leading-[1.6] text-[#858E9F]">{item.desc}</p>
+                  <p className="mt-3 text-[13px] leading-[1.6] text-[#546174]">{item.desc}</p>
                 </div>
               ))}
             </div>
@@ -221,12 +191,12 @@ export default function HomePage() {
       </section>
 
       {/* Section 2: How It Works (Clean 3-Step Rhythm) */}
-      <section id="workflow" className="border-t border-[#F1F3F7]/8">
-        <div className="mx-auto max-w-[1160px] px-6 py-24 lg:px-8 lg:py-28">
+      <section id="workflow" className="border-t border-[#172235]/8">
+        <div className="mx-auto max-w-[1280px] px-6 py-24 lg:px-8 lg:py-28">
           <div className="max-w-[560px]">
-            <p className="font-mono text-[13px] text-[#858E9F]">Workflow</p>
-            <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#F1F3F7] sm:text-[36px]">
-              Clear vendors in hours instead of chasing spreadsheets
+            <p className="font-mono text-[13px] text-[#546174]">Workflow</p>
+            <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#172235] sm:text-[36px]">
+              From first review to final approval
             </h2>
           </div>
 
@@ -235,7 +205,7 @@ export default function HomePage() {
               {
                 num: "01",
                 title: "Add privately or invite",
-                body: "Start with a silent private vendor page that sends zero emails, or invite suppliers into the shared network to maintain one profile.",
+                body: "Find suppliers in the directory, add a vendor privately, or invite them to share a security profile.",
               },
               {
                 num: "02",
@@ -248,10 +218,11 @@ export default function HomePage() {
                 body: "Assign fixes with due dates, send no-login approval links to business owners, and keep an append-only audit trail for regulators.",
               },
             ].map((step) => (
-              <div key={step.num} className="border-t border-[#F1F3F7]/12 pt-6">
-                <span className="font-mono text-[13px] text-[#2DD4BF]">{step.num}</span>
-                <h3 className="mt-4 text-[19px] font-medium text-[#F1F3F7]">{step.title}</h3>
-                <p className="mt-3 text-[15px] leading-[1.65] text-[#B2BAC9]">{step.body}</p>
+              <div key={step.num} className="border-t border-[#172235]/12 pt-6">
+                <i aria-hidden="true" className={`etch step-${step.num}`}/>
+                <span className="font-mono text-[13px] text-[#2456A2]">{step.num}</span>
+                <h3 className="mt-4 text-[19px] font-medium text-[#172235]">{step.title}</h3>
+                <p className="mt-3 text-[15px] leading-[1.65] text-[#39475C]">{step.body}</p>
               </div>
             ))}
           </div>
@@ -259,25 +230,25 @@ export default function HomePage() {
       </section>
 
       {/* Section 3: Asymmetric Split — Supplier Ledger & Contradictions */}
-      <section id="ledger" className="border-t border-[#F1F3F7]/8">
-        <div className="mx-auto max-w-[1160px] px-6 py-24 lg:px-8 lg:py-28">
+      <section id="ledger" className="border-t border-[#172235]/8">
+        <div className="mx-auto max-w-[1280px] px-6 py-24 lg:px-8 lg:py-28">
           <div className="grid items-center gap-12 lg:grid-cols-12 lg:gap-16">
             <div className="lg:col-span-5">
-              <p className="font-mono text-[13px] text-[#E5484D]">Contradiction detection</p>
-              <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#F1F3F7] sm:text-[34px]">
+              <p className="font-mono text-[13px] text-[#B32837]">Contradiction detection</p>
+              <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#172235] sm:text-[34px]">
                 Catch gaps between claims and reality
               </h2>
-              <p className="mt-5 text-[16px] leading-[1.65] text-[#B2BAC9]">
+              <p className="mt-5 text-[16px] leading-[1.65] text-[#39475C]">
                 Self-reported questionnaires miss expired certificates and misconfigured email records. Chainmark grades every supplier against your own policy thresholds and flags live contradictions automatically.
               </p>
-              <ul className="mt-8 space-y-3.5 text-[14px] text-[#B2BAC9]">
+              <ul className="mt-8 space-y-3.5 text-[14px] text-[#39475C]">
                 {[
                   "34 standardized controls across 14 security domains",
                   "Custom client policies with strict pass/fail thresholds",
-                  "Exact document quotes cited on every AI-mapped answer",
+                  "Source citations for document matches",
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-3">
-                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#2DD4BF]" strokeWidth={1.5} />
+                    <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#2456A2]" strokeWidth={1.5} />
                     <span>{item}</span>
                   </li>
                 ))}
@@ -285,34 +256,40 @@ export default function HomePage() {
             </div>
 
             <div className="lg:col-span-7">
-              <div className="overflow-hidden rounded-[16px] border border-[#F1F3F7]/10 bg-[#10131A]">
-                <div className="flex items-center justify-between border-b border-[#F1F3F7]/8 px-6 py-4">
-                  <span className="text-[14px] font-medium text-[#F1F3F7]">Supplier ledger</span>
-                  <span className="font-mono text-[12px] text-[#858E9F]">Policy: Financial Tier 1</span>
+              <div className="overflow-hidden rounded-[16px] border border-[#172235]/10 bg-[#FFFFFF]">
+                <div className="flex items-center justify-between border-b border-[#172235]/8 px-6 py-4">
+                  <span className="text-[14px] font-medium text-[#172235]">Sample supplier ledger</span>
+                  <span className="font-mono text-[12px] text-[#546174]">Example · Financial Tier 1</span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left">
                     <thead>
-                      <tr className="border-b border-[#F1F3F7]/8 text-[13px] text-[#858E9F]">
+                      <tr className="border-b border-[#172235]/8 text-[13px] text-[#546174]">
                         <th className="px-6 py-3.5 font-normal">Supplier</th>
                         <th className="px-6 py-3.5 font-normal">Status</th>
                         <th className="px-6 py-3.5 font-normal">DMARC</th>
                         <th className="px-6 py-3.5 text-right font-normal">Score</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#F1F3F7]/6 text-[14px]">
+                    <tbody className="divide-y divide-[#172235]/6 text-[14px]">
                       {PREVIEW_VENDORS.map((v) => (
-                        <tr key={v.name} className="transition-colors duration-150 hover:bg-[#151922]">
-                          <td className="px-6 py-4 font-medium text-[#F1F3F7]">{v.name}</td>
+                        <tr key={v.name} tabIndex={0} aria-current={preview === v ? "true" : undefined}
+                            onFocus={() => setPreview(v)} onPointerEnter={() => setPreview(v)}
+                            onClick={() => setPreview(v)} className="transition-colors duration-150 hover:bg-[#F1F4F8]">
+                          <td className="px-6 py-4 font-medium text-[#172235]">{v.name}</td>
                           <td className="px-6 py-4"><StatusIndicator status={v.mode} /></td>
                           <td className="px-6 py-4">
                             <span className={`font-mono text-[14px] font-medium ${gradeTextClass(v.dmarc)}`}>{v.dmarc}</span>
                           </td>
-                          <td className="px-6 py-4 text-right font-mono tabular-nums text-[#F1F3F7]">{v.score}</td>
+                          <td className="px-6 py-4 text-right font-mono tabular-nums text-[#172235]">{v.score}</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
+                </div>
+                <div className="finding" aria-live="polite">
+                  <b>{preview.name} · DMARC {preview.dmarc}</b>
+                  <p key={preview.name}>{preview.finding}</p>
                 </div>
               </div>
             </div>
@@ -321,16 +298,16 @@ export default function HomePage() {
       </section>
 
       {/* Section 4: Asymmetric Split — Fourth-Party Depth & Two-Layer Privacy */}
-      <section id="privacy" className="border-t border-[#F1F3F7]/8">
-        <div className="mx-auto max-w-[1160px] px-6 py-24 lg:px-8 lg:py-28">
+      <section id="privacy" className="border-t border-[#172235]/8">
+        <div className="mx-auto max-w-[1280px] px-6 py-24 lg:px-8 lg:py-28">
           <div className="grid items-center gap-12 lg:grid-cols-12 lg:gap-16">
             <div className="order-2 lg:order-1 lg:col-span-6">
-              <div className="rounded-[16px] border border-[#F1F3F7]/10 bg-[#10131A] p-7 sm:p-8">
+              <div className="rounded-[16px] border border-[#172235]/10 bg-[#FFFFFF] p-7 sm:p-8">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[15px] font-medium text-[#F1F3F7]">Fourth-party concentration</span>
+                  <span className="text-[15px] font-medium text-[#172235]">Fourth-party concentration</span>
                   <StatusIndicator status="critical" label="3 shared dependencies" mono />
                 </div>
-                <p className="mt-2 text-[13px] text-[#858E9F]">
+                <p className="mt-2 text-[13px] text-[#546174]">
                   Hidden infrastructure shared across your direct suppliers
                 </p>
 
@@ -338,12 +315,12 @@ export default function HomePage() {
                   {UPSTREAM_NODES.map((row, idx) => (
                     <div key={row.name}>
                       <div className="flex items-baseline justify-between text-[14px]">
-                        <span className="font-medium text-[#F1F3F7]">{row.name}</span>
-                        <span className="font-mono text-[13px] tabular-nums text-[#858E9F]">{row.count}</span>
+                        <span className="font-medium text-[#172235]">{row.name}</span>
+                        <span className="font-mono text-[13px] tabular-nums text-[#546174]">{row.count}</span>
                       </div>
-                      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-[#1C212E]">
+                      <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-[#DFE8F6]">
                         <div
-                          className={`h-full rounded-full ${idx === 0 ? "bg-[#2DD4BF]" : "bg-[#858E9F]/60"}`}
+                          className={`h-full rounded-full ${idx === 0 ? "bg-[#2456A2]" : "bg-[#546174]/60"}`}
                           style={{ width: `${row.share}%` }}
                         />
                       </div>
@@ -354,25 +331,24 @@ export default function HomePage() {
             </div>
 
             <div className="order-1 lg:order-2 lg:col-span-6">
-              <p className="font-mono text-[13px] text-[#858E9F]">Two-layer architecture</p>
-              <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#F1F3F7] sm:text-[34px]">
-                Shared supplier facts. Strictly private client workspace
+              <p className="font-mono text-[13px] text-[#546174]">Data privacy</p>
+              <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#172235] sm:text-[34px]">
+                Share a profile. Keep your review private.
               </h2>
-              <p className="mt-5 text-[16px] leading-[1.65] text-[#B2BAC9]">
-                Suppliers maintain one official company profile and product overrides. Everything your security team uploads—private PDFs, risk scores, discussions, and executive sign-offs—stays completely isolated inside your own organisation.
-              </p>
+              <p className="mt-5 text-[16px] leading-[1.65] text-[#39475C]">
+                Suppliers can reuse one security profile across clients. Your team keeps its own evidence, risk scores and approval decisions in a private workspace.</p>
             </div>
           </div>
         </div>
       </section>
 
-      {/* Section 5: Built for Security Teams (Spacious 2x2 Open Grid) */}
-      <section className="border-t border-[#F1F3F7]/8">
-        <div className="mx-auto max-w-[1160px] px-6 py-24 lg:px-8 lg:py-28">
+      {/* Section 5: Built for Security Teams */}
+      <section className="features border-t border-[#172235]/8">
+        <div className="mx-auto max-w-[1280px] px-6 py-24 lg:px-8 lg:py-28">
           <div className="max-w-[540px]">
-            <p className="font-mono text-[13px] text-[#858E9F]">Platform capabilities</p>
-            <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#F1F3F7] sm:text-[34px]">
-              Everything needed for ongoing vendor assurance
+            <p className="font-mono text-[13px] text-[#546174]">Platform capabilities</p>
+            <h2 className="mt-3 text-[28px] font-medium leading-[1.18] tracking-[-0.02em] text-[#172235] sm:text-[34px]">
+              Keep up with changes after approval
             </h2>
           </div>
 
@@ -402,12 +378,12 @@ export default function HomePage() {
               const Icon = item.icon;
               return (
                 <div key={item.title} className="flex items-start gap-4">
-                  <div className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#F1F3F7]/10 bg-[#151922] text-[#B2BAC9]">
+                  <div className="mt-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-[#172235]/10 bg-[#F1F4F8] text-[#39475C]">
                     <Icon className="h-4 w-4" strokeWidth={1.5} />
                   </div>
                   <div>
-                    <h3 className="text-[17px] font-medium text-[#F1F3F7]">{item.title}</h3>
-                    <p className="mt-2.5 text-[15px] leading-[1.65] text-[#B2BAC9]">{item.body}</p>
+                    <h3 className="text-[17px] font-medium text-[#172235]">{item.title}</h3>
+                    <p className="mt-2.5 text-[15px] leading-[1.65] text-[#39475C]">{item.body}</p>
                   </div>
                 </div>
               );
@@ -417,25 +393,25 @@ export default function HomePage() {
       </section>
 
       {/* Section 6: Quiet Closing CTA */}
-      <section className="border-t border-[#F1F3F7]/8 bg-[#0E1118]">
-        <div className="mx-auto max-w-[1160px] px-6 py-24 text-center lg:px-8 lg:py-28">
-          <h2 className="text-[30px] font-medium tracking-[-0.02em] text-[#F1F3F7] sm:text-[38px]">
-            Start verifying your supply chain
+      <section className="border-t border-[#172235]/8 bg-[#FFFFFF]">
+        <div className="mx-auto max-w-[1280px] px-6 py-24 text-center lg:px-8 lg:py-28">
+          <h2 className="text-[30px] font-medium tracking-[-0.02em] text-[#172235] sm:text-[38px]">
+            <i className="etch tug" aria-hidden="true" />Start verifying your supply chain
           </h2>
-          <p className="mx-auto mt-4 max-w-[460px] text-[16px] leading-[1.65] text-[#B2BAC9]">
+          <p className="mx-auto mt-4 max-w-[460px] text-[16px] leading-[1.65] text-[#39475C]">
             Create a workspace in under a minute, add your first supplier privately, and run live domain checks right away.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-4">
             <Link
               href="/login?mode=register"
-              className="inline-flex h-12 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#F1F3F7] px-6 text-[14px] font-medium text-[#0B0D12] transition-[background-color,transform] duration-150 hover:bg-white active:scale-[0.98]"
+              className="inline-flex h-12 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#172235] px-6 text-[14px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
             >
               Create workspace
               <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
             </Link>
             <Link
               href="/login"
-              className="inline-flex h-12 items-center whitespace-nowrap rounded-[8px] border border-[#F1F3F7]/14 bg-[#151922] px-6 text-[14px] font-medium text-[#F1F3F7] transition-[background-color,transform] duration-150 hover:bg-[#1C212E] active:scale-[0.98]"
+              className="inline-flex h-12 items-center whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#F1F4F8] px-6 text-[14px] font-medium text-[#172235] transition-[background-color,transform] duration-150 hover:bg-[#DFE8F6] active:scale-[0.98]"
             >
               Log in
             </Link>
@@ -444,15 +420,15 @@ export default function HomePage() {
       </section>
 
       {/* Footer */}
-      <footer className="border-t border-[#F1F3F7]/8">
-        <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-4 px-6 py-10 text-[14px] text-[#858E9F] lg:px-8">
-          <div className="flex items-center gap-2.5 text-[#B2BAC9]">
+      <footer className="border-t border-[#172235]/8">
+        <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-6 py-10 text-[14px] text-[#546174] lg:px-8">
+          <div className="flex items-center gap-2.5 text-[#39475C]">
             <BrandMark size={18} />
             <span>Chainmark</span>
           </div>
           <div className="flex items-center gap-8">
-            <Link href="/login" className="transition-colors hover:text-[#F1F3F7]">Log in</Link>
-            <Link href="/dashboard" className="transition-colors hover:text-[#F1F3F7]">Console</Link>
+            <Link href="/login" className="transition-colors hover:text-[#172235]">Log in</Link>
+            <Link href="/dashboard" className="transition-colors hover:text-[#172235]">Console</Link>
           </div>
         </div>
       </footer>
