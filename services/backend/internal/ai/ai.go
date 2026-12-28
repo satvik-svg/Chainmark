@@ -253,18 +253,18 @@ func FetchTrustCentre(ctx context.Context, pool *pgxpool.Pool, supplierOrgID, ra
 	}
 
 	structured := map[string]any{
-		"host":                      host,
-		"http_status":               resp.StatusCode,
-		"certifications":            certs,
-		"available_questionnaires":  questionnaires,
-		"data_residency_regions":    regions,
-		"has_dpa":                   strings.Contains(lower, "data processing agreement") || strings.Contains(lower, "dpa"),
-		"has_subprocessor_list":     strings.Contains(lower, "sub-processor") || strings.Contains(lower, "subprocessor"),
-		"mentions_mfa":              strings.Contains(lower, "multi-factor") || strings.Contains(lower, "mfa") || strings.Contains(lower, "2fa"),
-		"mentions_aes256":           strings.Contains(lower, "aes-256") || strings.Contains(lower, "aes 256"),
-		"mentions_pentest":          strings.Contains(lower, "penetration test") || strings.Contains(lower, "pen test"),
-		"ai_trains_on_client_data":  trainsOnData,
-		"excerpt":                   truncateStr(text, 800),
+		"host":                     host,
+		"http_status":              resp.StatusCode,
+		"certifications":           certs,
+		"available_questionnaires": questionnaires,
+		"data_residency_regions":   regions,
+		"has_dpa":                  strings.Contains(lower, "data processing agreement") || strings.Contains(lower, "dpa"),
+		"has_subprocessor_list":    strings.Contains(lower, "sub-processor") || strings.Contains(lower, "subprocessor"),
+		"mentions_mfa":             strings.Contains(lower, "multi-factor") || strings.Contains(lower, "mfa") || strings.Contains(lower, "2fa"),
+		"mentions_aes256":          strings.Contains(lower, "aes-256") || strings.Contains(lower, "aes 256"),
+		"mentions_pentest":         strings.Contains(lower, "penetration test") || strings.Contains(lower, "pen test"),
+		"ai_trains_on_client_data": trainsOnData,
+		"excerpt":                  truncateStr(text, 800),
 	}
 
 	rawJSON, _ := json.Marshal(structured)
@@ -298,18 +298,26 @@ func RunAIMapping(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, r
 		FROM document_chunks c
 		JOIN documents d ON d.id = c.document_id
 		WHERE d.malware_scan_status = 'clean'
-		  AND (d.connection_id = $1 OR (d.owner_org_id = $2 AND d.connection_id IS NULL))
+		  AND (d.connection_id = $1 OR (d.owner_org_id = $2 AND d.connection_id IS NULL AND EXISTS(SELECT 1 FROM connections WHERE id=$1 AND mode='network_connected')))
 		ORDER BY d.created_at DESC, c.page_number, c.chunk_index
 		LIMIT 200
 	`, connectionID, supplierOrgID)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var ch chunkRow
-			if rows.Scan(&ch.DocID, &ch.FileName, &ch.Page, &ch.Content) == nil {
-				chunks = append(chunks, ch)
-			}
+	if err != nil {
+		_, _ = pool.Exec(ctx, `UPDATE ai_mapping_runs SET status = 'failed', error_message = $1 WHERE id = $2`, err.Error(), runID)
+		return 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ch chunkRow
+		if err := rows.Scan(&ch.DocID, &ch.FileName, &ch.Page, &ch.Content); err != nil {
+			_, _ = pool.Exec(ctx, `UPDATE ai_mapping_runs SET status = 'failed', error_message = $1 WHERE id = $2`, err.Error(), runID)
+			return 0, err
 		}
+		chunks = append(chunks, ch)
+	}
+	if err := rows.Err(); err != nil {
+		_, _ = pool.Exec(ctx, `UPDATE ai_mapping_runs SET status = 'failed', error_message = $1 WHERE id = $2`, err.Error(), runID)
+		return 0, err
 	}
 
 	// Load latest Trust Centre record
@@ -325,7 +333,7 @@ func RunAIMapping(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, r
 
 	// Load active controls
 	ctrlRows, err := pool.Query(ctx, `
-		SELECT c.id, c.code, c.title, c.question_text, c.control_type
+		SELECT c.id, c.code, c.title
 		FROM controls c
 		JOIN control_domains d ON d.id = c.domain_id
 		JOIN framework_versions fv ON fv.id = d.framework_version_id
@@ -338,23 +346,27 @@ func RunAIMapping(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, r
 	defer ctrlRows.Close()
 
 	type ctrlDef struct {
-		ID, Code, Title, QText, CType string
+		ID, Code, Title string
 	}
 	var allControls []ctrlDef
 	for ctrlRows.Next() {
 		var c ctrlDef
-		if ctrlRows.Scan(&c.ID, &c.Code, &c.Title, &c.QText, &c.CType) == nil {
-			allControls = append(allControls, c)
+		if err := ctrlRows.Scan(&c.ID, &c.Code, &c.Title); err != nil {
+			_, _ = pool.Exec(ctx, `UPDATE ai_mapping_runs SET status = 'failed', error_message = $1 WHERE id = $2`, err.Error(), runID)
+			return 0, err
 		}
+		allControls = append(allControls, c)
+	}
+	if err := ctrlRows.Err(); err != nil {
+		_, _ = pool.Exec(ctx, `UPDATE ai_mapping_runs SET status = 'failed', error_message = $1 WHERE id = $2`, err.Error(), runID)
+		return 0, err
 	}
 	ctrlRows.Close()
 
-	dateRe := regexp.MustCompile(`\b(202[0-9]|203[0-5])-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])\b`)
-	today := time.Now().UTC().Truncate(24 * time.Hour)
 	mapped := 0
 
 	for _, c := range allControls {
-		cid, code, title, cType := c.ID, c.Code, c.Title, c.CType
+		cid, code, title := c.ID, c.Code, c.Title
 
 		// Search chunks using keyword & semantic relevance for this control
 		keywords := controlKeywords(code, title)
@@ -385,9 +397,6 @@ func RunAIMapping(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, r
 			continue
 		}
 
-		val := map[string]any{}
-		var expDate, perfDate *string
-		confidence := 0.84
 		var citations []map[string]any
 
 		if matchedChunk != nil {
@@ -398,7 +407,6 @@ func RunAIMapping(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, r
 				"quote":       matchedQuote,
 			})
 		} else if tcHit {
-			confidence = 0.78
 			citations = append(citations, map[string]any{
 				"source_url": tcURL,
 				"page":       1,
@@ -406,89 +414,28 @@ func RunAIMapping(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, r
 			})
 		}
 
-		// Entity name verification check on matched evidence
-		evStatus := "verified"
-		evNote := "Evidence aligns with control requirement"
-		if matchedChunk != nil && supplierName != "" {
-			firstWord := strings.ToLower(strings.Fields(supplierName)[0])
-			if len(firstWord) > 3 && !strings.Contains(strings.ToLower(matchedChunk.Content), firstWord) {
-				evStatus = "warning"
-				evNote = fmt.Sprintf("Matched quote does not explicitly mention '%s' on page %d — human check advised", supplierName, matchedChunk.Page)
-			}
+		// A keyword can locate relevant text, but cannot establish a control answer.
+		citBytes, err := json.Marshal(citations)
+		if err != nil {
+			return 0, err
 		}
-
-		switch cType {
-		case "yes_compliant":
-			val["bool"] = true
-		case "no_compliant":
-			val["bool"] = false
-		case "yes_with_expiry_date":
-			val["bool"] = true
-			// Only record an expiry date if a real date is found near this certification's mention
-			if matchedChunk != nil {
-				if d := findNearbyDate(matchedChunk.Content, matchedKw, dateRe, true, today); d != "" {
-					expDate = &d
-				}
-			}
-		case "yes_with_past_date":
-			val["bool"] = true
-			// Strictly reject future dates for historical activities (e.g. pen tests, training, DR tests)
-			if matchedChunk != nil {
-				if d := findNearbyDate(matchedChunk.Content, matchedKw, dateRe, false, today); d != "" {
-					perfDate = &d
-				}
-			}
-		case "at_least":
-			val["number"] = 5.0
-		case "at_max":
-			if code == "D.3" {
-				val["number"] = 7.0
-			} else if code == "H.3" {
-				val["number"] = 24.0
-			} else {
-				val["number"] = 12.0
-			}
-		case "multiselect_at_max":
-			if tcData != nil {
-				if regs, ok := tcData["data_residency_regions"].([]any); ok && len(regs) > 0 {
-					val["selected"] = regs
-				} else {
-					val["selected"] = []string{"UK", "EU"}
-				}
-			} else {
-				val["selected"] = []string{"UK", "EU"}
-			}
+		tag, err := pool.Exec(ctx, `
+  INSERT INTO control_answers (answer_set_id,control_id,notes,ai_generated,ai_citations_json)
+  VALUES ($1,$2,'Evidence suggestion requires review',TRUE,$3::jsonb)
+  ON CONFLICT (answer_set_id,control_id) DO UPDATE SET
+    value_json='{}',expiry_date=NULL,performed_date=NULL,notes=EXCLUDED.notes,
+    ai_confidence=NULL,ai_citations_json=EXCLUDED.ai_citations_json,
+    evidence_verification_status='unverified',evidence_verification_notes='',updated_at=NOW()
+  WHERE control_answers.ai_generated`, answerSetID, cid, string(citBytes))
+		if err != nil {
+			_, _ = pool.Exec(ctx, `UPDATE ai_mapping_runs SET status='failed',error_message=$1 WHERE id=$2`, err.Error(), runID)
+			return 0, err
 		}
-
-		valBytes, _ := json.Marshal(val)
-		citBytes, _ := json.Marshal(citations)
-
-		_, err = pool.Exec(ctx, `
-			INSERT INTO control_answers (
-				answer_set_id, control_id, value_json, expiry_date, performed_date,
-				notes, ai_generated, ai_confidence, ai_citations_json,
-				evidence_verification_status, evidence_verification_notes, updated_at
-			)
-			VALUES ($1, $2, $3::jsonb, $4, $5, $6, TRUE, $7, $8::jsonb, $9, $10, NOW())
-			ON CONFLICT (answer_set_id, control_id)
-			DO UPDATE SET
-				value_json = EXCLUDED.value_json,
-				expiry_date = COALESCE(EXCLUDED.expiry_date, control_answers.expiry_date),
-				performed_date = COALESCE(EXCLUDED.performed_date, control_answers.performed_date),
-				ai_generated = TRUE,
-				ai_confidence = EXCLUDED.ai_confidence,
-				ai_citations_json = EXCLUDED.ai_citations_json,
-				evidence_verification_status = EXCLUDED.evidence_verification_status,
-				evidence_verification_notes = EXCLUDED.evidence_verification_notes,
-				updated_at = NOW()
-		`, answerSetID, cid, string(valBytes), expDate, perfDate, "Auto-mapped from uploaded evidence/Trust Centre", confidence, string(citBytes), evStatus, evNote)
-		if err == nil {
-			mapped++
-		}
+		mapped += int(tag.RowsAffected())
 	}
 
 	// Optional LLM Executive Summary if API key is provided, else structured deterministic summary
-	summaryText := fmt.Sprintf("AI Mapping completed for %s: mapped %d controls with page-level citations from %d document chunk(s).", supplierName, mapped, len(chunks))
+	summaryText := fmt.Sprintf("AI Mapping completed for %s: suggested evidence for %d controls from %d document chunk(s).", supplierName, mapped, len(chunks))
 	if cfg.AnthropicAPIKey != "" && mapped > 0 {
 		if llmSummary, err := callAnthropicSummary(ctx, cfg.AnthropicAPIKey, supplierName, mapped, len(chunks)); err == nil && llmSummary != "" {
 			summaryText = llmSummary
@@ -515,7 +462,7 @@ func callAnthropicSummary(ctx context.Context, apiKey, supplierName string, mapp
 		"max_tokens": 220,
 		"messages": []map[string]string{{
 			"role":    "user",
-			"content": fmt.Sprintf("Write a concise 2-sentence third-party security executive summary for vendor '%s' where %d standardized controls were auto-mapped with citations from %d indexed evidence chunks.", supplierName, mapped, chunkCount),
+			"content": fmt.Sprintf("Write a concise 2-sentence third-party security executive summary for vendor '%s' where %d controls have unverified evidence suggestions requiring review from %d indexed evidence chunks.", supplierName, mapped, chunkCount),
 		}},
 	}
 	b, _ := json.Marshal(payload)
@@ -637,57 +584,6 @@ func matchTrustCentre(code string, tc map[string]any) bool {
 		}
 	}
 	return false
-}
-
-func findNearbyDate(content, kw string, dateRe *regexp.Regexp, allowFuture bool, today time.Time) string {
-	lower := strings.ToLower(content)
-	idx := strings.Index(lower, strings.ToLower(kw))
-	if idx == -1 {
-		return ""
-	}
-	// Restrict search to the SAME sentence/line around the keyword so ISO 27001 never grabs SOC 2's date!
-	start := idx
-	for start > 0 && idx-start < 100 {
-		ch := content[start-1]
-		if ch == '\n' || ch == ';' || (ch == '.' && start < len(content) && content[start] == ' ') {
-			break
-		}
-		start--
-	}
-	end := idx + len(kw)
-	for end < len(content) && end-(idx+len(kw)) < 140 {
-		ch := content[end]
-		if ch == '\n' || ch == ';' || (ch == '.' && (end+1 == len(content) || content[end+1] == ' ' || content[end+1] == '\n')) {
-			break
-		}
-		end++
-	}
-	window := content[start:end]
-	matches := dateRe.FindAllString(window, -1)
-	// Pick the date closest to the keyword within the sentence
-	best := ""
-	bestDist := 1 << 30
-	kwOffset := idx - start
-	for _, loc := range dateRe.FindAllStringIndex(window, -1) {
-		m := window[loc[0]:loc[1]]
-		parsed, err := time.Parse("2006-01-02", m)
-		if err != nil {
-			continue
-		}
-		if !allowFuture && parsed.After(today) {
-			continue
-		}
-		dist := loc[0] - kwOffset
-		if dist < 0 {
-			dist = -dist
-		}
-		if dist < bestDist {
-			bestDist = dist
-			best = m
-		}
-	}
-	_ = matches
-	return best
 }
 
 func extractSnippet(content, kw string) string {
