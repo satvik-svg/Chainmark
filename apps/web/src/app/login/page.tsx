@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, AlertTriangle } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { VendorFields } from "@/components/dashboard/VendorFields";
 import { BrandMark } from "@/components/ui/BrandMark";
 
 function LoginForm() {
@@ -29,6 +30,7 @@ function LoginForm() {
     setError("");
     try {
       if (mode === "register") {
+        const form = new FormData(e.currentTarget);
         await apiFetch("/api/v1/auth/register", {
           method: "POST",
           body: JSON.stringify({
@@ -37,7 +39,11 @@ function LoginForm() {
             full_name: fullName,
             org_name: orgName,
             domain,
-            org_type: orgType, industry: String(new FormData(e.currentTarget).get("industry") || ""),
+            org_type: orgType, industry: form.get("industry"),
+            vendor_profile: orgType === "client" ? undefined : {
+              description: form.get("description"), category: form.get("category"),
+              country: form.get("country"), size_band: form.get("size_band"), regions: form.get("regions"),
+            },
           }),
         });
       } else {
@@ -56,7 +62,7 @@ function LoginForm() {
 
   return (
     <div className="access grid min-h-screen w-full overflow-x-hidden bg-[#F8F9FB] text-[#172235] lg:grid-cols-12">
-      <div className="relative hidden flex-col overflow-hidden border-r border-[#172235]/8 p-12 lg:col-span-5 lg:flex">
+      <div className="sticky top-0 h-dvh hidden flex-col overflow-hidden border-r border-[#172235]/8 p-12 lg:col-span-5 lg:flex">
         <div aria-hidden="true" className="quayside pointer-events-none absolute inset-0" />
 
         <Link href="/" className="relative z-10 flex items-center gap-2.5 text-[16px] font-medium text-[#172235]">
@@ -75,7 +81,7 @@ function LoginForm() {
       </div>
 
       <div className="flex flex-col items-center justify-center px-5 py-12 lg:col-span-7">
-        <div className="w-full max-w-[400px]">
+        <div className={mode === "register" ? "registration w-full max-w-[600px]" : "w-full max-w-[400px]"}>
           <Link href="/" className="mb-8 flex items-center gap-2.5 text-[16px] font-medium text-[#172235] lg:hidden">
             <BrandMark size={20} />
             <span>Chainmark</span>
@@ -117,30 +123,38 @@ function LoginForm() {
             {mode === "register" && (
               <>
                 <div>
-                  <label className="block text-[13px] text-[#39475C]">Full name</label>
-                  <input required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alex Morgan" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+                  <label className="block text-[13px] text-[#39475C]" htmlFor="full-name">Full name</label>
+                  <input id="full-name" required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alex Morgan" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
                 </div>
+                <label className="block text-[13px] text-[#39475C]">Workspace type
+                  <select className="mt-1.5 w-full px-3" value={orgType} onChange={e=>setOrgType(e.target.value)}>
+                    <option value="both">Client and vendor</option>
+                    <option value="client">Client</option>
+                    <option value="supplier">Vendor</option>
+                  </select>
+                </label>
+                <label className="block text-[13px] text-[#39475C]">Industry
+                  <input name="industry" placeholder="e.g. Technology" maxLength={80} className="mt-1.5 block w-full px-3"/>
+                </label>
                 <div>
-                  <label className="block text-sm">Workspace type<select className="mt-1 w-full rounded-lg border bg-white p-2" value={orgType} onChange={e=>setOrgType(e.target.value)}><option value="both">Buyer and vendor</option><option value="client">Buyer</option><option value="supplier">Vendor</option></select></label>
-<label className="my-3 block text-sm">Industry<input name="industry" maxLength={80} className="mt-1 block w-full rounded-lg border bg-white px-3"/></label>
-<label className="block text-[13px] text-[#39475C]">Organisation</label>
-                  <input required value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="Meridian Bank" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+                  <label className="block text-[13px] text-[#39475C]" htmlFor="org">Organisation</label>
+                  <input id="org" required value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="Meridian Bank" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
                 </div>
-                <div>
-                  <label className="block text-[13px] text-[#39475C]">Primary domain</label>
-                  <input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="meridianbank.com" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+                <div className="col-span-full">
+                  <label className="block text-[13px] text-[#39475C]" htmlFor="domain">Primary domain</label>
+                  <input id="domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="meridianbank.com" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
                 </div>
               </>
             )}
 
             <div>
-              <label className="block text-[13px] text-[#39475C]">Work email</label>
-              <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+              <label className="block text-[13px] text-[#39475C]" htmlFor="email">Work email</label>
+              <input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
             </div>
 
             <div>
-              <label className="block text-[13px] text-[#39475C]">Password</label>
-              <input type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Minimum 8 characters" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+              <label className="block text-[13px] text-[#39475C]" htmlFor="password">Password</label>
+              <input id="password" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Minimum 8 characters" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
             </div>
 
             {mode === "login" && (
@@ -150,6 +164,14 @@ function LoginForm() {
                 </label>
                 <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="6-digit code" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 font-mono text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
               </div>
+            )}
+
+            {mode === "register" && orgType !== "client" && (
+              <fieldset className="vendor-setup">
+                <legend>Your vendor profile</legend>
+                <p>These answers create a private listing. You choose when to share it with clients.</p>
+                <VendorFields setup />
+              </fieldset>
             )}
 
             {error && (
@@ -164,7 +186,7 @@ function LoginForm() {
               disabled={loading}
               className="mt-2 flex h-11 w-full items-center justify-center gap-2 rounded-[8px] bg-[#172235] px-4 text-[14px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98] disabled:opacity-50"
             >
-              {loading ? "Signing in..." : mode === "register" ? "Create workspace" : "Sign in"}
+              {loading ? (mode === "register" ? "Creating workspace…" : "Signing in…") : mode === "register" ? "Create workspace" : "Sign in"}
               <ArrowRight className="h-4 w-4" strokeWidth={1.5} />
             </button>
           </form>

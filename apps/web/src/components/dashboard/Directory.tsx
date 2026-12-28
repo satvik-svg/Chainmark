@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
+import { VendorFields } from "./VendorFields";
+import { Save, LockKeyhole, Globe, Building2, Mail, Handshake } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
 type Match = {
@@ -45,12 +47,11 @@ type Enquiry = {
 };
 type Data = { listing?: Listing; enquiries: Enquiry[]; vendors?: Vendor[]; matches?: Record<string, Match> };
 type Option = { id: string; name: string };
-const fields = {
-  description: "Company description",
-  category: "Service category",
-  country: "Headquarters",
-  size_band: "Company size",
-  regions: "Hosting regions",
+const visibility = {
+  private: "Hidden from the directory. Only your organisation can see this listing.",
+  limited: "Clients can find your listing and request access to control outcomes.",
+  unlisted: "Clients need a direct link and your approval to view matches.",
+  listed: "Clients can find your products and compare control outcomes. Documents and notes stay private.",
 };
 const percent = (m?: Match) => (m?.Required ? m.Score + "%" : "—");
 
@@ -63,6 +64,7 @@ export function Directory({
   supplier: boolean;
   onNotify: (s: string) => void;
 }) {
+  const [visibilityChoice, setVisibilityChoice] = useState("");
   const [data, setData] = useState<Data>();
   const [titles, setTitles] = useState<Record<string, string>>({});
   const [policies, setPolicies] = useState<Option[]>([]);
@@ -124,6 +126,7 @@ export function Directory({
   if (!data) return <p role="status">{error || "Loading network…"}</p>;
   const vendors = data.vendors || [];
   const listing = data.listing;
+  const access = (visibilityChoice || listing?.visibility || "private") as keyof typeof visibility;
   const enquiries = data.enquiries.filter((e) => (supplier ? e.supplier_id === org.id : e.buyer_id === org.id));
   const pending = enquiries.filter((e) => e.status === "pending");
   const key = (v: Vendor) => v.product?.id || v.ID;
@@ -189,14 +192,14 @@ export function Directory({
     <section className="directory">
       <div className="directory-title">
         <div><h1>{supplier ? org.name : "Discover vendors"}</h1>
-        <p>{supplier ? "Manage your listing and respond to buyers." : "Compare suppliers against your security requirements."}</p></div>
+        <p>{supplier ? "Manage your listing and respond to clients." : "Compare suppliers against your security requirements."}</p></div>
         <i aria-hidden="true" className={supplier ? "etch step-01" : "etch step-02"} />
       </div>
       <div className="metrics">
         {(supplier
           ? [
               ["Listing", listing?.visibility || "private"],
-              ["Buyer organisations reached", listing?.views || 0],
+              ["Client organisations reached", listing?.views || 0],
               ["Pending enquiries", pending.length],
               ["Connected clients", listing?.clients || 0],
             ]
@@ -206,12 +209,15 @@ export function Directory({
               ["Shortlisted", vendors.filter((v) => v.Collection).length],
               ["Enquiries", enquiries.length],
             ]
-        ).map(([name, value]) => (
+        ).map(([name, value], index) => {
+          const Icon = [listing?.visibility && listing.visibility !== "private" ? Globe : LockKeyhole, Building2, Mail, Handshake][index];
+          return (
           <div key={name}>
+            {supplier && <Icon aria-hidden="true" size={17} />}
             <small>{name}</small>
             <strong>{value}</strong>
           </div>
-        ))}
+        )})}
       </div>
       <div className="row">
         {(supplier
@@ -232,7 +238,7 @@ export function Directory({
         ))}
       </div>
       {tab === "Listing" && (
-        <form
+        <form className="listing-editor"
           onSubmit={(e) => {
             e.preventDefault();
             const d = Object.fromEntries(new FormData(e.currentTarget));
@@ -240,35 +246,29 @@ export function Directory({
           }}
         >
           <h2>Directory listing</h2>
-          <p>
-            Listed profiles share product details and control outcomes for matching. Limited listings require
-            approval for matches. Unlisted profiles require a direct link and approval for matches. Private
-            listings are hidden. Documents and notes stay private.
-          </p>
           <fieldset disabled={busy || !["owner", "admin"].includes(org.role)}>
-            <label>
-              Visibility
-              <select name="visibility" defaultValue={listing?.visibility || "private"}>
-                {["private", "limited", "unlisted", "listed"].map((v) => (
-                  <option key={v}>{v}</option>
-                ))}
-              </select>
-            </label>
-            {Object.entries(fields).map(([k, v]) => (
-              <label key={k}>
-                {v}
-                <input
-                  name={k}
-                  maxLength={k === "description" ? 2000 : 100}
-                  defaultValue={listing?.[k as keyof Listing] || ""}
-                />
+            <VendorFields listing={listing} />
+            <div className="listing-access">
+              <label>
+                Visibility
+                <select name="visibility" value={access} onChange={e => setVisibilityChoice(e.target.value)}>
+                  {Object.keys(visibility).map(v => (
+                    <option value={v} key={v}>{v[0].toUpperCase() + v.slice(1)}</option>
+                  ))}
+                </select>
               </label>
-            ))}
-            <button className="primary">Save listing</button>
+              <p aria-live="polite">{visibility[access]}</p>
+            </div>
+            <div className="listing-actions">
+              <p>Manage products and security controls in Security profile.</p>
+              <button className="primary" type="submit">
+                <Save size={16} aria-hidden="true" />{busy ? "Saving…" : "Save listing"}
+              </button>
+            </div>
           </fieldset>
           {listing?.visibility === "unlisted" && (
             <label>
-              Share with a signed-in buyer
+              Share with a signed-in client
               <input
                 readOnly
                 value={location.origin + "/dashboard?listing=" + org.id}
@@ -276,9 +276,7 @@ export function Directory({
               />
             </label>
           )}
-          <p>
-            Manage products and answer controls in Security profile. Only owners and admins can publish changes.
-          </p>
+          {!["owner", "admin"].includes(org.role) && <p>Only owners and admins can publish changes.</p>}
         </form>
       )}
       {tab === "Enquiries" && (
@@ -301,7 +299,7 @@ export function Directory({
               {e.reply && <p>{e.reply}</p>}
               {supplier && !viewer && e.status === "pending" && (
                 <>
-                  <input aria-label="Reply" placeholder="Reply to buyer" name="message" maxLength={2000} />
+                  <input aria-label="Reply" placeholder="Reply to client" name="message" maxLength={2000} />
                   <div className="row">
                     <button name="status" value="accepted">
                       {e.kind === "access" ? "Share control outcomes" : "Accept"}
@@ -310,7 +308,7 @@ export function Directory({
                       Decline
                     </button>
                     <button name="status" value="blocked">
-                      Block buyer
+                      Block client
                     </button>
                   </div>
                 </>

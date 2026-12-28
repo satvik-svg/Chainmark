@@ -21,22 +21,22 @@ import (
 )
 
 type testEnv struct {
-	t          *testing.T
-	ctx        context.Context
-	pool       *pgxpool.Pool
-	srv        *Server
-	buyerOrg   string
-	buyerUser  string
-	buyerTok   string
-	supOrg     string
-	supUser    string
-	supTok     string
-	ctrlD1     string
-	ctrlD3     string
-	ctrlB1     string
-	ctrlA1     string
-	ctrlJ2     string
-	framework  string
+	t         *testing.T
+	ctx       context.Context
+	pool      *pgxpool.Pool
+	srv       *Server
+	buyerOrg  string
+	buyerUser string
+	buyerTok  string
+	supOrg    string
+	supUser   string
+	supTok    string
+	ctrlD1    string
+	ctrlD3    string
+	ctrlB1    string
+	ctrlA1    string
+	ctrlJ2    string
+	framework string
 }
 
 func setupTestEnv(t *testing.T) *testEnv {
@@ -608,5 +608,35 @@ func TestAtomicAnswerBatchSave(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("partial answer save leaked %d rows", count)
+	}
+}
+
+func TestRegistrationVendorProfile(t *testing.T) {
+	e := setupTestEnv(t)
+	for _, kind := range []string{"supplier", "both", "client"} {
+		t.Run(kind, func(t *testing.T) {
+			id := uuid.NewString()
+			body := map[string]any{"org_type": kind, "org_name": "Demo " + id, "email": id + "@example.test", "full_name": "Demo Member", "password": "synthetic-test-only"}
+			if kind != "client" {
+				if code, _ := e.doJSON("POST", "/api/v1/auth/register", "", body); code != 400 {
+					t.Fatalf("incomplete profile returned %d", code)
+				}
+				body["vendor_profile"] = map[string]string{"description": "Demo service", "category": "Hosting", "country": "Ireland", "regions": "EU", "size_band": "10–50"}
+			}
+			code, res := e.doJSON("POST", "/api/v1/auth/register", "", body)
+			if code != 201 {
+				t.Fatalf("registration returned %d: %v", code, res)
+			}
+			org := res["organisation"].(map[string]any)["id"]
+			user := res["user"].(map[string]any)["id"]
+			defer e.pool.Exec(e.ctx, "DELETE FROM users WHERE id=$1", user)
+			defer e.pool.Exec(e.ctx, "DELETE FROM organisations WHERE id=$1", org)
+			var count int
+			err := e.pool.QueryRow(e.ctx, `SELECT count(*) FROM directory_listings WHERE supplier_id=$1 AND
+ ($2::text='client' OR (visibility='private' AND description='Demo service' AND category='Hosting' AND country='Ireland' AND regions='EU' AND size_band='10–50'))`, org, kind).Scan(&count)
+			if err != nil || (count == 1) != (kind != "client") {
+				t.Fatalf("unexpected listing count %d, err %v", count, err)
+			}
+		})
 	}
 }

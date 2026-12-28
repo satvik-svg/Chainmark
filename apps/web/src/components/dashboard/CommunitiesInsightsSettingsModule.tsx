@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Search, Download } from "lucide-react";
+import { Search, Download, ShieldCheck, Cable, Webhook, KeyRound, MessageSquareText, GitMerge, Users } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 
@@ -364,19 +364,22 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
   useEffect(() => { load().catch(() => {}); }, []);
 
   return (
-    <div className="space-y-6">
-      <div>
+    <div className="settings-panel space-y-6">
+      <div className="overview-banner">
+        <div>
         <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Settings & integrations</h1>
         <p className="mt-1 text-[14px] text-[#546174]">
-          Credentials, MFA secrets, and webhook signing keys are encrypted at rest with AES-256-GCM
+          Manage account security, connected services and team access.
         </p>
+        </div>
+        <i aria-hidden="true" className="etch step-03" />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* AI Toggle + TOTP MFA */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <span className="text-[15px] font-medium text-[#172235]">AI controls & TOTP MFA</span>
+            <h2><ShieldCheck aria-hidden="true" />AI controls & TOTP MFA</h2>
             {org && (
               <button
                 onClick={async () => {
@@ -429,7 +432,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
 
         {/* Slack & Jira */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-          <div className="text-[15px] font-medium text-[#172235]">Slack & Jira two-way sync</div>
+          <h2><Cable aria-hidden="true" />Slack & Jira two-way sync</h2>
           <div className="flex gap-2">
             <input value={slackURL} onChange={(e) => setSlackURL(e.target.value)} placeholder="Slack or Teams webhook URL" className={`flex-1 ${INPUT_CLS}`} />
             <button
@@ -464,7 +467,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
 
         {/* Procurement Webhooks */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
-          <div className="text-[15px] font-medium text-[#172235]">Signed procurement webhooks</div>
+          <h2><Webhook aria-hidden="true" />Signed procurement webhooks</h2>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -492,7 +495,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
 
         {/* API Keys & SSO */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-          <div className="text-[15px] font-medium text-[#172235]">API keys & enterprise SSO</div>
+          <h2><KeyRound aria-hidden="true" />API keys & enterprise SSO</h2>
           <div className="flex gap-2">
             <input value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} placeholder="Key label" className={`flex-1 ${INPUT_CLS}`} />
             <button
@@ -544,7 +547,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
 
         {/* Custom Private Questions */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
-          <div className="text-[15px] font-medium text-[#172235]">Custom private questions</div>
+          <h2><MessageSquareText aria-hidden="true" />Custom private questions</h2>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -571,7 +574,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
 
         {/* Duplicate Merge Requests */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
-          <div className="text-[15px] font-medium text-[#172235]">Duplicate vendor merge requests</div>
+          <h2><GitMerge aria-hidden="true" />Duplicate vendor merge requests</h2>
           {merges.length === 0 ? (
             <p className="text-[13px] text-[#546174]">No pending merge requests. Human confirmation is required before merging two vendor identities.</p>
           ) : (
@@ -590,7 +593,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
         </div>
         {/* Team Members & Roles */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3 lg:col-span-2">
-          <div className="text-[15px] font-medium text-[#172235]">Team members & roles</div>
+          <h2><Users aria-hidden="true" />Team members & roles</h2>
           <form
             onSubmit={async (e) => {
               e.preventDefault();

@@ -57,6 +57,16 @@ export default function DashboardPage() {
   const [newOrgName, setNewOrgName] = useState("");
   const [seeding, setSeeding] = useState(false);
 
+  useEffect(() => { setToast(""); }, [nav, selling]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const desktop = window.matchMedia("(min-width: 1024px)");
+    const closeDrawer = () => setMobileMenuOpen(false);
+    desktop.addEventListener("change", closeDrawer);
+    return () => desktop.removeEventListener("change", closeDrawer);
+  }, [mobileMenuOpen]);
+
   function notify(msg: string) {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? "" : cur)), 4500);
@@ -298,7 +308,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
   const maxCrit = Math.max(1, critCounts.critical, critCounts.high, critCounts.medium, critCounts.low);
 
   const SidebarContent = (
-    <div className="flex h-full flex-col bg-[#F8F9FB]">
+    <div className="workspace-sidebar flex h-full flex-col bg-white">
       <div className="flex h-14 items-center justify-between border-b border-[#172235]/8 px-4">
         <div className="flex items-center gap-2.5">
           <BrandMark size={19} />
@@ -326,7 +336,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
             </option>
           ))}
         </select>
-        {org.org_type==="both"&&<select aria-label="Workspace" className="mt-2 w-full rounded-lg border bg-white p-2 text-sm" value={supplier?"supplier":"client"} onChange={e=>{setSelling(e.target.value==="supplier");setNav("overview")}}><option value="client">Buyer workspace</option><option value="supplier">Vendor workspace</option></select>}
+        {org.org_type==="both"&&<select aria-label="Workspace" className="mt-2 w-full rounded-lg border bg-white p-2 text-sm" value={supplier?"supplier":"client"} onChange={e=>{setSelling(e.target.value==="supplier");setNav("overview")}}><option value="client">Client workspace</option><option value="supplier">Vendor workspace</option></select>}
 {viewer&&<p className="text-sm">Viewer · read only</p>}
 {!newOrgOpen ? (
           <button
@@ -353,7 +363,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 pb-4">
+      <nav className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4">
         {navGroups.map((group, gIdx) => (
           <div key={group.label} className={gIdx === 0 ? "mt-4" : "mt-6"}>
             <div className="mb-2 px-2.5 text-[12px] text-[#546174]">{group.label}</div>
@@ -405,10 +415,10 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
   );
 
   return (
-    <div className="workspace flex min-h-screen w-full overflow-x-hidden bg-[#FFFFFF] text-[#172235]">
+    <div className="workspace flex h-dvh w-full overflow-hidden bg-[#FFFFFF] text-[#172235]">
       {/* Desktop Sidebar (>= lg) */}
       <aside className="hidden w-[252px] shrink-0 border-r border-[#172235]/8 lg:block">
-        <div className="sticky top-0 h-screen">{SidebarContent}</div>
+        <div className="h-full">{SidebarContent}</div>
       </aside>
 
       {/* Mobile Drawer Sidebar (< lg) */}
@@ -422,7 +432,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
       )}
 
       {/* Main Content Column */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* Top Bar (56px) */}
         <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#172235]/8 bg-[#FFFFFF]/95 px-4 backdrop-blur sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-3">
@@ -458,9 +468,10 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           </div>
         </header>
 
-        <main data-page={nav} key={org.id+String(supplier)} className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
+        <div key={org.id + String(supplier) + nav} className="workspace-scroll min-h-0 flex-1 overflow-y-auto" inert={mobileMenuOpen}>
+        <main data-page={nav} className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 lg:p-8">
           {toast && (
-            <div className="mb-6 flex items-center justify-between gap-3 rounded-[10px] border border-[#2456A2]/30 bg-[#F1F4F8] px-4 py-3 text-[13px] text-[#172235]">
+            <div role="status" className="workspace-notice mb-6 flex items-center justify-between gap-3 rounded-[10px] border border-[#2456A2]/30 bg-[#F1F4F8] px-4 py-3 text-[13px] text-[#172235]">
               <span className="flex items-center gap-2.5">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#2456A2]" />
                 {toast}
@@ -716,6 +727,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           {nav === "insights" && <InsightsAuditModule onNotify={notify} />}
           {nav === "settings" && <SettingsIntegrationsModule onNotify={notify} />}
         </main>
+        </div>
       </div>
     </div>
   );

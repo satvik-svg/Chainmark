@@ -14,13 +14,20 @@ import (
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		FullName string `json:"full_name"`
-		OrgName  string `json:"org_name"`
-		Domain   string `json:"domain"`
-		OrgType  string `json:"org_type"`
-		Industry string `json:"industry"`
+		Email         string `json:"email"`
+		Password      string `json:"password"`
+		FullName      string `json:"full_name"`
+		OrgName       string `json:"org_name"`
+		Domain        string `json:"domain"`
+		OrgType       string `json:"org_type"`
+		Industry      string `json:"industry"`
+		VendorProfile struct {
+			Description string `json:"description"`
+			Category    string `json:"category"`
+			Country     string `json:"country"`
+			Size        string `json:"size_band"`
+			Regions     string `json:"regions"`
+		} `json:"vendor_profile"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -43,6 +50,19 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if req.OrgType != "client" && req.OrgType != "supplier" && req.OrgType != "both" && req.OrgType != "federated_parent" {
 		writeError(w, http.StatusBadRequest, "invalid org_type")
 		return
+	}
+	vendor := req.OrgType == "supplier" || req.OrgType == "both"
+	profile := req.VendorProfile
+	if vendor {
+		profile.Description = strings.TrimSpace(profile.Description)
+		profile.Category = strings.TrimSpace(profile.Category)
+		profile.Country = strings.TrimSpace(profile.Country)
+		profile.Size = strings.TrimSpace(profile.Size)
+		profile.Regions = strings.TrimSpace(profile.Regions)
+		if profile.Description == "" || len(profile.Description) > 2000 || profile.Category == "" || profile.Country == "" || profile.Size == "" || profile.Regions == "" {
+			writeError(w, 400, "Complete all five vendor profile fields. Keep the description under 2,000 bytes.")
+			return
+		}
 	}
 	if req.Industry == "" {
 		req.Industry = "Technology"
@@ -99,6 +119,16 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if vendor {
+		_, err = tx.Exec(ctx, `INSERT INTO directory_listings
+   (supplier_id,visibility,description,category,country,size_band,regions)
+   VALUES($1,'private',$2,$3,$4,$5,$6)`, orgID, profile.Description, profile.Category, profile.Country, profile.Size, profile.Regions)
+		if err != nil {
+			writeServerError(w, err, "failed to create vendor profile")
+			return
+		}
+	}
+
 	// Create default strict policy and risk matrix config for new org
 	_, _ = tx.Exec(ctx, `
 		INSERT INTO policies (client_org_id, name, description, is_default)
@@ -152,7 +182,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "valid email and password are required")
 		return
 	}
-	if !s.checkLoginRateLimit("email:"+req.Email) {
+	if !s.checkLoginRateLimit("email:" + req.Email) {
 		writeError(w, http.StatusTooManyRequests, "too many login attempts; please wait 15 minutes and try again")
 		return
 	}
