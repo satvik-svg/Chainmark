@@ -6,16 +6,16 @@ import { apiFetch, gradeTextClass, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 
 const INPUT_CLS =
-  "h-9 rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] px-3 text-[13px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/50 focus:outline-none";
+  "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
 
 const BTN_PRIMARY =
-  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] bg-[#F1F3F7] px-4 text-[13px] font-medium text-[#0B0D12] transition-[background-color,transform] duration-150 hover:bg-white active:scale-[0.98] disabled:opacity-50";
+  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] bg-[#172235] px-4 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98] disabled:opacity-50";
 
 const BTN_SECONDARY =
-  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3.5 text-[13px] font-medium text-[#F1F3F7] transition-[background-color,transform] duration-150 hover:bg-[#242A38] active:scale-[0.98] disabled:opacity-50";
+  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235] transition-[background-color,transform] duration-150 hover:bg-[#CCD7E8] active:scale-[0.98] disabled:opacity-50";
 
-export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string; onNotify: (m: string) => void }) {
-  const [side, setSide] = useState<"client" | "supplier">("client");
+export function VendorsModule({ supplier,viewer,activeOrgId, onNotify }: {supplier:boolean;viewer:boolean; activeOrgId?: string; onNotify: (m: string) => void }) {
+  const side=supplier?"supplier":"client";
   const [connections, setConnections] = useState<any[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -91,7 +91,9 @@ export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string;
     return (
       <VendorDetailWorkspace
         connectionId={selectedId}
+        viewer={viewer}
         perspective={side}
+        clientName={connections.find(c=>c.id===selectedId)?.client_name}
         policies={policies}
         onBack={() => { setSelectedId(null); loadList(); }}
         onNotify={onNotify}
@@ -103,12 +105,12 @@ export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string;
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">Vendors</h1>
-          <p className="mt-1 text-[14px] text-[#858E9F]">
-            Private vendor pages send zero emails; network invites require vendor approval before sharing
+          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">{supplier?"Clients and incoming requests":"Vendors"}</h1>
+          <p className="mt-1 text-[14px] text-[#546174]">
+            {supplier?"Approve a request to share your security profile.":"Private records send no email. Network invitations require approval."}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        {!supplier&&!viewer&&<div className="flex flex-wrap gap-2">
           <button onClick={() => setAddMode("private")} className={BTN_PRIMARY}>
             <Plus className="h-4 w-4" strokeWidth={1.5} />
             Add private vendor
@@ -117,46 +119,25 @@ export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string;
             <Send className="h-4 w-4" strokeWidth={1.5} />
             Invite to network
           </button>
-        </div>
+        </div>}
       </div>
 
-      {/* Perspective Tabs */}
-      <div className="inline-flex rounded-[10px] border border-[#F1F3F7]/8 bg-[#0B0D12] p-1">
-        {[
-          ["client", "Managed vendors"],
-          ["supplier", "Incoming client requests"],
-        ].map(([k, label]) => (
-          <button
-            key={k}
-            onClick={() => setSide(k as any)}
-            className={`h-8 rounded-[6px] px-3.5 text-[13px] font-medium transition-colors duration-150 ${
-              side === k
-                ? "bg-[#1C212D] text-[#F1F3F7] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                : "text-[#858E9F] hover:text-[#B2BAC9]"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* Add Vendor Panel */}
       {addMode && (
-        <form onSubmit={submitAdd} className="rounded-[14px] border border-[#F1F3F7]/12 bg-[#151922] p-6 space-y-4">
+        <form onSubmit={submitAdd} className="rounded-[14px] border border-[#172235]/12 bg-[#F1F4F8] p-6 space-y-4">
           <div className="flex items-start justify-between gap-4">
             <div>
-              <div className="text-[15px] font-medium text-[#F1F3F7]">
+              <div className="text-[15px] font-medium text-[#172235]">
                 {addMode === "private"
                   ? "Create silent private vendor record"
                   : "Send verified network invite"}
               </div>
-              <p className="mt-1 text-[13px] text-[#858E9F]">
+              <p className="mt-1 text-[13px] text-[#546174]">
                 {addMode === "private"
                   ? "Isolated to your workspace with zero outbound email. Upload PDFs or import a Trust Centre URL immediately."
                   : "Checks existing network organisations first, applies a 72-hour cooldown, and waits for vendor approval."}
               </p>
             </div>
-            <button type="button" onClick={() => setAddMode(null)} className="text-[13px] text-[#858E9F] hover:text-[#F1F3F7]">
+            <button type="button" onClick={() => setAddMode(null)} className="text-[13px] text-[#546174] hover:text-[#172235]">
               Cancel
             </button>
           </div>
@@ -189,10 +170,10 @@ export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string;
       )}
 
       {/* Connections Ledger Table */}
-      <div className="w-full overflow-x-auto rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922]">
+      <div className="w-full overflow-x-auto rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
         <table className="w-full text-left">
           <thead>
-            <tr className="border-b border-[#F1F3F7]/8 text-[12px] text-[#858E9F]">
+            <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
               <th className="px-5 py-3.5 font-normal">{side === "client" ? "Supplier" : "Requesting client"}</th>
               <th className="px-5 py-3.5 font-normal">Status</th>
               <th className="px-5 py-3.5 font-normal">Criticality</th>
@@ -200,28 +181,28 @@ export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string;
               <th className="px-5 py-3.5 text-right font-normal">Action</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#F1F3F7]/6 text-[14px]">
+          <tbody className="divide-y divide-[#172235]/6 text-[14px]">
             {listLoading && connections.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-5 py-10 text-center text-[13px] text-[#858E9F]">
+                <td colSpan={5} className="px-5 py-10 text-center text-[13px] text-[#546174]">
                   Loading vendor connections...
                 </td>
               </tr>
             )}
             {!listLoading && connections.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-5 py-12 text-center text-[13px] text-[#858E9F]">
+                <td colSpan={5} className="px-5 py-12 text-center text-[13px] text-[#546174]">
                   No vendor connections yet. Add a private vendor or send a network invite to begin.
                 </td>
               </tr>
             )}
             {connections.map((c) => (
-              <tr key={c.id} className="transition-colors duration-150 hover:bg-[#1C212D]/60">
+              <tr key={c.id} className="transition-colors duration-150 hover:bg-[#E1E9F7]/60">
                 <td className="px-5 py-3.5">
-                  <div className="font-medium text-[#F1F3F7]">
-                    {side === "client" ? c.supplier_name : c.client_name}
+                  <div className="font-medium text-[#172235]">
+                    {side === "client" ? c.supplier_name : c.client_name}{c.product_name && " · " + c.product_name}
                   </div>
-                  <div className="mt-0.5 font-mono text-[12px] text-[#858E9F]">{c.domain || "No domain set"}</div>
+                  <div className="mt-0.5 font-mono text-[12px] text-[#546174]">{c.domain || "No domain set"}</div>
                 </td>
                 <td className="px-5 py-3.5">
                   <StatusIndicator status={c.mode} />
@@ -229,13 +210,13 @@ export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string;
                 <td className="px-5 py-3.5">
                   <StatusIndicator status={c.criticality} label={formatLabel(c.criticality)} />
                 </td>
-                <td className="px-5 py-3.5 text-[13px] text-[#B2BAC9]">{c.policy_name}</td>
+                <td className="px-5 py-3.5 text-[13px] text-[#39475C]">{c.policy_name}</td>
                 <td className="px-5 py-3.5 text-right">
-                  {side === "supplier" && c.mode === "network_invited" ? (
+                  {side === "supplier" && c.mode !== "network_connected" ? viewer||c.mode!=="network_invited"?null: (
                     <div className="inline-flex gap-2">
-                      <button onClick={() => respondToClient(c.id, "approve")} className="h-8 rounded-[6px] bg-[#F1F3F7] px-3 text-[12px] font-medium text-[#0B0D12]">Approve</button>
-                      <button onClick={() => respondToClient(c.id, "decline")} className="h-8 rounded-[6px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3 text-[12px] text-[#B2BAC9]">Decline</button>
-                      <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#E5484D]/35 bg-[#E5484D]/10 px-3 text-[12px] text-[#F38B8E]">Block</button>
+                      <button onClick={() => respondToClient(c.id, "approve")} className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white">Approve</button>
+                      <button onClick={() => respondToClient(c.id, "decline")} className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#39475C]">Decline</button>
+                      <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
                     </div>
                   ) : (
                     <button onClick={() => setSelectedId(c.id)} className={BTN_SECONDARY}>
@@ -254,13 +235,13 @@ export function VendorsModule({ activeOrgId, onNotify }: { activeOrgId?: string;
 
 function VendorDetailWorkspace({
   connectionId,
-  perspective,
+  viewer, perspective,clientName,
   policies,
   onBack,
   onNotify,
 }: {
   connectionId: string;
-  perspective: "client" | "supplier";
+  clientName?:string; viewer:boolean; perspective: "client" | "supplier";
   policies: any[];
   onBack: () => void;
   onNotify: (m: string) => void;
@@ -291,7 +272,11 @@ function VendorDetailWorkspace({
   const [subForm, setSubForm] = useState({ supplier_name: "", supplier_domain: "", service_description: "Cloud Hosting", criticality: "critical" });
 
   async function refreshAll() {
-    const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = await Promise.all([
+    if(perspective==="supplier"){
+const [connection,fixes,chat,custom]=await Promise.all([apiFetch(`/api/v1/connections/${connectionId}`),apiFetch(`/api/v1/remediations?connection_id=${connectionId}`),apiFetch(`/api/v1/connections/${connectionId}/discussions`),apiFetch(`/api/v1/connections/${connectionId}/custom-answers`)])
+setConn(connection);setRems(fixes.remediations||[]);setMessages(chat.messages||[]);setCustomAnswers(custom.custom_answers||[]);return
+}
+const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = await Promise.all([
       apiFetch(`/api/v1/connections/${connectionId}`),
       apiFetch(`/api/v1/connections/${connectionId}/compliance`),
       apiFetch(`/api/v1/documents?connection_id=${connectionId}`),
@@ -362,7 +347,7 @@ function VendorDetailWorkspace({
     setBusy(true);
     try {
       const res = await apiFetch(`/api/v1/connections/${connectionId}/ai/mapping-runs`, { method: "POST" });
-      onNotify(`Mapped ${res.controls_mapped_count} controls with page citations`);
+      onNotify(`Suggested evidence for ${res.controls_mapped_count} controls (review required)`);
       await refreshAll();
     } catch (err: any) {
       onNotify(err.message);
@@ -447,33 +432,39 @@ function VendorDetailWorkspace({
     }
   }
 
-  if (!conn || !report) {
-    return <div className="py-12 text-[14px] text-[#858E9F]">Loading supplier workspace</div>;
+  if (!conn || (perspective==="client"&&!report)) {
+    return <div className="py-12 text-[14px] text-[#546174]">Loading supplier workspace</div>;
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#F1F3F7]/8 pb-5">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#172235]/8 pb-5">
         <div>
-          <button onClick={onBack} className="inline-flex items-center gap-1.5 text-[13px] text-[#858E9F] transition-colors hover:text-[#F1F3F7]">
+          <button onClick={onBack} className="inline-flex items-center gap-1.5 text-[13px] text-[#546174] transition-colors hover:text-[#172235]">
             <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Back to vendors
+            {perspective==="supplier"?"Back to clients":"Back to vendors"}
           </button>
           <div className="mt-2 flex flex-wrap items-center gap-3">
-            <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">{conn.supplier_name}</h1>
+            <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">
+              {perspective === "supplier" ? clientName : conn.supplier_name}
+              {conn.product_name ? ` · ${conn.product_name}` : ""}
+            </h1>
             <StatusIndicator status={conn.mode} />
-            {report.contradiction_count > 0 && (
+            {report?.contradiction_count > 0 && (
               <StatusIndicator status="contradiction" label={`${report.contradiction_count} live contradiction(s)`} mono />
             )}
           </div>
-          <p className="mt-1 font-mono text-[12px] text-[#858E9F]">
-            {conn.domain || "No domain"} · Policy: {report.policy_name}
+          <p className="mt-1 font-mono text-[12px] text-[#546174]">
+            {report
+              ? `Scope · ${conn.product_name || report.product_name || "Company profile"} · Policy · ${report.policy_name}`
+              : `Scope · ${conn.product_name || "Company profile"} · Shared workspace`}
           </p>
         </div>
 
-        {perspective === "client" && (
+        {!viewer && perspective === "client" && (
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="Assigned policy"
               value={conn.policy_id || ""}
               onChange={async (e) => {
                 await apiFetch(`/api/v1/connections/${connectionId}`, {
@@ -485,6 +476,7 @@ function VendorDetailWorkspace({
               }}
               className={INPUT_CLS}
             >
+              <option value="">Default Standard Policy</option>
               {policies.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
@@ -494,7 +486,7 @@ function VendorDetailWorkspace({
             </button>
             <button
               onClick={() => submitReview("reviewed_rejected")}
-              className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#E5484D]/35 bg-[#E5484D]/10 px-3.5 text-[13px] font-medium text-[#F38B8E] hover:bg-[#E5484D]/20"
+              className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#B32837]/35 bg-[#B32837]/10 px-3.5 text-[13px] font-medium text-[#9E2230] hover:bg-[#B32837]/20"
             >
               Reject
             </button>
@@ -502,24 +494,24 @@ function VendorDetailWorkspace({
         )}
       </div>
 
-      {/* Pure Number Stat Strip */}
+      {report&&(
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {[
-          { label: "Compliance score", value: `${report.compliance_score}%`, color: "text-[#2DD4BF]" },
-          { label: "Compliant", value: String(report.compliant_count), color: "text-[#4CC38A]" },
-          { label: "Failing", value: String(report.non_compliant_count), color: "text-[#E5484D]" },
-          { label: "Contradictions", value: String(report.contradiction_count), color: "text-[#D99B26]" },
-          { label: "Out of scope / unscored", value: `${report.out_of_scope_count} / ${report.not_scored_count}`, color: "text-[#B2BAC9]" },
+          { label: "Compliance score", value: `${report.compliance_score}%`, color: "text-[#2456A2]" },
+          { label: "Compliant", value: String(report.compliant_count), color: "text-[#15604D]" },
+          { label: "Failing", value: String(report.non_compliant_count), color: "text-[#B32837]" },
+          { label: "Contradictions", value: String(report.contradiction_count), color: "text-[#8B5100]" },
+          { label: "Out of scope / unscored", value: `${report.out_of_scope_count} / ${report.not_scored_count}`, color: "text-[#39475C]" },
         ].map((s) => (
-          <div key={s.label} className="rounded-[12px] border border-[#F1F3F7]/8 bg-[#151922] p-4">
-            <div className="text-[12px] text-[#858E9F]">{s.label}</div>
+          <div key={s.label} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
+            <div className="text-[12px] text-[#546174]">{s.label}</div>
             <div className={`mt-2 font-mono text-[24px] font-medium tabular-nums ${s.color}`}>{s.value}</div>
           </div>
         ))}
-      </div>
+      </div>)}
 
       {/* Sub-Navigation */}
-      <div className="flex flex-wrap gap-1 border-b border-[#F1F3F7]/8 pb-3">
+      <div className="flex flex-wrap gap-1 border-b border-[#172235]/8 pb-3">
         {[
           ["compliance", "Report card"],
           ["docs", `Documents & AI (${docs.length})`],
@@ -528,14 +520,14 @@ function VendorDetailWorkspace({
           ["custom", `Custom questions (${customAnswers.length})`],
           ["approval", `Boss approval (${approvals.length})`],
           ["subsuppliers", "4th-party vendors"],
-        ].map(([k, label]) => (
+        ].filter(([k])=>perspective==="client"||["remediations","custom"].includes(k)).map(([k, label]) => (
           <button
             key={k}
             onClick={() => setTab(k as any)}
             className={`h-8 rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-150 ${
               tab === k
-                ? "bg-[#1C212D] text-[#F1F3F7] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                : "text-[#858E9F] hover:text-[#F1F3F7]"
+                ? "bg-[#E1E9F7] text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                : "text-[#546174] hover:text-[#172235]"
             }`}
           >
             {label}
@@ -545,50 +537,50 @@ function VendorDetailWorkspace({
 
       {/* TAB 1: COMPLIANCE REPORT CARD */}
       {tab === "compliance" && (
-        <div className="overflow-hidden rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] divide-y divide-[#F1F3F7]/6">
+        <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] divide-y divide-[#172235]/6">
           {report.controls.map((c: any) => (
             <div key={c.control_id} className="p-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="max-w-3xl">
                   <div className="flex flex-wrap items-center gap-3">
-                    <span className="font-mono text-[12px] text-[#2DD4BF]">{c.code}</span>
-                    <span className="text-[14px] font-medium text-[#F1F3F7]">{c.title}</span>
+                    <span className="font-mono text-[12px] text-[#2456A2]">{c.code}</span>
+                    <span className="text-[14px] font-medium text-[#172235]">{c.title}</span>
                     <StatusIndicator status={c.status} />
                     {c.ai_generated && (
-                      <span className="font-mono text-[12px] text-[#858E9F]">
-                        AI mapped · {Math.round((c.ai_confidence || 0.8) * 100)}%
+                      <span className="font-mono text-[12px] text-[#546174]">
+                        Evidence suggestion · review required
                       </span>
                     )}
                     {c.contradiction_detected && (
                       <StatusIndicator status="contradiction" label="Live contradiction" mono />
                     )}
                   </div>
-                  <p className="mt-1.5 text-[13px] text-[#B2BAC9]">{c.question_text}</p>
-                  <p className="mt-1 font-mono text-[12px] text-[#858E9F]">
+                  <p className="mt-1.5 text-[13px] text-[#39475C]">{c.question_text}</p>
+                  <p className="mt-1 font-mono text-[12px] text-[#546174]">
                     {c.reason}{c.answer_source ? ` · ${formatLabel(c.answer_source)}` : ""}
                   </p>
                   {c.contradiction_detail && (
-                    <div className="mt-2.5 rounded-[8px] border border-[#E5484D]/25 bg-[#E5484D]/8 px-3 py-2 font-mono text-[12px] text-[#F38B8E]">
+                    <div className="mt-2.5 rounded-[8px] border border-[#B32837]/25 bg-[#B32837]/8 px-3 py-2 font-mono text-[12px] text-[#9E2230]">
                       {c.contradiction_detail}
                     </div>
                   )}
                   {c.ai_citations && c.ai_citations.length > 0 && (
-                    <div className="mt-2.5 rounded-[8px] border border-[#F1F3F7]/8 bg-[#10131A] p-3 text-[12px] text-[#B2BAC9]">
-                      <div className="font-mono text-[11px] text-[#2DD4BF]">Evidence citation</div>
+                    <div className="mt-2.5 rounded-[8px] border border-[#172235]/8 bg-[#FFFFFF] p-3 text-[12px] text-[#39475C]">
+                      <div className="font-mono text-[11px] text-[#2456A2]">Evidence citation</div>
                       {c.ai_citations.map((cit: any, idx: number) => (
                         <div key={idx} className="mt-1">
-                          <span className="font-mono text-[#F1F3F7]">{cit.file_name || cit.source_url} · p.{cit.page}</span> — {cit.quote}
+                          <span className="font-mono text-[#172235]">{cit.file_name || cit.source_url} · p.{cit.page}</span> — {cit.quote}
                         </div>
                       ))}
                     </div>
                   )}
                 </div>
-                {perspective === "client" && c.answer_source !== "vendor_official" && (
+                {!viewer && perspective === "client" && c.answer_source !== "vendor_official" && (
                   <div className="flex gap-2">
-                    <button onClick={() => overrideControl(c.control_id, "override_compliant")} className="h-8 rounded-[6px] border border-[#F1F3F7]/10 bg-[#10131A] px-2.5 text-[12px] text-[#4CC38A] hover:bg-[#1C212D]">
+                    <button onClick={() => overrideControl(c.control_id, "override_compliant")} className="h-8 rounded-[6px] border border-[#172235]/10 bg-[#FFFFFF] px-2.5 text-[12px] text-[#15604D] hover:bg-[#E1E9F7]">
                       Pass
                     </button>
-                    <button onClick={() => overrideControl(c.control_id, "override_not_compliant")} className="h-8 rounded-[6px] border border-[#F1F3F7]/10 bg-[#10131A] px-2.5 text-[12px] text-[#E5484D] hover:bg-[#1C212D]">
+                    <button onClick={() => overrideControl(c.control_id, "override_not_compliant")} className="h-8 rounded-[6px] border border-[#172235]/10 bg-[#FFFFFF] px-2.5 text-[12px] text-[#B32837] hover:bg-[#E1E9F7]">
                       Fail
                     </button>
                   </div>
@@ -603,10 +595,10 @@ function VendorDetailWorkspace({
       {tab === "docs" && (
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-6 lg:col-span-6">
-            <form onSubmit={uploadEvidence} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
+            <form onSubmit={uploadEvidence} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
               <div>
-                <div className="text-[15px] font-medium text-[#F1F3F7]">Upload private evidence</div>
-                <p className="mt-1 text-[13px] text-[#858E9F]">
+                <div className="text-[15px] font-medium text-[#172235]">Upload private evidence</div>
+                <p className="mt-1 text-[13px] text-[#546174]">
                   Scanned for malware (ClamAV + EICAR signature guard) and indexed into pgvector for page-cited extraction
                 </p>
               </div>
@@ -618,29 +610,29 @@ function VendorDetailWorkspace({
                 type="file"
                 accept=".pdf,.txt,.md,.csv"
                 onChange={(e) => e.target.files?.[0] && uploadRealFile(e.target.files[0])}
-                className="block w-full text-[13px] text-[#B2BAC9] file:mr-3 file:h-8 file:rounded-[6px] file:border file:border-[#F1F3F7]/12 file:bg-[#1C212D] file:px-3 file:text-[12px] file:font-medium file:text-[#F1F3F7]"
+                className="block w-full text-[13px] text-[#39475C] file:mr-3 file:h-8 file:rounded-[6px] file:border file:border-[#172235]/12 file:bg-[#E1E9F7] file:px-3 file:text-[12px] file:font-medium file:text-[#172235]"
               />
               <textarea
                 rows={4}
                 value={docForm.content_text}
                 onChange={(e) => setDocForm({ ...docForm, content_text: e.target.value })}
                 placeholder="Or paste report text (for example SOC 2 Type II, ISO 27001 expiry, MFA, AES-256, penetration test, AI training posture)"
-                className="w-full rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] p-3 text-[13px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/50 focus:outline-none"
+                className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
               />
               <button disabled={busy} type="submit" className={BTN_PRIMARY}>
                 {busy ? "Scanning & indexing..." : "Scan & index evidence"}
               </button>
             </form>
 
-            <form onSubmit={fetchTC} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
-              <div className="text-[15px] font-medium text-[#F1F3F7]">Trust centre importer</div>
+            <form onSubmit={fetchTC} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
+              <div className="text-[15px] font-medium text-[#172235]">Trust centre importer</div>
               <div className="flex gap-2">
                 <input value={tcURL} onChange={(e) => setTcURL(e.target.value)} placeholder="https://trust.vendor.com" className={`flex-1 ${INPUT_CLS}`} />
                 <button disabled={busy} type="submit" className={BTN_SECONDARY}>Import</button>
               </div>
               {trustCentre?.found && (
-                <div className="rounded-[8px] border border-[#F1F3F7]/8 bg-[#10131A] p-3 text-[12px] text-[#B2BAC9]">
-                  <div className="font-mono text-[#2DD4BF]">{trustCentre.source_url}</div>
+                <div className="rounded-[8px] border border-[#172235]/8 bg-[#FFFFFF] p-3 text-[12px] text-[#39475C]">
+                  <div className="font-mono text-[#2456A2]">{trustCentre.source_url}</div>
                   <div className="mt-1">Certifications: {(trustCentre.structured_data?.certifications || []).join(", ") || "None detected"}</div>
                   <div>Regions: {(trustCentre.structured_data?.data_residency_regions || []).join(", ") || "Unspecified"}</div>
                 </div>
@@ -649,16 +641,16 @@ function VendorDetailWorkspace({
           </div>
 
           <div className="space-y-6 lg:col-span-6">
-            <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
+            <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
               <div className="flex items-center justify-between">
-                <span className="text-[15px] font-medium text-[#F1F3F7]">AI mapping & review agent</span>
-                <span className="font-mono text-[12px] text-[#858E9F]">Status: {aiRun?.status || "ready"}</span>
+                <span className="text-[15px] font-medium text-[#172235]">AI mapping & review agent</span>
+                <span className="font-mono text-[12px] text-[#546174]">Status: {aiRun?.status || "ready"}</span>
               </div>
-              <p className="text-[13px] leading-[1.55] text-[#B2BAC9]">
+              <p className="text-[13px] leading-[1.55] text-[#39475C]">
                 Populates your private answer set from clean indexed documents and trust centre records without altering the vendor&apos;s official profile.
               </p>
               <div className="flex flex-wrap gap-2">
-                <button disabled={busy} onClick={runAIMapping} className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] bg-[#2DD4BF] px-4 text-[13px] font-medium text-[#071A17] hover:bg-[#5EEAD4] disabled:opacity-50">
+                <button disabled={busy} onClick={runAIMapping} className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] bg-[#2456A2] px-4 text-[13px] font-medium text-white hover:bg-[#183F80] disabled:opacity-50">
                   Run AI mapping
                 </button>
                 <button disabled={busy} onClick={runAIReview} className={BTN_SECONDARY}>
@@ -667,10 +659,10 @@ function VendorDetailWorkspace({
               </div>
 
               {findings.length > 0 && (
-                <div className="space-y-2.5 border-t border-[#F1F3F7]/8 pt-4">
-                  <div className="text-[13px] text-[#858E9F]">Findings ({findings.length})</div>
+                <div className="space-y-2.5 border-t border-[#172235]/8 pt-4">
+                  <div className="text-[13px] text-[#546174]">Findings ({findings.length})</div>
                   {findings.slice(0, 6).map((f) => (
-                    <div key={f.id} className="rounded-[10px] border border-[#F1F3F7]/8 bg-[#10131A] p-3.5 text-[13px]">
+                    <div key={f.id} className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-3.5 text-[13px]">
                       <div className="flex items-center justify-between gap-2">
                         <StatusIndicator status={f.severity} label={`${formatLabel(f.finding_type)} · ${f.severity}`} mono />
                         <div className="flex gap-1.5">
@@ -682,29 +674,29 @@ function VendorDetailWorkspace({
                                 onNotify(`Feedback recorded: ${fb}`);
                                 await refreshAll();
                               }}
-                              className={`h-6 rounded-[4px] px-2 text-[11px] font-medium ${f.analyst_feedback === fb ? "bg-[#F1F3F7] text-[#0B0D12]" : "border border-[#F1F3F7]/10 text-[#858E9F] hover:text-[#F1F3F7]"}`}
+                              className={`h-6 rounded-[4px] px-2 text-[11px] font-medium ${f.analyst_feedback === fb ? "bg-[#172235] text-white" : "border border-[#172235]/10 text-[#546174] hover:text-[#172235]"}`}
                             >
                               {fb}
                             </button>
                           ))}
                         </div>
                       </div>
-                      <p className="mt-2 text-[#F1F3F7]">{f.summary_text}</p>
-                      <p className="mt-1 text-[12px] text-[#858E9F]">{f.recommended_action}</p>
+                      <p className="mt-2 text-[#172235]">{f.summary_text}</p>
+                      <p className="mt-1 text-[12px] text-[#546174]">{f.recommended_action}</p>
                     </div>
                   ))}
                 </div>
               )}
             </div>
 
-            <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
-              <div className="text-[15px] font-medium text-[#F1F3F7]">Uploaded documents ({docs.length})</div>
-              <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+            <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
+              <div className="text-[15px] font-medium text-[#172235]">Uploaded documents ({docs.length})</div>
+              <div className="mt-4 divide-y divide-[#172235]/6">
                 {docs.map((d) => (
                   <div key={d.id} className="flex items-center justify-between py-3 text-[13px]">
                     <div>
-                      <div className="font-medium text-[#F1F3F7]">{d.file_name}</div>
-                      <div className="mt-0.5 font-mono text-[12px] text-[#858E9F]">
+                      <div className="font-medium text-[#172235]">{d.file_name}</div>
+                      <div className="mt-0.5 font-mono text-[12px] text-[#546174]">
                         {d.chunk_count} chunks · Expires {d.expires_at || "None"}
                       </div>
                     </div>
@@ -713,7 +705,7 @@ function VendorDetailWorkspace({
                       {d.malware_scan_status === "clean" && (
                         <a
                           href={`/api/v1/documents/${d.id}/download?raw=1`}
-                          className="rounded-[6px] border border-[#F1F3F7]/12 bg-[#1C212D] px-2.5 py-1 text-[12px] font-medium text-[#F1F3F7] hover:bg-[#242A38]"
+                          className="rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-2.5 py-1 text-[12px] font-medium text-[#172235] hover:bg-[#CCD7E8]"
                         >
                           Download
                         </a>
@@ -730,7 +722,7 @@ function VendorDetailWorkspace({
       {/* TAB 3: GO OUTSIDE-IN SCANNER */}
       {tab === "scanner" && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-4">
+          <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
             <input value={newAssetDomain} onChange={(e) => setNewAssetDomain(e.target.value)} placeholder={conn.domain || "Enter public domain"} className={`flex-1 ${INPUT_CLS}`} />
             <button disabled={busy} onClick={() => scanDomainNow()} className={BTN_PRIMARY}>
               <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} strokeWidth={1.5} />
@@ -739,11 +731,11 @@ function VendorDetailWorkspace({
           </div>
           <div className="grid gap-4 md:grid-cols-2">
             {scans.map((s, idx) => (
-              <div key={idx} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
+              <div key={idx} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="font-mono text-[12px] text-[#858E9F]">{formatLabel(s.scan_type) || "Asset"}</div>
-                    <div className="mt-0.5 text-[15px] font-medium text-[#F1F3F7]">{s.domain}</div>
+                    <div className="font-mono text-[12px] text-[#546174]">{formatLabel(s.scan_type) || "Asset"}</div>
+                    <div className="mt-0.5 text-[15px] font-medium text-[#172235]">{s.domain}</div>
                   </div>
                   <div className="flex items-center gap-3">
                     <span className={`font-mono text-[24px] font-medium ${gradeTextClass(s.grade)}`}>{s.grade || "-"}</span>
@@ -751,7 +743,7 @@ function VendorDetailWorkspace({
                   </div>
                 </div>
                 {s.findings && (
-                  <pre className="mt-4 overflow-x-auto rounded-[8px] border border-[#F1F3F7]/6 bg-[#10131A] p-3 font-mono text-[11px] text-[#B2BAC9]">
+                  <pre className="mt-4 overflow-x-auto rounded-[8px] border border-[#172235]/6 bg-[#FFFFFF] p-3 font-mono text-[11px] text-[#39475C]">
                     {JSON.stringify(s.findings, null, 2)}
                   </pre>
                 )}
@@ -765,7 +757,7 @@ function VendorDetailWorkspace({
       {tab === "remediations" && (
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="space-y-4">
-            {perspective === "client" && (
+            {!viewer && perspective === "client" && (
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
@@ -778,11 +770,11 @@ function VendorDetailWorkspace({
                     onNotify(err.message);
                   }
                 }}
-                className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5 space-y-3"
+                className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3"
               >
-                <div className="text-[15px] font-medium text-[#F1F3F7]">Assign remediation</div>
+                <div className="text-[15px] font-medium text-[#172235]">Assign remediation</div>
                 <input required maxLength={160} value={remForm.title} onChange={(e) => setRemForm({ ...remForm, title: e.target.value })} placeholder="Task title" className={`w-full ${INPUT_CLS}`} />
-                <textarea rows={2} value={remForm.description} onChange={(e) => setRemForm({ ...remForm, description: e.target.value })} placeholder="Acceptance criteria" className="w-full rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] p-3 text-[13px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/50 focus:outline-none" />
+                <textarea rows={2} value={remForm.description} onChange={(e) => setRemForm({ ...remForm, description: e.target.value })} placeholder="Acceptance criteria" className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
                 <div className="flex flex-wrap gap-2">
                   <select value={remForm.priority} onChange={(e) => setRemForm({ ...remForm, priority: e.target.value })} className={INPUT_CLS}>
                     <option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
@@ -794,34 +786,34 @@ function VendorDetailWorkspace({
             )}
 
             {rems.map((r) => (
-              <div key={r.id} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5 space-y-2.5 text-[13px]">
+              <div key={r.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-2.5 text-[13px]">
                 <div className="flex items-center justify-between">
-                  <span className="font-medium text-[#F1F3F7]">{r.title}</span>
+                  <span className="font-medium text-[#172235]">{r.title}</span>
                   <StatusIndicator status={r.status} />
                 </div>
-                <p className="text-[#B2BAC9]">{r.description}</p>
+                <p className="text-[#39475C]">{r.description}</p>
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <span className="font-mono text-[12px] text-[#858E9F]">Due {r.due_date || "None"}{r.jira_issue_key ? ` · ${r.jira_issue_key}` : ""}</span>
+                  <span className="font-mono text-[12px] text-[#546174]">Due {r.due_date || "None"}{r.jira_issue_key ? ` · ${r.jira_issue_key}` : ""}</span>
                   <div className="flex gap-2">
-                    {perspective === "supplier" ? (
+                    {viewer?null:perspective === "supplier" ? (
                       <>
-                        <button
+                        <button disabled={!(r.status==="open"||r.status==="rejected")}
                           onClick={async () => {
                             await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "in_progress" }) });
                             onNotify("Marked in progress");
                             await refreshAll();
                           }}
-                          className="h-8 rounded-[6px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3 text-[12px] text-[#F1F3F7]"
+                          className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#172235]"
                         >
                           Start fix
                         </button>
-                        <button
+                        <button disabled={r.status!=="in_progress"}
                           onClick={async () => {
                             await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "submitted" }) });
                             onNotify("Submitted fix for client verification");
                             await refreshAll();
                           }}
-                          className="h-8 rounded-[6px] bg-[#F1F3F7] px-3 text-[12px] font-medium text-[#0B0D12]"
+                          className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
                         >
                           Submit fix
                         </button>
@@ -839,7 +831,7 @@ function VendorDetailWorkspace({
                                 onNotify(err.message);
                               }
                             }}
-                            className="h-8 rounded-[6px] bg-[#F1F3F7] px-3 text-[12px] font-medium text-[#0B0D12]"
+                            className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
                           >
                             Verify fixed
                           </button>
@@ -854,7 +846,7 @@ function VendorDetailWorkspace({
                               onNotify(e.message);
                             }
                           }}
-                          className="h-8 rounded-[6px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3 text-[12px] text-[#F1F3F7]"
+                          className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#172235]"
                         >
                           Push to Jira
                         </button>
@@ -866,17 +858,17 @@ function VendorDetailWorkspace({
             ))}
           </div>
 
-          <div className="flex flex-col justify-between rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
+          <div className="flex flex-col justify-between rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
             <div>
-              <div className="text-[15px] font-medium text-[#F1F3F7]">Discussion thread</div>
+              <div className="text-[15px] font-medium text-[#172235]">Discussion thread</div>
               <div className="mt-4 max-h-80 space-y-2.5 overflow-y-auto">
-                {messages.length === 0 && <div className="text-[13px] text-[#858E9F]">No messages yet</div>}
+                {messages.length === 0 && <div className="text-[13px] text-[#546174]">No messages yet</div>}
                 {messages.map((m) => (
-                  <div key={m.id} className="rounded-[10px] border border-[#F1F3F7]/8 bg-[#10131A] p-3 text-[13px]">
-                    <div className="font-medium text-[#F1F3F7]">
-                      {m.sender_name} <span className="font-normal text-[#858E9F]">· {m.org_name}</span>
+                  <div key={m.id} className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-3 text-[13px]">
+                    <div className="font-medium text-[#172235]">
+                      {m.sender_name} <span className="font-normal text-[#546174]">· {m.org_name}</span>
                     </div>
-                    <p className="mt-1 text-[#B2BAC9]">{m.body}</p>
+                    <p className="mt-1 text-[#39475C]">{m.body}</p>
                   </div>
                 ))}
               </div>
@@ -900,17 +892,17 @@ function VendorDetailWorkspace({
 
       {/* TAB 5: CUSTOM PRIVATE QUESTIONS */}
       {tab === "custom" && (
-        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
-          <div className="text-[15px] font-medium text-[#F1F3F7]">Custom private questions</div>
+        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
+          <div className="text-[15px] font-medium text-[#172235]">Custom private questions</div>
           {customAnswers.length === 0 ? (
-            <p className="text-[13px] text-[#858E9F]">Create private questions under Settings to attach them here.</p>
+            <p className="text-[13px] text-[#546174]">Create private questions under Settings to attach them here.</p>
           ) : (
-            <div className="divide-y divide-[#F1F3F7]/6">
+            <div className="divide-y divide-[#172235]/6">
               {customAnswers.map((q) => (
                 <div key={q.custom_question_id} className="flex items-center justify-between py-3.5 text-[13px]">
                   <div>
-                    <div className="font-medium text-[#F1F3F7]">{q.title}</div>
-                    <div className="mt-0.5 text-[#858E9F]">{q.question_text}</div>
+                    <div className="font-medium text-[#172235]">{q.title}</div>
+                    <div className="mt-0.5 text-[#546174]">{q.question_text}</div>
                   </div>
                   <div className="flex gap-1.5">
                     {[true, false].map((val) => (
@@ -924,7 +916,7 @@ function VendorDetailWorkspace({
                           onNotify("Saved custom answer");
                           await refreshAll();
                         }}
-                        className={`h-8 rounded-[6px] px-3 text-[12px] font-medium ${q.value?.bool === val ? "bg-[#F1F3F7] text-[#0B0D12]" : "border border-[#F1F3F7]/10 bg-[#10131A] text-[#B2BAC9]"}`}
+                        className={`h-8 rounded-[6px] px-3 text-[12px] font-medium ${q.value?.bool === val ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C]"}`}
                       >
                         {val ? "Yes" : "No"}
                       </button>
@@ -949,11 +941,11 @@ function VendorDetailWorkspace({
               onNotify("Generated executive approval link");
               await refreshAll();
             }}
-            className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4"
+            className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4"
           >
             <div>
-              <div className="text-[15px] font-medium text-[#F1F3F7]">Request executive approval</div>
-              <p className="mt-1 text-[13px] text-[#858E9F]">
+              <div className="text-[15px] font-medium text-[#172235]">Request executive approval</div>
+              <p className="mt-1 text-[13px] text-[#546174]">
                 Creates a signed no-login decision page for a business stakeholder to formally accept or reject onboarding risk.
               </p>
             </div>
@@ -961,39 +953,39 @@ function VendorDetailWorkspace({
             <input required type="email" value={bossForm.approver_email} onChange={(e) => setBossForm({ ...bossForm, approver_email: e.target.value })} placeholder="Executive email" className={`w-full ${INPUT_CLS}`} />
             <button type="submit" className={BTN_PRIMARY}>Generate decision link</button>
             {createdBossLink && (
-              <div className="rounded-[10px] border border-[#2DD4BF]/25 bg-[#10131A] p-3.5 text-[12px] space-y-2">
+              <div className="rounded-[10px] border border-[#2456A2]/25 bg-[#FFFFFF] p-3.5 text-[12px] space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono text-[#2DD4BF]">Public decision URL</span>
+                  <span className="font-mono text-[#2456A2]">Public decision URL</span>
                   <button
                     type="button"
                     onClick={() => {
                       navigator.clipboard?.writeText(createdBossLink);
                       onNotify("Approval link copied to clipboard");
                     }}
-                    className="rounded-[6px] border border-[#F1F3F7]/14 bg-[#1C212D] px-2.5 py-1 text-[11px] font-medium text-[#F1F3F7] hover:bg-[#242A38]"
+                    className="rounded-[6px] border border-[#172235]/14 bg-[#E1E9F7] px-2.5 py-1 text-[11px] font-medium text-[#172235] hover:bg-[#CCD7E8]"
                   >
                     Copy link
                   </button>
                 </div>
-                <a href={createdBossLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all font-mono text-[#F1F3F7] underline">
+                <a href={createdBossLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all font-mono text-[#172235] underline">
                   {createdBossLink} <ExternalLink className="h-3 w-3 shrink-0" />
                 </a>
               </div>
             )}
           </form>
 
-          <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
-            <div className="text-[15px] font-medium text-[#F1F3F7]">Sign-off history</div>
-            <div className="divide-y divide-[#F1F3F7]/6">
-              {approvals.length === 0 && <div className="py-3 text-[13px] text-[#858E9F]">No approval requests sent yet</div>}
+          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
+            <div className="text-[15px] font-medium text-[#172235]">Sign-off history</div>
+            <div className="divide-y divide-[#172235]/6">
+              {approvals.length === 0 && <div className="py-3 text-[13px] text-[#546174]">No approval requests sent yet</div>}
               {approvals.map((a) => (
                 <div key={a.id} className="py-3 text-[13px]">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium text-[#F1F3F7]">{a.approver_name}</span>
+                    <span className="font-medium text-[#172235]">{a.approver_name}</span>
                     <StatusIndicator status={a.status} />
                   </div>
-                  <div className="font-mono text-[12px] text-[#858E9F]">{a.approver_email}</div>
-                  {a.decision_comment && <p className="mt-1 text-[#B2BAC9]">{a.decision_comment}</p>}
+                  <div className="font-mono text-[12px] text-[#546174]">{a.approver_email}</div>
+                  {a.decision_comment && <p className="mt-1 text-[#39475C]">{a.decision_comment}</p>}
                 </div>
               ))}
             </div>
@@ -1010,11 +1002,11 @@ function VendorDetailWorkspace({
             setSubForm({ supplier_name: "", supplier_domain: "", service_description: "Cloud Hosting", criticality: "critical" });
             onNotify("Added fourth-party dependency to supply chain map");
           }}
-          className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4"
+          className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4"
         >
           <div>
-            <div className="text-[15px] font-medium text-[#F1F3F7]">Declare fourth-party dependencies for {conn.supplier_name}</div>
-            <p className="mt-1 text-[13px] text-[#858E9F]">
+            <div className="text-[15px] font-medium text-[#172235]">Declare fourth-party dependencies for {conn.supplier_name}</div>
+            <p className="mt-1 text-[13px] text-[#546174]">
               Sub-processors declared here feed the recursive supply chain graph and systemic concentration risk detector.
             </p>
           </div>
