@@ -341,3 +341,347 @@ function VendorDetailWorkspace({
   }
 
   async function uploadRealFile(file: File) {
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      fd.append("connection_id", connectionId);
+      fd.append("doc_category", docForm.doc_category);
+      if (docForm.expires_at) fd.append("expires_at", docForm.expires_at);
+      const res = await apiFetch("/api/v1/documents/upload", { method: "POST", body: fd });
+      onNotify(`File ${res.malware_scan_status} · ${res.chunks_indexed} chunks indexed`);
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runAIMapping() {
+    setBusy(true);
+    try {
+      const res = await apiFetch(`/api/v1/connections/${connectionId}/ai/mapping-runs`, { method: "POST" });
+      onNotify(`Mapped ${res.controls_mapped_count} controls with page citations`);
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runAIReview() {
+    setBusy(true);
+    try {
+      const res = await apiFetch(`/api/v1/connections/${connectionId}/ai/review`, { method: "POST" });
+      onNotify(`Generated ${res.findings_created} review findings`);
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function fetchTC(e: React.FormEvent) {
+    e.preventDefault();
+    if (!conn?.supplier_org_id || !tcURL.trim()) return;
+    setBusy(true);
+    try {
+      await apiFetch(`/api/v1/vendors/${conn.supplier_org_id}/trust-centre/fetch`, {
+        method: "POST",
+        body: JSON.stringify({ url: tcURL.trim() }),
+      });
+      onNotify("Trust centre imported");
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function scanDomainNow(assetId?: string) {
+    setBusy(true);
+    try {
+      if (assetId) {
+        await apiFetch(`/api/v1/external-monitoring/assets/${assetId}/scan-now`, { method: "POST" });
+      } else {
+        const d = newAssetDomain.trim() || conn?.domain;
+        if (!d) throw new Error("Enter a public domain first");
+        await apiFetch("/api/v1/external-monitoring/assets", {
+          method: "POST",
+          body: JSON.stringify({ supplier_org_id: conn.supplier_org_id, value: d, scan_now: true }),
+        });
+        setNewAssetDomain("");
+      }
+      onNotify("Outside-in scan completed and contradiction checks refreshed");
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitReview(status: "reviewed_approved" | "reviewed_rejected") {
+    await apiFetch(`/api/v1/connections/${connectionId}/reviews`, {
+      method: "POST",
+      body: JSON.stringify({ status, summary_notes: `Formal decision: ${status}` }),
+    });
+    onNotify(`Formal decision recorded: ${formatLabel(status)}`);
+    await refreshAll();
+  }
+
+  async function overrideControl(controlId: string, override_status: string) {
+    try {
+      await apiFetch(`/api/v1/connections/${connectionId}/controls/${controlId}/review`, {
+        method: "PUT",
+        body: JSON.stringify({ override_status, review_status: "approved", notes: `Analyst set ${override_status}` }),
+      });
+      onNotify("Analyst override saved");
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message || "Override failed");
+    }
+  }
+
+  if (!conn || !report) {
+    return <div className="py-12 text-[14px] text-[#858E9F]">Loading supplier workspace</div>;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#F1F3F7]/8 pb-5">
+        <div>
+          <button onClick={onBack} className="inline-flex items-center gap-1.5 text-[13px] text-[#858E9F] transition-colors hover:text-[#F1F3F7]">
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Back to vendors
+          </button>
+          <div className="mt-2 flex flex-wrap items-center gap-3">
+            <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">{conn.supplier_name}</h1>
+            <StatusIndicator status={conn.mode} />
+            {report.contradiction_count > 0 && (
+              <StatusIndicator status="contradiction" label={`${report.contradiction_count} live contradiction(s)`} mono />
+            )}
+          </div>
+          <p className="mt-1 font-mono text-[12px] text-[#858E9F]">
+            {conn.domain || "No domain"} · Policy: {report.policy_name}
+          </p>
+        </div>
+
+        {perspective === "client" && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={conn.policy_id || ""}
+              onChange={async (e) => {
+                await apiFetch(`/api/v1/connections/${connectionId}`, {
+                  method: "PATCH",
+                  body: JSON.stringify({ policy_id: e.target.value }),
+                });
+                onNotify("Policy updated");
+                await refreshAll();
+              }}
+              className={INPUT_CLS}
+            >
+              {policies.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <button onClick={() => submitReview("reviewed_approved")} className={BTN_PRIMARY}>
+              Approve vendor
+            </button>
+            <button
+              onClick={() => submitReview("reviewed_rejected")}
+              className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#E5484D]/35 bg-[#E5484D]/10 px-3.5 text-[13px] font-medium text-[#F38B8E] hover:bg-[#E5484D]/20"
+            >
+              Reject
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Pure Number Stat Strip */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        {[
+          { label: "Compliance score", value: `${report.compliance_score}%`, color: "text-[#2DD4BF]" },
+          { label: "Compliant", value: String(report.compliant_count), color: "text-[#4CC38A]" },
+          { label: "Failing", value: String(report.non_compliant_count), color: "text-[#E5484D]" },
+          { label: "Contradictions", value: String(report.contradiction_count), color: "text-[#D99B26]" },
+          { label: "Out of scope / unscored", value: `${report.out_of_scope_count} / ${report.not_scored_count}`, color: "text-[#B2BAC9]" },
+        ].map((s) => (
+          <div key={s.label} className="rounded-[12px] border border-[#F1F3F7]/8 bg-[#151922] p-4">
+            <div className="text-[12px] text-[#858E9F]">{s.label}</div>
+            <div className={`mt-2 font-mono text-[24px] font-medium tabular-nums ${s.color}`}>{s.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Sub-Navigation */}
+      <div className="flex flex-wrap gap-1 border-b border-[#F1F3F7]/8 pb-3">
+        {[
+          ["compliance", "Report card"],
+          ["docs", `Documents & AI (${docs.length})`],
+          ["scanner", `Outside-in scan (${scans.length})`],
+          ["remediations", `Fixes & chat (${rems.length})`],
+          ["custom", `Custom questions (${customAnswers.length})`],
+          ["approval", `Boss approval (${approvals.length})`],
+          ["subsuppliers", "4th-party vendors"],
+        ].map(([k, label]) => (
+          <button
+            key={k}
+            onClick={() => setTab(k as any)}
+            className={`h-8 rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-150 ${
+              tab === k
+                ? "bg-[#1C212D] text-[#F1F3F7] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                : "text-[#858E9F] hover:text-[#F1F3F7]"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: COMPLIANCE REPORT CARD */}
+      {tab === "compliance" && (
+        <div className="overflow-hidden rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] divide-y divide-[#F1F3F7]/6">
+          {report.controls.map((c: any) => (
+            <div key={c.control_id} className="p-5">
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="max-w-3xl">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-mono text-[12px] text-[#2DD4BF]">{c.code}</span>
+                    <span className="text-[14px] font-medium text-[#F1F3F7]">{c.title}</span>
+                    <StatusIndicator status={c.status} />
+                    {c.ai_generated && (
+                      <span className="font-mono text-[12px] text-[#858E9F]">
+                        AI mapped · {Math.round((c.ai_confidence || 0.8) * 100)}%
+                      </span>
+                    )}
+                    {c.contradiction_detected && (
+                      <StatusIndicator status="contradiction" label="Live contradiction" mono />
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-[13px] text-[#B2BAC9]">{c.question_text}</p>
+                  <p className="mt-1 font-mono text-[12px] text-[#858E9F]">
+                    {c.reason}{c.answer_source ? ` · ${formatLabel(c.answer_source)}` : ""}
+                  </p>
+                  {c.contradiction_detail && (
+                    <div className="mt-2.5 rounded-[8px] border border-[#E5484D]/25 bg-[#E5484D]/8 px-3 py-2 font-mono text-[12px] text-[#F38B8E]">
+                      {c.contradiction_detail}
+                    </div>
+                  )}
+                  {c.ai_citations && c.ai_citations.length > 0 && (
+                    <div className="mt-2.5 rounded-[8px] border border-[#F1F3F7]/8 bg-[#10131A] p-3 text-[12px] text-[#B2BAC9]">
+                      <div className="font-mono text-[11px] text-[#2DD4BF]">Evidence citation</div>
+                      {c.ai_citations.map((cit: any, idx: number) => (
+                        <div key={idx} className="mt-1">
+                          <span className="font-mono text-[#F1F3F7]">{cit.file_name || cit.source_url} · p.{cit.page}</span> — {cit.quote}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {perspective === "client" && c.answer_source !== "vendor_official" && (
+                  <div className="flex gap-2">
+                    <button onClick={() => overrideControl(c.control_id, "override_compliant")} className="h-8 rounded-[6px] border border-[#F1F3F7]/10 bg-[#10131A] px-2.5 text-[12px] text-[#4CC38A] hover:bg-[#1C212D]">
+                      Pass
+                    </button>
+                    <button onClick={() => overrideControl(c.control_id, "override_not_compliant")} className="h-8 rounded-[6px] border border-[#F1F3F7]/10 bg-[#10131A] px-2.5 text-[12px] text-[#E5484D] hover:bg-[#1C212D]">
+                      Fail
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 2: DOCS, TRUST CENTRE & AI */}
+      {tab === "docs" && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="space-y-6 lg:col-span-6">
+            <form onSubmit={uploadEvidence} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
+              <div>
+                <div className="text-[15px] font-medium text-[#F1F3F7]">Upload private evidence</div>
+                <p className="mt-1 text-[13px] text-[#858E9F]">
+                  Scanned for malware (ClamAV + EICAR signature guard) and indexed into pgvector for page-cited extraction
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <input value={docForm.file_name} onChange={(e) => setDocForm({ ...docForm, file_name: e.target.value })} placeholder="File name" className={INPUT_CLS} />
+                <input type="date" value={docForm.expires_at} onChange={(e) => setDocForm({ ...docForm, expires_at: e.target.value })} className={INPUT_CLS} />
+              </div>
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,.csv"
+                onChange={(e) => e.target.files?.[0] && uploadRealFile(e.target.files[0])}
+                className="block w-full text-[13px] text-[#B2BAC9] file:mr-3 file:h-8 file:rounded-[6px] file:border file:border-[#F1F3F7]/12 file:bg-[#1C212D] file:px-3 file:text-[12px] file:font-medium file:text-[#F1F3F7]"
+              />
+              <textarea
+                rows={4}
+                value={docForm.content_text}
+                onChange={(e) => setDocForm({ ...docForm, content_text: e.target.value })}
+                placeholder="Or paste report text (for example SOC 2 Type II, ISO 27001 expiry, MFA, AES-256, penetration test, AI training posture)"
+                className="w-full rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] p-3 text-[13px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/50 focus:outline-none"
+              />
+              <button disabled={busy} type="submit" className={BTN_PRIMARY}>
+                {busy ? "Scanning & indexing..." : "Scan & index evidence"}
+              </button>
+            </form>
+
+            <form onSubmit={fetchTC} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
+              <div className="text-[15px] font-medium text-[#F1F3F7]">Trust centre importer</div>
+              <div className="flex gap-2">
+                <input value={tcURL} onChange={(e) => setTcURL(e.target.value)} placeholder="https://trust.vendor.com" className={`flex-1 ${INPUT_CLS}`} />
+                <button disabled={busy} type="submit" className={BTN_SECONDARY}>Import</button>
+              </div>
+              {trustCentre?.found && (
+                <div className="rounded-[8px] border border-[#F1F3F7]/8 bg-[#10131A] p-3 text-[12px] text-[#B2BAC9]">
+                  <div className="font-mono text-[#2DD4BF]">{trustCentre.source_url}</div>
+                  <div className="mt-1">Certifications: {(trustCentre.structured_data?.certifications || []).join(", ") || "None detected"}</div>
+                  <div>Regions: {(trustCentre.structured_data?.data_residency_regions || []).join(", ") || "Unspecified"}</div>
+                </div>
+              )}
+            </form>
+          </div>
+
+          <div className="space-y-6 lg:col-span-6">
+            <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-[15px] font-medium text-[#F1F3F7]">AI mapping & review agent</span>
+                <span className="font-mono text-[12px] text-[#858E9F]">Status: {aiRun?.status || "ready"}</span>
+              </div>
+              <p className="text-[13px] leading-[1.55] text-[#B2BAC9]">
+                Populates your private answer set from clean indexed documents and trust centre records without altering the vendor&apos;s official profile.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button disabled={busy} onClick={runAIMapping} className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] bg-[#2DD4BF] px-4 text-[13px] font-medium text-[#071A17] hover:bg-[#5EEAD4] disabled:opacity-50">
+                  Run AI mapping
+                </button>
+                <button disabled={busy} onClick={runAIReview} className={BTN_SECONDARY}>
+                  Generate review findings
+                </button>
+              </div>
+
+              {findings.length > 0 && (
+                <div className="space-y-2.5 border-t border-[#F1F3F7]/8 pt-4">
+                  <div className="text-[13px] text-[#858E9F]">Findings ({findings.length})</div>
+                  {findings.slice(0, 6).map((f) => (
+                    <div key={f.id} className="rounded-[10px] border border-[#F1F3F7]/8 bg-[#10131A] p-3.5 text-[13px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <StatusIndicator status={f.severity} label={`${formatLabel(f.finding_type)} · ${f.severity}`} mono />
+                        <div className="flex gap-1.5">
+                          {["accepted", "dismissed"].map((fb) => (
+                            <button
+                              key={fb}
+                              onClick={async () => {
+                                await apiFetch(`/api/v1/ai/findings/${f.id}/feedback`, { method: "POST", body: JSON.stringify({ feedback: fb }) });
+                                onNotify(`Feedback recorded: ${fb}`);
+                                await refreshAll();
+                              }}
+                              className={`h-6 rounded-[4px] px-2 text-[11px] font-medium ${f.analyst_feedback === fb ? "bg-[#F1F3F7] text-[#0B0D12]" : "border border-[#F1F3F7]/10 text-[#858E9F] hover:text-[#F1F3F7]"}`}
+                            >
+                              {fb}
