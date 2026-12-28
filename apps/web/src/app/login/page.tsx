@@ -81,9 +81,7 @@ function LoginForm() {
           </p>
         </div>
 
-        <div className="relative z-10 font-mono text-[12px] text-[#858E9F]">
-          Argon2id · AES-256-GCM · Append-only audit log
-        </div>
+        <div className="relative z-10" />
       </div>
 
       <div className="flex flex-col items-center justify-center px-5 py-12 lg:col-span-7">
