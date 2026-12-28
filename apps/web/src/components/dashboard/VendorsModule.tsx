@@ -685,3 +685,347 @@ function VendorDetailWorkspace({
                               className={`h-6 rounded-[4px] px-2 text-[11px] font-medium ${f.analyst_feedback === fb ? "bg-[#F1F3F7] text-[#0B0D12]" : "border border-[#F1F3F7]/10 text-[#858E9F] hover:text-[#F1F3F7]"}`}
                             >
                               {fb}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p className="mt-2 text-[#F1F3F7]">{f.summary_text}</p>
+                      <p className="mt-1 text-[12px] text-[#858E9F]">{f.recommended_action}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6">
+              <div className="text-[15px] font-medium text-[#F1F3F7]">Uploaded documents ({docs.length})</div>
+              <div className="mt-4 divide-y divide-[#F1F3F7]/6">
+                {docs.map((d) => (
+                  <div key={d.id} className="flex items-center justify-between py-3 text-[13px]">
+                    <div>
+                      <div className="font-medium text-[#F1F3F7]">{d.file_name}</div>
+                      <div className="mt-0.5 font-mono text-[12px] text-[#858E9F]">
+                        {d.chunk_count} chunks · Expires {d.expires_at || "None"}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <StatusIndicator status={d.malware_scan_status} mono />
+                      {d.malware_scan_status === "clean" && (
+                        <a
+                          href={`/api/v1/documents/${d.id}/download?raw=1`}
+                          className="rounded-[6px] border border-[#F1F3F7]/12 bg-[#1C212D] px-2.5 py-1 text-[12px] font-medium text-[#F1F3F7] hover:bg-[#242A38]"
+                        >
+                          Download
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: GO OUTSIDE-IN SCANNER */}
+      {tab === "scanner" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-4">
+            <input value={newAssetDomain} onChange={(e) => setNewAssetDomain(e.target.value)} placeholder={conn.domain || "Enter public domain"} className={`flex-1 ${INPUT_CLS}`} />
+            <button disabled={busy} onClick={() => scanDomainNow()} className={BTN_PRIMARY}>
+              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} strokeWidth={1.5} />
+              {busy ? "Scanning..." : "Run live scan"}
+            </button>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2">
+            {scans.map((s, idx) => (
+              <div key={idx} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="font-mono text-[12px] text-[#858E9F]">{formatLabel(s.scan_type) || "Asset"}</div>
+                    <div className="mt-0.5 text-[15px] font-medium text-[#F1F3F7]">{s.domain}</div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className={`font-mono text-[24px] font-medium ${gradeTextClass(s.grade)}`}>{s.grade || "-"}</span>
+                    <button onClick={() => scanDomainNow(s.asset_id)} className={BTN_SECONDARY}>Re-scan</button>
+                  </div>
+                </div>
+                {s.findings && (
+                  <pre className="mt-4 overflow-x-auto rounded-[8px] border border-[#F1F3F7]/6 bg-[#10131A] p-3 font-mono text-[11px] text-[#B2BAC9]">
+                    {JSON.stringify(s.findings, null, 2)}
+                  </pre>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: REMEDIATIONS & DISCUSSIONS */}
+      {tab === "remediations" && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className="space-y-4">
+            {perspective === "client" && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  try {
+                    await apiFetch("/api/v1/remediations", { method: "POST", body: JSON.stringify({ ...remForm, connection_id: connectionId }) });
+                    setRemForm({ title: "", description: "", priority: "high", due_date: "2027-02-15" });
+                    onNotify("Remediation assigned");
+                    await refreshAll();
+                  } catch (err: any) {
+                    onNotify(err.message);
+                  }
+                }}
+                className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5 space-y-3"
+              >
+                <div className="text-[15px] font-medium text-[#F1F3F7]">Assign remediation</div>
+                <input required maxLength={160} value={remForm.title} onChange={(e) => setRemForm({ ...remForm, title: e.target.value })} placeholder="Task title" className={`w-full ${INPUT_CLS}`} />
+                <textarea rows={2} value={remForm.description} onChange={(e) => setRemForm({ ...remForm, description: e.target.value })} placeholder="Acceptance criteria" className="w-full rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] p-3 text-[13px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/50 focus:outline-none" />
+                <div className="flex flex-wrap gap-2">
+                  <select value={remForm.priority} onChange={(e) => setRemForm({ ...remForm, priority: e.target.value })} className={INPUT_CLS}>
+                    <option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+                  </select>
+                  <input type="date" value={remForm.due_date} onChange={(e) => setRemForm({ ...remForm, due_date: e.target.value })} className={INPUT_CLS} />
+                  <button type="submit" className={BTN_PRIMARY}>Create task</button>
+                </div>
+              </form>
+            )}
+
+            {rems.map((r) => (
+              <div key={r.id} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5 space-y-2.5 text-[13px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-[#F1F3F7]">{r.title}</span>
+                  <StatusIndicator status={r.status} />
+                </div>
+                <p className="text-[#B2BAC9]">{r.description}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="font-mono text-[12px] text-[#858E9F]">Due {r.due_date || "None"}{r.jira_issue_key ? ` · ${r.jira_issue_key}` : ""}</span>
+                  <div className="flex gap-2">
+                    {perspective === "supplier" ? (
+                      <>
+                        <button
+                          onClick={async () => {
+                            await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "in_progress" }) });
+                            onNotify("Marked in progress");
+                            await refreshAll();
+                          }}
+                          className="h-8 rounded-[6px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3 text-[12px] text-[#F1F3F7]"
+                        >
+                          Start fix
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "submitted" }) });
+                            onNotify("Submitted fix for client verification");
+                            await refreshAll();
+                          }}
+                          className="h-8 rounded-[6px] bg-[#F1F3F7] px-3 text-[12px] font-medium text-[#0B0D12]"
+                        >
+                          Submit fix
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {r.status === "submitted" && (
+                          <button
+                            onClick={async () => {
+                              try {
+                                await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "verified" }) });
+                                onNotify("Remediation marked verified");
+                                await refreshAll();
+                              } catch (err: any) {
+                                onNotify(err.message);
+                              }
+                            }}
+                            className="h-8 rounded-[6px] bg-[#F1F3F7] px-3 text-[12px] font-medium text-[#0B0D12]"
+                          >
+                            Verify fixed
+                          </button>
+                        )}
+                        <button
+                          onClick={async () => {
+                            try {
+                              const jr = await apiFetch(`/api/v1/remediations/${r.id}/push-jira`, { method: "POST" });
+                              onNotify(`Synced to Jira ${jr.jira_issue_key}`);
+                              await refreshAll();
+                            } catch (e: any) {
+                              onNotify(e.message);
+                            }
+                          }}
+                          className="h-8 rounded-[6px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3 text-[12px] text-[#F1F3F7]"
+                        >
+                          Push to Jira
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col justify-between rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5">
+            <div>
+              <div className="text-[15px] font-medium text-[#F1F3F7]">Discussion thread</div>
+              <div className="mt-4 max-h-80 space-y-2.5 overflow-y-auto">
+                {messages.length === 0 && <div className="text-[13px] text-[#858E9F]">No messages yet</div>}
+                {messages.map((m) => (
+                  <div key={m.id} className="rounded-[10px] border border-[#F1F3F7]/8 bg-[#10131A] p-3 text-[13px]">
+                    <div className="font-medium text-[#F1F3F7]">
+                      {m.sender_name} <span className="font-normal text-[#858E9F]">· {m.org_name}</span>
+                    </div>
+                    <p className="mt-1 text-[#B2BAC9]">{m.body}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!chatMsg.trim()) return;
+                await apiFetch(`/api/v1/connections/${connectionId}/discussions`, { method: "POST", body: JSON.stringify({ body: chatMsg.trim() }) });
+                setChatMsg("");
+                await refreshAll();
+              }}
+              className="mt-4 flex gap-2"
+            >
+              <input value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Write a follow-up question" className={`flex-1 ${INPUT_CLS}`} />
+              <button type="submit" className={BTN_PRIMARY}>Send</button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: CUSTOM PRIVATE QUESTIONS */}
+      {tab === "custom" && (
+        <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4">
+          <div className="text-[15px] font-medium text-[#F1F3F7]">Custom private questions</div>
+          {customAnswers.length === 0 ? (
+            <p className="text-[13px] text-[#858E9F]">Create private questions under Settings to attach them here.</p>
+          ) : (
+            <div className="divide-y divide-[#F1F3F7]/6">
+              {customAnswers.map((q) => (
+                <div key={q.custom_question_id} className="flex items-center justify-between py-3.5 text-[13px]">
+                  <div>
+                    <div className="font-medium text-[#F1F3F7]">{q.title}</div>
+                    <div className="mt-0.5 text-[#858E9F]">{q.question_text}</div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    {[true, false].map((val) => (
+                      <button
+                        key={String(val)}
+                        onClick={async () => {
+                          await apiFetch(`/api/v1/connections/${connectionId}/custom-answers`, {
+                            method: "PUT",
+                            body: JSON.stringify({ answers: [{ custom_question_id: q.custom_question_id, value: { bool: val }, notes: "" }] }),
+                          });
+                          onNotify("Saved custom answer");
+                          await refreshAll();
+                        }}
+                        className={`h-8 rounded-[6px] px-3 text-[12px] font-medium ${q.value?.bool === val ? "bg-[#F1F3F7] text-[#0B0D12]" : "border border-[#F1F3F7]/10 bg-[#10131A] text-[#B2BAC9]"}`}
+                      >
+                        {val ? "Yes" : "No"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 6: PUBLIC BOSS APPROVAL */}
+      {tab === "approval" && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const res = await apiFetch(`/api/v1/connections/${connectionId}/business-approval`, { method: "POST", body: JSON.stringify(bossForm) });
+              setCreatedBossLink(`${window.location.origin}${res.public_path}`);
+              setBossForm({ approver_name: "", approver_email: "" });
+              onNotify("Generated executive approval link");
+              await refreshAll();
+            }}
+            className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4"
+          >
+            <div>
+              <div className="text-[15px] font-medium text-[#F1F3F7]">Request executive approval</div>
+              <p className="mt-1 text-[13px] text-[#858E9F]">
+                Creates a signed no-login decision page for a business stakeholder to formally accept or reject onboarding risk.
+              </p>
+            </div>
+            <input required value={bossForm.approver_name} onChange={(e) => setBossForm({ ...bossForm, approver_name: e.target.value })} placeholder="Executive name" className={`w-full ${INPUT_CLS}`} />
+            <input required type="email" value={bossForm.approver_email} onChange={(e) => setBossForm({ ...bossForm, approver_email: e.target.value })} placeholder="Executive email" className={`w-full ${INPUT_CLS}`} />
+            <button type="submit" className={BTN_PRIMARY}>Generate decision link</button>
+            {createdBossLink && (
+              <div className="rounded-[10px] border border-[#2DD4BF]/25 bg-[#10131A] p-3.5 text-[12px] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[#2DD4BF]">Public decision URL</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(createdBossLink);
+                      onNotify("Approval link copied to clipboard");
+                    }}
+                    className="rounded-[6px] border border-[#F1F3F7]/14 bg-[#1C212D] px-2.5 py-1 text-[11px] font-medium text-[#F1F3F7] hover:bg-[#242A38]"
+                  >
+                    Copy link
+                  </button>
+                </div>
+                <a href={createdBossLink} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 break-all font-mono text-[#F1F3F7] underline">
+                  {createdBossLink} <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              </div>
+            )}
+          </form>
+
+          <div className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
+            <div className="text-[15px] font-medium text-[#F1F3F7]">Sign-off history</div>
+            <div className="divide-y divide-[#F1F3F7]/6">
+              {approvals.length === 0 && <div className="py-3 text-[13px] text-[#858E9F]">No approval requests sent yet</div>}
+              {approvals.map((a) => (
+                <div key={a.id} className="py-3 text-[13px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-[#F1F3F7]">{a.approver_name}</span>
+                    <StatusIndicator status={a.status} />
+                  </div>
+                  <div className="font-mono text-[12px] text-[#858E9F]">{a.approver_email}</div>
+                  {a.decision_comment && <p className="mt-1 text-[#B2BAC9]">{a.decision_comment}</p>}
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: 4TH-PARTY SUB-SUPPLIERS */}
+      {tab === "subsuppliers" && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await apiFetch("/api/v1/own-critical-suppliers", { method: "POST", body: JSON.stringify({ ...subForm, org_id: conn.supplier_org_id }) });
+            setSubForm({ supplier_name: "", supplier_domain: "", service_description: "Cloud Hosting", criticality: "critical" });
+            onNotify("Added fourth-party dependency to supply chain map");
+          }}
+          className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-4"
+        >
+          <div>
+            <div className="text-[15px] font-medium text-[#F1F3F7]">Declare fourth-party dependencies for {conn.supplier_name}</div>
+            <p className="mt-1 text-[13px] text-[#858E9F]">
+              Sub-processors declared here feed the recursive supply chain graph and systemic concentration risk detector.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="Sub-supplier name (e.g. Amazon Web Services)" className={INPUT_CLS} />
+            <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="Domain (e.g. aws.amazon.com)" className={INPUT_CLS} />
+            <input value={subForm.service_description} onChange={(e) => setSubForm({ ...subForm, service_description: e.target.value })} placeholder="Service role" className={INPUT_CLS} />
+            <button type="submit" className={BTN_PRIMARY}>Add fourth-party edge</button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
