@@ -194,3 +194,199 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
           fontFamily: "var(--font-plex-sans)",
           padding: 12,
           width: 215,
+          whiteSpace: "pre-line",
+        },
+      });
+    });
+  });
+
+  const rfEdges: Edge[] = (graph.edges || []).map((e: any) => ({
+    id: e.id,
+    source: e.source,
+    target: e.target,
+    label: e.label,
+    animated: e.criticality === "critical",
+    style: { stroke: e.criticality === "critical" ? "#2DD4BF" : "#4A5264", strokeWidth: 1.5 },
+    labelStyle: { fontSize: 10, fill: "#B2BAC9", fontFamily: "var(--font-plex-mono)" },
+    labelBgStyle: { fill: "#10131A", fillOpacity: 0.9 },
+  }));
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">Supply chain map</h1>
+        <p className="mt-1 text-[14px] text-[#858E9F]">
+          Recursive multi-hop graph across third, fourth, and fifth-party dependencies
+        </p>
+      </div>
+
+      {graph.concentration_risks?.length > 0 && (
+        <div className="rounded-[14px] border border-[#E5484D]/30 bg-[#1B1216] p-5 space-y-2.5">
+          <StatusIndicator status="critical" label={`${graph.concentration_risks.length} systemic concentration choke point(s)`} mono />
+          {graph.concentration_risks.map((cr: any) => (
+            <div key={cr.supplier_org_id} className="rounded-[8px] border border-[#F1F3F7]/8 bg-[#10131A] px-3.5 py-2.5 text-[13px] text-[#F1F3F7]">
+              <span className="font-medium">{cr.supplier_name}</span>{" "}
+              <span className="font-mono text-[12px] text-[#858E9F]">(Tier {cr.tier})</span> — shared dependency for{" "}
+              <span className="font-mono text-[#E5484D]">{cr.dependent_count}</span> organisations: {(cr.depended_on_by || []).join(", ")}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="relative h-[460px] w-full overflow-hidden rounded-[14px] border border-[#F1F3F7]/8 bg-[#0D1016]">
+        {rfNodes.length <= 1 ? (
+          <div className="flex h-full flex-col items-center justify-center p-6 text-center">
+            <div className="text-[15px] font-medium text-[#F1F3F7]">No supplier edges mapped yet</div>
+            <p className="mt-1.5 max-w-sm text-[13px] text-[#858E9F]">
+              Add vendors or declare critical sub-suppliers below to render your interactive 3rd, 4th, and 5th-party dependency graph.
+            </p>
+          </div>
+        ) : (
+          <ReactFlow nodes={rfNodes} edges={rfEdges} fitView>
+            <Background color="rgba(241,243,247,0.06)" gap={24} />
+            <Controls />
+          </ReactFlow>
+        )}
+      </div>
+
+      <form onSubmit={addMyCriticalSupplier} className="flex flex-wrap items-center gap-2 rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-4">
+        <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="Declare critical sub-supplier (e.g. Cloudflare)" className={`flex-1 ${INPUT_CLS}`} />
+        <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="Domain" className={`w-48 ${INPUT_CLS}`} />
+        <button type="submit" className={BTN_PRIMARY}>
+          <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+          Add dependency
+        </button>
+      </form>
+    </div>
+  );
+}
+
+export function EmergingThreatsModule({ onNotify }: { onNotify: (m: string) => void }) {
+  const [threats, setThreats] = useState<any[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [metrics, setMetrics] = useState<any>(null);
+  const [form, setForm] = useState({ title: "", cve: "", severity: "critical", description: "" });
+
+  async function load() {
+    const res = await apiFetch("/api/v1/threats");
+    setThreats(res.threats || []);
+  }
+  useEffect(() => { load().catch(() => {}); }, []);
+
+  async function loadMetrics(id: string) {
+    setSelected(id);
+    const m = await apiFetch(`/api/v1/threats/${id}/metrics`);
+    setMetrics(m);
+  }
+
+  async function publish(e: React.FormEvent) {
+    e.preventDefault();
+    await apiFetch("/api/v1/threats", {
+      method: "POST",
+      body: JSON.stringify({ title: form.title, cve_ids: form.cve ? [form.cve] : [], severity: form.severity, description: form.description }),
+    });
+    setForm({ title: "", cve: "", severity: "critical", description: "" });
+    onNotify("Threat alert published");
+    await load();
+  }
+
+  async function respond(threatId: string, status: string) {
+    await apiFetch(`/api/v1/threats/${threatId}/respond`, {
+      method: "PUT",
+      body: JSON.stringify({ status, notes: `Updated to ${status}` }),
+    });
+    onNotify(`Status recorded: ${status}`);
+    await load();
+    if (selected === threatId) await loadMetrics(threatId);
+  }
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#F1F3F7]">Emerging threats</h1>
+        <p className="mt-1 text-[14px] text-[#858E9F]">
+          Broadcast major incidents or CVEs; suppliers report status once for every connected client
+        </p>
+      </div>
+
+      <form onSubmit={publish} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-6 space-y-3">
+        <div className="text-[15px] font-medium text-[#F1F3F7]">Publish supply-chain threat alert</div>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Incident title (e.g. Critical OpenSSL zero-day)" className={`sm:col-span-2 ${INPUT_CLS}`} />
+          <input value={form.cve} onChange={(e) => setForm({ ...form, cve: e.target.value })} placeholder="CVE ID (e.g. CVE-2026-9999)" className={`font-mono ${INPUT_CLS}`} />
+        </div>
+        <textarea required rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Scope and vendor impact question" className="w-full rounded-[8px] border border-[#F1F3F7]/10 bg-[#10131A] p-3 text-[13px] text-[#F1F3F7] placeholder-[#858E9F] focus:border-[#2DD4BF]/50 focus:outline-none" />
+        <button type="submit" className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#E5484D]/40 bg-[#E5484D]/15 px-4 text-[13px] font-medium text-[#F38B8E] hover:bg-[#E5484D]/25">
+          Publish alert
+        </button>
+      </form>
+
+      <div className="space-y-4">
+        {threats.map((t) => (
+          <div key={t.id} className="rounded-[14px] border border-[#F1F3F7]/8 bg-[#151922] p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <StatusIndicator status={t.severity} mono />
+                  <span className="text-[15px] font-medium text-[#F1F3F7]">{t.title}</span>
+                  {(t.cve_ids || []).map((c: string) => (
+                    <span key={c} className="font-mono text-[12px] text-[#858E9F]">{c}</span>
+                  ))}
+                </div>
+                <p className="mt-1.5 text-[13px] text-[#B2BAC9]">{t.description}</p>
+              </div>
+              <button onClick={() => loadMetrics(t.id)} className="h-8 rounded-[8px] border border-[#F1F3F7]/12 bg-[#1C212D] px-3 text-[12px] font-medium text-[#F1F3F7]">
+                Blast radius ({t.responded_count}/{t.total_vendors})
+              </button>
+            </div>
+
+            {!t.is_publisher ? (
+              <div className="flex flex-wrap items-center gap-2 border-t border-[#F1F3F7]/6 pt-3 text-[12px]">
+                <span className="text-[#858E9F]">Your status:</span>
+                {["not_affected", "investigating", "affected", "fixed"].map((st) => (
+                  <button
+                    key={st}
+                    onClick={async () => {
+                      try {
+                        await respond(t.id, st);
+                      } catch (err: any) {
+                        onNotify(err.message);
+                      }
+                    }}
+                    className={`h-7 rounded-[6px] px-2.5 font-medium ${t.my_status === st ? "bg-[#F1F3F7] text-[#0B0D12]" : "border border-[#F1F3F7]/10 bg-[#10131A] text-[#B2BAC9]"}`}
+                  >
+                    {st.replace("_", " ")}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="border-t border-[#F1F3F7]/6 pt-3 text-[12px] text-[#858E9F]">
+                Published by your organisation · Click <span className="text-[#F1F3F7]">Blast radius</span> to view vendor responses.
+              </div>
+            )}
+
+            {selected === t.id && metrics && (
+              <div className="rounded-[10px] border border-[#F1F3F7]/8 bg-[#10131A] p-4 space-y-3 text-[12px]">
+                <div className="flex flex-wrap gap-5 font-mono">
+                  <span className="text-[#E5484D]">Affected: {metrics.counts.affected}</span>
+                  <span className="text-[#D99B26]">Investigating: {metrics.counts.investigating}</span>
+                  <span className="text-[#4CC38A]">Fixed: {metrics.counts.fixed}</span>
+                  <span className="text-[#B2BAC9]">Not affected: {metrics.counts.not_affected}</span>
+                  <span className="text-[#858E9F]">Unanswered: {metrics.counts.unanswered}</span>
+                </div>
+                <div className="divide-y divide-[#F1F3F7]/6">
+                  {metrics.vendors?.map((v: any) => (
+                    <div key={v.connection_id} className="flex items-center justify-between py-2">
+                      <span className="text-[#F1F3F7]">{v.supplier_name} <span className="font-mono text-[#858E9F]">({v.criticality})</span></span>
+                      <StatusIndicator status={v.status} />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
