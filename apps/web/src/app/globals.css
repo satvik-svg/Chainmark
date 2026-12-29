@@ -657,6 +657,17 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
     border-color: rgba(226, 234, 248, 0.12);
   }
   .workspace .welcome { background-color: #111927; }
+  .workspace-switcher-btn,
+  .workspace-user-card {
+    background-color: #141D2E !important;
+    border-color: rgba(226, 234, 248, 0.12) !important;
+  }
+  .workspace-popover,
+  .vendor-modal,
+  .welcome-clean {
+    background-color: #111927 !important;
+    border-color: rgba(226, 234, 248, 0.14) !important;
+  }
   .workspace thead { background: #162033; }
   .workspace th { color: #B8C4D8; }
   .directory :is(small, label, p),

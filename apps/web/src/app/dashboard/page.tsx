@@ -19,6 +19,10 @@ import {
   ArrowUpRight,
   Menu,
   X,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ChevronsUpDown,
+  Check,
 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
@@ -47,6 +51,9 @@ export default function DashboardPage() {
   const [nav,setNav]=useState<NavKey>(()=>typeof window!=="undefined" && new URLSearchParams(window.location.search).has("listing")?"directory":"overview");
  const [selling,setSelling]=useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [vendorModalTrigger, setVendorModalTrigger] = useState<number>(0);
   const [session, setSession] = useState<any>(null);
   const [orgs, setOrgs] = useState<any[]>([]);
   const [reporting, setReporting] = useState<any>(null);
@@ -307,126 +314,279 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
   };
   const maxCrit = Math.max(1, critCounts.critical, critCounts.high, critCounts.medium, critCounts.low);
 
-  const SidebarContent = (
-    <div className="workspace-sidebar flex h-full flex-col bg-white">
-      <div className="flex h-14 items-center justify-between border-b border-[#172235]/8 px-4">
-        <div className="flex items-center gap-2.5">
-          <BrandMark size={19} />
-          <span className="text-[15px] font-medium tracking-tight text-[#172235]">Chainmark</span>
-        </div>
-        <button
-          onClick={() => setMobileMenuOpen(false)}
-          className="rounded-[6px] p-1 text-[#546174] hover:text-[#172235] lg:hidden"
-          aria-label="Close navigation"
-        >
-          <X className="h-5 w-5" strokeWidth={1.5} />
-        </button>
-      </div>
+  const userInitials = (session.user?.full_name || session.user?.email || "U")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((s: string) => s[0]?.toUpperCase() || "")
+    .join("");
 
-      {/* Organisation Switcher */}
-      <div className="border-b border-[#172235]/8 p-4">
-        <select
-          value={session.active_org?.id || ""}
-          onChange={(e) => switchOrg(e.target.value)}
-          className="h-9 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-2.5 text-[13px] font-medium text-[#172235] focus:border-[#2456A2]/60 focus:outline-none"
-        >
-          {orgs.map((o) => (
-            <option key={o.id} value={o.id} className="bg-[#F1F4F8] text-[#172235]">
-              {o.name}
-            </option>
-          ))}
-        </select>
-        {org.org_type==="both"&&<select aria-label="Workspace" className="mt-2 w-full rounded-lg border bg-white p-2 text-sm" value={supplier?"supplier":"client"} onChange={e=>{setSelling(e.target.value==="supplier");setNav("overview")}}><option value="client">Client workspace</option><option value="supplier">Vendor workspace</option></select>}
-{viewer&&<p className="text-sm">Viewer · read only</p>}
-{!newOrgOpen ? (
-          <button
-            onClick={() => setNewOrgOpen(true)}
-            className="mt-2.5 inline-flex items-center gap-1.5 text-[12px] text-[#546174] transition-colors hover:text-[#172235]"
-          >
-            <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-            New organisation
-          </button>
-        ) : (
-          <form onSubmit={createOrg} className="mt-2.5 flex gap-1.5">
-            <input
-              maxLength={120}
-              value={newOrgName}
-              onChange={(e) => setNewOrgName(e.target.value)}
-              placeholder="Name"
-              className="h-8 w-full rounded-[6px] border border-[#172235]/12 bg-[#F1F4F8] px-2 text-[12px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
-            />
-            <button type="submit" className="h-8 rounded-[6px] bg-[#172235] px-2.5 text-[12px] font-medium text-white">
-              Add
-            </button>
-          </form>
-        )}
-      </div>
+  const orgInitials = (session.active_org?.name || "C")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((s: string) => s[0]?.toUpperCase() || "")
+    .join("");
 
-      {/* Navigation */}
-      <nav className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-4">
-        {navGroups.map((group, gIdx) => (
-          <div key={group.label} className={gIdx === 0 ? "mt-4" : "mt-6"}>
-            <div className="mb-2 px-2.5 text-[12px] text-[#546174]">{group.label}</div>
-            <div className="space-y-0.5">
-              {group.items.filter(item=>supplier?!["policies","risks","insights"].includes(item.key):item.key!=="profile").map((item) => {
-                const Icon = item.icon;
-                const active = nav === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => { setNav(item.key); setMobileMenuOpen(false); }}
-                    className={`flex h-9 w-full items-center justify-between rounded-[8px] px-2.5 text-[14px] transition-colors duration-150 ${
-                      active
-                        ? "bg-[#DFE8F6] font-medium text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                        : "text-[#39475C] hover:bg-[#F1F4F8] hover:text-[#172235]"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <span className="flex h-4 w-4 items-center justify-center">
-                        <Icon className={`h-4 w-4 ${active ? "text-[#2456A2]" : "text-[#546174]"}`} strokeWidth={1.5} />
-                      </span>
-                      <span>{item.label}</span>
-                    </span>
-                    {typeof item.count === "number" && item.count > 0 && (
-                      <span className="font-mono text-[12px] tabular-nums text-[#546174]">{item.count}</span>
-                    )}
-                  </button>
-                );
-              })}
+  const renderSidebar = (isMobile = false) => {
+    const collapsed = !isMobile && sidebarCollapsed;
+    return (
+      <div className="workspace-sidebar flex h-full flex-col bg-white">
+        {/* Brand + Collapse Toggle */}
+        <div className={`flex h-16 shrink-0 items-center border-b border-[#172235]/8 ${collapsed ? "justify-center px-2" : "justify-between px-4"}`}>
+          {!collapsed && (
+            <div className="flex min-w-0 items-center gap-2.5">
+              <BrandMark size={22} />
+              <span className="truncate text-[17px] font-semibold tracking-tight text-[#172235]">Chainmark</span>
             </div>
-          </div>
-        ))}
-      </nav>
+          )}
+          {isMobile ? (
+            <button
+              onClick={() => setMobileMenuOpen(false)}
+              className="rounded-[8px] p-1.5 text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
+              aria-label="Close navigation"
+            >
+              <X className="h-5 w-5" strokeWidth={1.5} />
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                setSidebarCollapsed((v) => !v);
+                setSwitcherOpen(false);
+              }}
+              className="flex h-8 w-8 items-center justify-center rounded-[8px] text-[#546174] transition-colors hover:bg-[#F1F4F8] hover:text-[#172235]"
+              title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            >
+              {collapsed ? <PanelLeftOpen className="h-4 w-4" strokeWidth={1.6} /> : <PanelLeftClose className="h-4 w-4" strokeWidth={1.6} />}
+            </button>
+          )}
+        </div>
 
-      {/* User Footer */}
-      <div className="border-t border-[#172235]/8 p-4">
-        <div className="truncate text-[13px] font-medium text-[#172235]">{session.user?.full_name}</div>
-        <div className="truncate text-[12px] text-[#546174]">{session.user?.email}</div>
-        <button
-          onClick={logout}
-          className="mt-3 inline-flex items-center gap-2 text-[13px] text-[#546174] transition-colors hover:text-[#172235]"
-        >
-          <LogOut className="h-4 w-4" strokeWidth={1.5} />
-          <span>Sign out</span>
-        </button>
+        {/* Custom Workspace & Organisation Switcher */}
+        <div className={`relative border-b border-[#172235]/8 ${collapsed ? "p-2.5" : "p-3"}`}>
+          <button
+            type="button"
+            onClick={() => {
+              if (collapsed) {
+                setSidebarCollapsed(false);
+                setSwitcherOpen(true);
+              } else {
+                setSwitcherOpen((v) => !v);
+              }
+            }}
+            title={collapsed ? `${session.active_org?.name} (${supplier ? "Vendor" : "Client"})` : undefined}
+            className={`workspace-switcher-btn flex w-full items-center rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB] text-left transition-colors hover:border-[#2456A2]/40 ${
+              collapsed ? "justify-center p-2" : "justify-between gap-2.5 px-3 py-2.5"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[#2456A2]/12 font-mono text-[12px] font-semibold text-[#2456A2]">
+                {orgInitials}
+              </span>
+              {!collapsed && (
+                <div className="min-w-0">
+                  <div className="truncate text-[13px] font-semibold text-[#172235]">{session.active_org?.name}</div>
+                  <div className="truncate text-[11px] text-[#546174]">
+                    {supplier ? "Vendor workspace" : "Client workspace"}
+                    {viewer ? " · Read only" : ""}
+                  </div>
+                </div>
+              )}
+            </div>
+            {!collapsed && <ChevronsUpDown className="h-4 w-4 shrink-0 text-[#546174]" strokeWidth={1.6} />}
+          </button>
+
+          {switcherOpen && !collapsed && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setSwitcherOpen(false)} />
+              <div className="workspace-popover absolute top-[calc(100%-4px)] right-3 left-3 z-40 rounded-[12px] border border-[#172235]/12 bg-[#FFFFFF] p-2.5 shadow-[0_16px_40px_rgba(15,23,42,0.18)]">
+                {org.org_type === "both" && (
+                  <div className="mb-2.5">
+                    <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Mode</div>
+                    <div className="grid grid-cols-2 gap-1 rounded-[8px] bg-[#F1F4F8] p-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelling(false);
+                          setNav("overview");
+                          setSwitcherOpen(false);
+                        }}
+                        className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
+                          !supplier ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                        }`}
+                      >
+                        Client
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelling(true);
+                          setNav("overview");
+                          setSwitcherOpen(false);
+                        }}
+                        className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
+                          supplier ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                        }`}
+                      >
+                        Vendor
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="mb-1 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Organisations</div>
+                <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                  {orgs.map((o) => {
+                    const isCurrent = o.id === session.active_org?.id;
+                    return (
+                      <button
+                        key={o.id}
+                        type="button"
+                        onClick={() => {
+                          setSwitcherOpen(false);
+                          if (!isCurrent) switchOrg(o.id);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-[13px] transition-colors ${
+                          isCurrent ? "bg-[#DFE8F6] font-medium text-[#172235]" : "text-[#39475C] hover:bg-[#F1F4F8]"
+                        }`}
+                      >
+                        <span className="truncate">{o.name}</span>
+                        {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-[#2456A2]" strokeWidth={2} />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-2 border-t border-[#172235]/8 pt-2">
+                  {!newOrgOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setNewOrgOpen(true)}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-[#2456A2] hover:bg-[#F1F4F8]"
+                    >
+                      <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                      New organisation
+                    </button>
+                  ) : (
+                    <form onSubmit={createOrg} className="flex gap-1.5 pt-1">
+                      <input
+                        autoFocus
+                        maxLength={120}
+                        value={newOrgName}
+                        onChange={(e) => setNewOrgName(e.target.value)}
+                        placeholder="Organisation name"
+                        className="h-8 w-full rounded-[6px] border border-[#172235]/14 bg-[#F8F9FB] px-2 text-[12px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
+                      />
+                      <button type="submit" className="h-8 shrink-0 rounded-[6px] bg-[#172235] px-2.5 text-[12px] font-medium text-white">
+                        Add
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Navigation */}
+        <nav className={`min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 ${collapsed ? "px-2" : "px-3"}`}>
+          {navGroups.map((group, gIdx) => (
+            <div key={group.label} className={gIdx === 0 ? "mt-4" : "mt-5"}>
+              {!collapsed && <div className="mb-2 px-2.5 text-[11px] text-[#546174]">{group.label}</div>}
+              <div className="space-y-0.5">
+                {group.items.filter(item=>supplier?!["policies","risks","insights"].includes(item.key):item.key!=="profile").map((item) => {
+                  const Icon = item.icon;
+                  const active = nav === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      title={collapsed ? item.label : undefined}
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => { setNav(item.key); setMobileMenuOpen(false); }}
+                      className={`flex h-9 w-full items-center rounded-[8px] text-[14px] transition-colors duration-150 ${
+                        collapsed ? "justify-center px-0" : "justify-between px-2.5"
+                      } ${
+                        active
+                          ? "bg-[#DFE8F6] font-medium text-[#172235]"
+                          : "text-[#39475C] hover:bg-[#F1F4F8] hover:text-[#172235]"
+                      }`}
+                    >
+                      <span className={`flex items-center ${collapsed ? "" : "gap-2.5"}`}>
+                        <span className="flex h-4 w-4 items-center justify-center">
+                          <Icon className={`h-4 w-4 ${active ? "text-[#2456A2]" : "text-[#546174]"}`} strokeWidth={1.6} />
+                        </span>
+                        {!collapsed && <span>{item.label}</span>}
+                      </span>
+                      {!collapsed && typeof item.count === "number" && item.count > 0 && (
+                        <span className="font-mono text-[12px] tabular-nums text-[#546174]">{item.count}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {/* Clean User Profile Footer */}
+        <div className={`border-t border-[#172235]/8 ${collapsed ? "p-2.5" : "p-3"}`}>
+          {collapsed ? (
+            <div className="flex flex-col items-center gap-2">
+              <span
+                title={`${session.user?.full_name} (${session.user?.email})`}
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[#2456A2]/14 font-mono text-[11px] font-semibold text-[#2456A2]"
+              >
+                {userInitials}
+              </span>
+              <button
+                onClick={logout}
+                title="Sign out"
+                aria-label="Sign out"
+                className="flex h-8 w-8 items-center justify-center rounded-[8px] text-[#546174] transition-colors hover:bg-[#F1F4F8] hover:text-[#172235]"
+              >
+                <LogOut className="h-4 w-4" strokeWidth={1.6} />
+              </button>
+            </div>
+          ) : (
+            <div className="workspace-user-card flex items-center justify-between gap-2.5 rounded-[10px] border border-[#172235]/8 bg-[#F8F9FB] p-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#2456A2]/14 font-mono text-[11px] font-semibold text-[#2456A2]">
+                  {userInitials}
+                </span>
+                <div className="min-w-0">
+                  <div className="truncate text-[13px] font-semibold leading-tight text-[#172235]">{session.user?.full_name}</div>
+                  <div className="mt-0.5 truncate text-[11px] leading-tight text-[#546174]">{session.user?.email}</div>
+                </div>
+              </div>
+              <button
+                onClick={logout}
+                title="Sign out"
+                aria-label="Sign out"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] transition-colors hover:bg-[#DFE8F6] hover:text-[#172235]"
+              >
+                <LogOut className="h-4 w-4" strokeWidth={1.6} />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="workspace flex h-dvh w-full overflow-hidden bg-[#FFFFFF] text-[#172235]">
       {/* Desktop Sidebar (>= lg) */}
-      <aside className="hidden w-[252px] shrink-0 border-r border-[#172235]/8 lg:block">
-        <div className="h-full">{SidebarContent}</div>
+      <aside className={`hidden shrink-0 border-r border-[#172235]/8 transition-[width] duration-200 lg:block ${sidebarCollapsed ? "w-[72px]" : "w-[256px]"}`}>
+        <div className="h-full">{renderSidebar(false)}</div>
       </aside>
 
       {/* Mobile Drawer Sidebar (< lg) */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="fixed inset-0 bg-black/70" onClick={() => setMobileMenuOpen(false)} />
+          <div className="fixed inset-0 bg-black/70 backdrop-blur-[2px]" onClick={() => setMobileMenuOpen(false)} />
           <div className="relative z-10 w-[264px] max-w-[82vw] border-r border-[#172235]/10">
-            {SidebarContent}
+            {renderSidebar(true)}
           </div>
         </div>
       )}
@@ -459,7 +619,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               />
             </div>
             {!supplier&&!viewer&&<button
-              onClick={() => setNav("vendors")}
+              onClick={() => { setNav("vendors"); setVendorModalTrigger((n) => n + 1); }}
               className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#172235] px-3 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
             >
               <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -556,26 +716,40 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
 
               {/* Honest Empty Onboarding State OR Live Populated Chart + Watchlist */}
               {loadError.includes("Connections") ? null : connections.length === 0 ? (
-                <div className="welcome rounded-[14px] border border-[#172235]/10 bg-[#F1F4F8] p-6 sm:p-8">
-                  <h2 className="text-[20px] font-medium text-[#172235]">Start monitoring your supply chain</h2>
-                  <p className="mt-2 max-w-[34rem] text-[14px] leading-[1.6] text-[#39475C]">
-                    Find a supplier in the directory or add a vendor you already know.
-                  </p>
-                  <div className="mt-6 flex flex-wrap gap-3">
-                    <button
-                      onClick={() => setNav("directory")}
-                      className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#172235] px-4 text-[14px] font-medium text-white hover:bg-[#304663]"
-                    >
-                      <Plus className="h-4 w-4" strokeWidth={1.5} />
-                      Discover vendors
-                    </button>
-                    <button
-                      disabled={viewer||seeding}
-                      onClick={seedSampleSupplyChain}
-                      className="inline-flex h-10 items-center whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#DFE8F6] px-4 text-[14px] font-medium text-[#172235] hover:bg-[#CAD6E9] disabled:opacity-50"
-                    >
-                      {seeding ? "Populating..." : "Load sample supply chain"}
-                    </button>
+                <div className="welcome-clean rounded-[16px] border border-[#172235]/10 bg-[#FFFFFF] p-7 sm:p-9">
+                  <div className="flex flex-wrap items-center justify-between gap-6">
+                    <div className="max-w-[540px]">
+                      <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[#172235]">Start monitoring your supply chain</h2>
+                      <p className="mt-2 text-[14px] leading-[1.65] text-[#39475C]">
+                        Discover suppliers in the verified directory, add a silent private vendor record to upload evidence and run live scans, or load three sample vendors to explore the workspace.
+                      </p>
+                      <div className="mt-6 flex flex-wrap gap-3">
+                        <button
+                          onClick={() => setNav("directory")}
+                          className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#172235] px-4 text-[14px] font-medium text-white hover:bg-[#304663]"
+                        >
+                          <Search className="h-4 w-4" strokeWidth={1.6} />
+                          Discover vendors
+                        </button>
+                        {!viewer && (
+                          <button
+                            onClick={() => { setNav("vendors"); setVendorModalTrigger((n) => n + 1); }}
+                            className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#F1F4F8] px-4 text-[14px] font-medium text-[#172235] hover:bg-[#DFE8F6]"
+                          >
+                            <Plus className="h-4 w-4" strokeWidth={1.6} />
+                            Add private vendor
+                          </button>
+                        )}
+                        <button
+                          disabled={viewer || seeding}
+                          onClick={seedSampleSupplyChain}
+                          className="inline-flex h-10 items-center whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#DFE8F6] px-4 text-[14px] font-medium text-[#172235] hover:bg-[#CAD6E9] disabled:opacity-50"
+                        >
+                          {seeding ? "Populating..." : "Load sample supply chain"}
+                        </button>
+                      </div>
+                    </div>
+                    <i aria-hidden="true" className="etch step-01 hidden sm:block" />
                   </div>
                 </div>
               ) : (
@@ -738,7 +912,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
             </div>
           )}
 
-          {nav === "vendors" && <VendorsModule supplier={supplier} viewer={viewer} activeOrgId={session.active_org?.id} onNotify={notify} />}
+          {nav === "vendors" && <VendorsModule supplier={supplier} viewer={viewer} activeOrgId={session.active_org?.id} openAddTrigger={vendorModalTrigger} onNotify={notify} />}
           {nav === "profile" && <MyProfileModule onNotify={notify} />}
           {nav === "policies" && <PoliciesModule onNotify={notify} />}
           {nav === "risks" && <RiskRegisterModule onNotify={notify} />}

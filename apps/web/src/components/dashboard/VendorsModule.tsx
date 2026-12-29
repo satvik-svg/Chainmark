@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Send, RefreshCw, ExternalLink, ArrowLeft } from "lucide-react";
+import { Plus, Send, RefreshCw, ExternalLink, ArrowLeft, X } from "lucide-react";
 import { apiFetch, gradeTextClass, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 
@@ -14,7 +14,7 @@ const BTN_PRIMARY =
 const BTN_SECONDARY =
   "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235] transition-[background-color,transform] duration-150 hover:bg-[#CCD7E8] active:scale-[0.98] disabled:opacity-50";
 
-export function VendorsModule({ supplier,viewer,activeOrgId, onNotify }: {supplier:boolean;viewer:boolean; activeOrgId?: string; onNotify: (m: string) => void }) {
+export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onNotify }: {supplier:boolean;viewer:boolean; activeOrgId?: string; openAddTrigger?: number; onNotify: (m: string) => void }) {
   const side=supplier?"supplier":"client";
   const [connections, setConnections] = useState<any[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
@@ -23,6 +23,20 @@ export function VendorsModule({ supplier,viewer,activeOrgId, onNotify }: {suppli
   const [form, setForm] = useState({ name: "", domain: "", trust_centre_url: "", invite_email: "", criticality: "high", policy_id: "" });
   const [loading, setLoading] = useState(false);
   const [listLoading, setListLoading] = useState(true);
+
+  useEffect(() => {
+    if (openAddTrigger && !supplier && !viewer) {
+      setSelectedId(null);
+      setAddMode("private");
+    }
+  }, [openAddTrigger, supplier, viewer]);
+
+  useEffect(() => {
+    if (!addMode) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setAddMode(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [addMode]);
 
   async function loadList() {
     setListLoading(true);
@@ -123,50 +137,136 @@ export function VendorsModule({ supplier,viewer,activeOrgId, onNotify }: {suppli
       </div>
 
       {addMode && (
-        <form onSubmit={submitAdd} className="rounded-[14px] border border-[#172235]/12 bg-[#F1F4F8] p-6 space-y-4">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <div className="text-[15px] font-medium text-[#172235]">
-                {addMode === "private"
-                  ? "Create silent private vendor record"
-                  : "Send verified network invite"}
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setAddMode(null)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="vendor-modal relative z-10 w-full max-w-[500px] rounded-[16px] border border-[#172235]/12 bg-[#FFFFFF] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.45)]"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">
+                  {addMode === "private" ? "Add private vendor" : "Invite vendor to network"}
+                </h2>
+                <p className="mt-1 text-[13px] leading-[1.5] text-[#546174]">
+                  {addMode === "private"
+                    ? "Private to your workspace with zero emails sent. Upload PDFs or scan their domain right away."
+                    : "Sends a verified invitation so the vendor can share their standardized security profile."}
+                </p>
               </div>
-              <p className="mt-1 text-[13px] text-[#546174]">
-                {addMode === "private"
-                  ? "Isolated to your workspace with zero outbound email. Upload PDFs or import a Trust Centre URL immediately."
-                  : "Checks existing network organisations first, applies a 72-hour cooldown, and waits for vendor approval."}
-              </p>
+              <button
+                type="button"
+                onClick={() => setAddMode(null)}
+                aria-label="Close modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
+              >
+                <X className="h-4 w-4" strokeWidth={1.6} />
+              </button>
             </div>
-            <button type="button" onClick={() => setAddMode(null)} className="text-[13px] text-[#546174] hover:text-[#172235]">
-              Cancel
-            </button>
-          </div>
 
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <input required placeholder="Vendor name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={INPUT_CLS} />
-            <input placeholder="Primary domain (e.g. stripe.com)" value={form.domain} onChange={(e) => setForm({ ...form, domain: e.target.value })} className={INPUT_CLS} />
-            {addMode === "private" ? (
-              <input placeholder="Trust centre URL (optional)" value={form.trust_centre_url} onChange={(e) => setForm({ ...form, trust_centre_url: e.target.value })} className={INPUT_CLS} />
-            ) : (
-              <input type="email" required placeholder="Vendor security email" value={form.invite_email} onChange={(e) => setForm({ ...form, invite_email: e.target.value })} className={INPUT_CLS} />
-            )}
-            <select value={form.criticality} onChange={(e) => setForm({ ...form, criticality: e.target.value })} className={INPUT_CLS}>
-              <option value="critical">Criticality: Critical</option>
-              <option value="high">Criticality: High</option>
-              <option value="medium">Criticality: Medium</option>
-              <option value="low">Criticality: Low</option>
-            </select>
-            <select value={form.policy_id} onChange={(e) => setForm({ ...form, policy_id: e.target.value })} className={INPUT_CLS}>
-              <option value="">Default policy</option>
-              {policies.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
-              ))}
-            </select>
-            <button disabled={loading} type="submit" className={BTN_PRIMARY}>
-              {loading ? "Saving..." : addMode === "private" ? "Create private record" : "Send invite"}
-            </button>
+            <div className="mt-4 grid grid-cols-2 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
+              <button
+                type="button"
+                onClick={() => setAddMode("private")}
+                className={`h-8 rounded-[7px] text-[13px] font-medium transition-colors ${
+                  addMode === "private" ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                }`}
+              >
+                Private record
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddMode("invite")}
+                className={`h-8 rounded-[7px] text-[13px] font-medium transition-colors ${
+                  addMode === "invite" ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                }`}
+              >
+                Network invite
+              </button>
+            </div>
+
+            <form onSubmit={submitAdd} className="mt-5 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Vendor name</label>
+                <input
+                  required
+                  autoFocus
+                  maxLength={120}
+                  placeholder="e.g. Stripe, Northstar Payroll"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className={`h-10 w-full ${INPUT_CLS}`}
+                />
+              </div>
+
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Primary domain</label>
+                  <input
+                    placeholder="e.g. stripe.com"
+                    value={form.domain}
+                    onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                    className={`h-10 w-full ${INPUT_CLS}`}
+                  />
+                </div>
+                {addMode === "private" ? (
+                  <div>
+                    <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Trust centre URL</label>
+                    <input
+                      placeholder="Optional"
+                      value={form.trust_centre_url}
+                      onChange={(e) => setForm({ ...form, trust_centre_url: e.target.value })}
+                      className={`h-10 w-full ${INPUT_CLS}`}
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Vendor security email</label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="security@vendor.com"
+                      value={form.invite_email}
+                      onChange={(e) => setForm({ ...form, invite_email: e.target.value })}
+                      className={`h-10 w-full ${INPUT_CLS}`}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Criticality</label>
+                  <select value={form.criticality} onChange={(e) => setForm({ ...form, criticality: e.target.value })} className={`h-10 w-full ${INPUT_CLS}`}>
+                    <option value="critical">Critical</option>
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Compliance policy</label>
+                  <select value={form.policy_id} onChange={(e) => setForm({ ...form, policy_id: e.target.value })} className={`h-10 w-full ${INPUT_CLS}`}>
+                    <option value="">Default policy</option>
+                    {policies.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
+                <button type="button" onClick={() => setAddMode(null)} className={BTN_SECONDARY}>
+                  Cancel
+                </button>
+                <button disabled={loading} type="submit" className={BTN_PRIMARY}>
+                  {loading ? "Saving..." : addMode === "private" ? "Create private vendor" : "Send network invite"}
+                </button>
+              </div>
+            </form>
           </div>
-        </form>
+        </div>
       )}
 
       {/* Connections Ledger Table */}
