@@ -84,8 +84,17 @@ func (s *Server) buildRouter() chi.Router {
 			next.ServeHTTP(w, r)
 		})
 	})
+	// Only explicitly configured origins may make credentialed cross-origin calls.
+	// The web app reaches the API same-origin through its /api/v1 rewrite, so preview
+	// deployments that need direct access must be listed in ALLOWED_ORIGINS.
+	// An empty list would make the CORS middleware allow every origin, so fall
+	// back to the app's own URL.
+	origins := s.cfg.AllowedOrigins
+	if len(origins) == 0 && s.cfg.AppURL != "" {
+		origins = []string{s.cfg.AppURL}
+	}
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   append(s.cfg.AllowedOrigins, "https://*.vercel.app"),
+		AllowedOrigins:   origins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
 		AllowCredentials: true,
