@@ -7,6 +7,7 @@
 }
 
 :root {
+  color-scheme: light dark;
   --bg-deep: #F8F9FB;
   --bg-canvas: #FFFFFF;
   --bg-card: #F1F4F8;
@@ -471,4 +472,204 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   .settings-panel .flex > input { flex:1 1 180px; }
   .settings-panel h2 { font-size:16px; }
   .workspace main :is(input,textarea,select):not([type=checkbox],[type=radio]),.access form :is(input,select,textarea) { font-size:16px; }
+}
+
+/* ============================================================================
+   NATIVE DARK MODE (prefers-color-scheme: dark)
+   Prevents browser force-dark artifacts (white boxes on etchings, unreadable
+   text over harbour sky, invisible dark-ink illustrations) across the entire app.
+   ============================================================================ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg-deep: #0B101B;
+    --bg-canvas: #101724;
+    --bg-card: #141D2E;
+    --bg-raised: #1B273D;
+    --border-hairline: rgba(226, 234, 248, 0.10);
+    --text-primary: #F1F5FB;
+    --text-secondary: #B8C4D8;
+    --text-muted: #8696B0;
+    --accent: #6CA6FF;
+    --positive: #4CC38A;
+    --warning: #E5B85C;
+    --negative: #F38B8E;
+  }
+
+  html,
+  body {
+    background-color: #0B101B !important;
+    color: #F1F5FB !important;
+  }
+
+  /* Global utility remapping for light-authored Tailwind arbitrary colors */
+  [class~="bg-[#F8F9FB]"] { background-color: #0B101B !important; }
+  [class~="bg-[#FFFFFF]"] { background-color: #111927 !important; }
+  [class~="bg-[#F1F4F8]"] { background-color: #162033 !important; }
+  [class~="bg-[#DFE8F6]"] { background-color: #1E2C45 !important; }
+  [class~="text-[#172235]"] { color: #F1F5FB !important; }
+  [class~="text-[#39475C]"] { color: #B8C4D8 !important; }
+  [class~="text-[#546174]"] { color: #8A9BB6 !important; }
+  [class~="text-[#2456A2]"] { color: #6CA6FF !important; }
+  [class~="text-[#15604D]"] { color: #4CC38A !important; }
+  [class~="text-[#B32837]"],
+  [class~="text-[#9E2230]"] { color: #F38B8E !important; }
+  [class~="text-[#8B5100]"] { color: #E5B85C !important; }
+  [class*="border-[#172235]"] { border-color: rgba(226, 234, 248, 0.12) !important; }
+  [class*="divide-[#172235]"] > :not([hidden]) ~ :not([hidden]) { border-color: rgba(226, 234, 248, 0.08) !important; }
+  [class~="bg-[#172235]"] { background-color: #F1F5FB !important; color: #0B101B !important; }
+  [class~="bg-[#172235]"]:hover { background-color: #DCE6F7 !important; }
+
+  :is(input, select, textarea):not([type=checkbox]) {
+    background-color: #0E1522 !important;
+    color: #F1F5FB !important;
+    border-color: rgba(226, 234, 248, 0.18) !important;
+  }
+  :is(input, textarea)::placeholder { color: #7C8CA8 !important; }
+  tbody tr:hover { background: #182338 !important; }
+
+  /* Etching artwork: invert white paper to transparent black via screen blend
+     while hue-rotate(180deg) preserves the original blue & orange ink palette */
+  .etch {
+    filter: invert(1) hue-rotate(180deg) brightness(1.06) contrast(1.06);
+    mix-blend-mode: screen;
+  }
+
+  /* Public Landing Page */
+  .landing { background: #0B101B; color: #F1F5FB; }
+  .ocean { background: #0B101B; }
+  .ocean header { border-bottom-color: rgba(226, 234, 248, 0.10); background: rgba(11, 16, 27, 0.85); }
+  .topbar a:not(.join) { color: #C4D0E3; }
+  .topbar a:not(.join):hover { color: #F1F5FB; }
+  .wordmark { color: #F1F5FB !important; }
+  .join,
+  .actions a:first-child {
+    background: #F1F5FB !important;
+    color: #0B101B !important;
+  }
+  .join:hover,
+  .actions a:first-child:hover { background: #DCE6F7 !important; }
+
+  .eyebrow,
+  .landing section[id] p.font-mono { color: #6CA6FF !important; }
+  .eyebrow::before { background: #FF7833; box-shadow: 0 0 0 4px rgba(255, 120, 51, 0.22); }
+  .intro { padding-bottom: clamp(28px, 3vw, 48px); }
+  .intro h1 { color: #F1F5FB; }
+  .intro em { color: #6CA6FF; }
+  .intro em svg { stroke: #FF7833; }
+  .intro p { color: #C2CEE0; }
+  .actions a + a {
+    background: #141E30;
+    color: #F1F5FB;
+    border-color: rgba(226, 234, 248, 0.20);
+  }
+  .actions a + a:hover { background: #1D2B44; }
+
+  /* Harbour panorama: keep clean spacing below hero copy so text never overlaps bright sky,
+     and apply a calm night-harbour tone + edge fade into #0B101B */
+  .harbour {
+    margin-top: 8px;
+    background: #0B101B;
+  }
+  .port {
+    filter: brightness(0.76) contrast(1.06) saturate(0.92);
+    mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 78%, transparent 100%);
+    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 78%, transparent 100%);
+  }
+  .flight { top: -8%; }
+  .flight svg { stroke: #6CA6FF; }
+
+  /* Scanner band */
+  #scanner { background: #101827; color: #F1F5FB; }
+  #scanner h2 { color: #F1F5FB; }
+  #scanner > div:first-child p:last-child { color: #B8C4D8; }
+  #scanner form {
+    background: #141E30;
+    border-color: rgba(226, 234, 248, 0.14);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  }
+  #scanner input {
+    background: #0B101B !important;
+    color: #F1F5FB !important;
+    border-color: transparent !important;
+  }
+  #scanner input::placeholder,
+  #scanner form svg { color: #8696B0; }
+  #scanner form button {
+    background: #F1F5FB !important;
+    color: #0B101B !important;
+  }
+  #scanner form button:hover { background: #DCE6F7 !important; }
+  #scanner form ~ div:has(.grid) { background: #141E30; color: #F1F5FB; }
+  #scanner form ~ div.grid > div { border-top-color: rgba(226, 234, 248, 0.12); }
+  #scanner form ~ div.grid span:first-child { color: #F1F5FB; }
+  #scanner form ~ div.grid :is(span:last-child, p) { color: #A8B7CE; }
+  #scanner form ~ div:has(>svg) { color: #F38B8E; }
+
+  /* Workflow band */
+  #workflow { background: #0B101B; }
+  #workflow .grid > div {
+    background: #111927;
+    border-top: 1px dashed rgba(108, 166, 255, 0.35);
+    border-radius: 12px;
+    padding: 24px;
+  }
+  #workflow .grid > div:hover { border-color: #6CA6FF; }
+  #workflow .grid span { color: #6CA6FF; }
+
+  /* Ledger, Privacy & Capabilities */
+  #ledger,
+  #privacy ~ section:last-of-type { background: #0E1523; }
+  #ledger tbody tr[aria-current] { background: #1A2740; box-shadow: inset 3px 0 #6CA6FF; }
+  #ledger .overflow-hidden,
+  #privacy .rounded-\[16px\] { box-shadow: 0 20px 48px rgba(0, 0, 0, 0.42); }
+  .finding { border-top-color: rgba(226, 234, 248, 0.10); background: #111927; }
+  .finding b { color: #F1F5FB; }
+  .finding p { color: #B8C4D8; }
+
+  /* Auth & Workspace */
+  .access { background: #0B101B; }
+  .access > div:first-child { background: #101827; }
+  .access .quayside {
+    filter: brightness(0.65) contrast(1.08);
+    mix-blend-mode: normal;
+    opacity: 0.5;
+  }
+  .workspace { background: #0B101B; }
+  .workspace-sidebar { background: #101724; border-right-color: rgba(226, 234, 248, 0.10); }
+  .workspace-sidebar select { background: #162033; border-color: rgba(226, 234, 248, 0.16); color: #F1F5FB; }
+  .workspace nav button[aria-current] { background: #1A2740; color: #8AB8FF; box-shadow: inset 3px 0 #6CA6FF; }
+  .workspace nav button[aria-current] svg { color: #6CA6FF; }
+  .workspace .overview-banner,
+  .directory-title {
+    background: linear-gradient(110deg, #121B2B, #17243A);
+    border-color: rgba(226, 234, 248, 0.12);
+  }
+  .workspace .readings > div,
+  .directory .metrics div,
+  .directory article,
+  .directory > form,
+  .nothing {
+    background: #111927;
+    border-color: rgba(226, 234, 248, 0.12);
+  }
+  .workspace main :is(form, div)[class~="bg-[#F1F4F8]"]:not(.welcome) {
+    background: #111927;
+    border-color: rgba(226, 234, 248, 0.12);
+  }
+  .workspace .welcome { background-color: #111927; }
+  .workspace thead { background: #162033; }
+  .workspace th { color: #B8C4D8; }
+  .directory :is(small, label, p),
+  .listing-editor p,
+  .vendor-setup p { color: #A8B7CE; }
+  .directory button { background: #162033; color: #F1F5FB; border-color: rgba(226, 234, 248, 0.16); }
+  .directory button:hover { background: #1E2C45; }
+  .directory button:is(.primary, [aria-pressed=true]) { background: #F1F5FB; color: #0B101B; }
+  .directory .filters span,
+  .listing-access { background: #162033; }
+  .settings-panel h2 svg,
+  .workspace .metrics div > svg { background: #1A2740; color: #6CA6FF; }
+  .react-flow__controls { background: #141D2E !important; border-color: rgba(226, 234, 248, 0.14) !important; }
+  .react-flow__controls-button { background: #141D2E !important; border-bottom-color: rgba(226, 234, 248, 0.10) !important; fill: #B8C4D8 !important; }
+  .react-flow__controls-button:hover { background: #1E2C45 !important; fill: #F1F5FB !important; }
 }

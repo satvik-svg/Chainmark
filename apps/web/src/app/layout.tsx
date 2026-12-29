@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 
@@ -8,6 +8,10 @@ export const metadata: Metadata = {
   title: "Chainmark — Supply chain security",
   description:
     "Verify every vendor once, map fourth-party dependencies, catch live domain contradictions, and record executive sign-offs.",
+};
+
+export const viewport: Viewport = {
+  colorScheme: "light dark",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
