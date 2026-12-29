@@ -161,7 +161,12 @@ function LoginForm() {
 
             <div>
               <label className="block text-[13px] text-[#39475C]" htmlFor="password">Password</label>
-              <input id="password" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Minimum 8 characters" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+              <input id="password" type="password" required minLength={8} maxLength={128} autoComplete={mode === "login" ? "current-password" : "new-password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === "login" ? "Your password" : "8+ characters, not a common password"} className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+              {mode === "login" && (
+                <Link href="/reset-password" className="mt-1.5 inline-block text-[12px] text-[#2456A2] hover:underline">
+                  Forgot password?
+                </Link>
+              )}
             </div>
 
             {mode === "login" && mfaRequired && (

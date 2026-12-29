@@ -31,6 +31,9 @@ type Server struct {
 	router     chi.Router
 	rlMu       sync.Mutex
 	loginHits  map[string][]time.Time
+	// dummyPasswordHash lets failed logins for unknown emails cost the same
+	// hashing time as wrong passwords for real accounts.
+	dummyPasswordHash string
 }
 
 type authCtxKey struct{}
@@ -55,6 +58,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool, dispatcher *jobs.Dispatcher) *S
 		dispatcher: dispatcher,
 		loginHits:  map[string][]time.Time{},
 	}
+	s.dummyPasswordHash, _ = crypto.HashPassword("chainmark-timing-equaliser")
 	s.router = s.buildRouter()
 	return s
 }
@@ -102,6 +106,9 @@ func (s *Server) buildRouter() chi.Router {
 		r.Post("/auth/register", s.handleRegister)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
+		r.Post("/auth/password/forgot", s.handleForgotPassword)
+		r.Post("/auth/password/reset", s.handleResetPassword)
+		r.Post("/auth/email/verify", s.handleVerifyEmail)
 		r.Post("/public/quick-scan", s.handlePublicQuickScan) // Free lead-magnet domain/trust-centre instant check
 		r.Get("/public/approvals/{token}", s.handleGetPublicApproval)
 		r.Post("/public/approvals/{token}/decide", s.handleDecidePublicApproval)
@@ -118,6 +125,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/auth/mfa/totp/setup", s.handleMFASetup)
 			r.Post("/auth/mfa/totp/verify", s.handleMFAVerify)
 			r.Post("/auth/mfa/challenge", s.handleMFAChallenge)
+			r.Post("/auth/email/resend-verification", s.handleResendVerification)
 			r.Get("/sso/config", s.handleGetSSOConfig)
 			r.Put("/sso/config", s.handleUpsertSSOConfig)
 			r.Get("/auth/api-keys", s.handleListAPIKeys)
@@ -356,6 +364,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		viewerAllowedPost := r.URL.Path == "/api/v1/auth/switch-org" ||
 			r.URL.Path == "/api/v1/orgs" ||
 			r.URL.Path == "/api/v1/insights/query" ||
+			r.URL.Path == "/api/v1/auth/email/resend-verification" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/")
 		if ac.OrgRole == "viewer" && isMutation && !viewerAllowedPost {
 			writeError(w, http.StatusForbidden, "viewers have read-only access and cannot modify organisation data")

@@ -43,8 +43,16 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "please enter a valid work email address")
 		return
 	}
-	if len(req.Password) < 8 || len(req.Password) > 128 || req.FullName == "" || len(req.FullName) > 120 || req.OrgName == "" || len(req.OrgName) > 120 {
-		writeError(w, http.StatusBadRequest, "valid full_name (<=120), org_name (<=120), and password (8-128 chars) are required")
+	if !s.checkRateLimit("register:"+clientIP(r), 10, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "too many sign-ups from this network; please try again later")
+		return
+	}
+	if req.FullName == "" || len(req.FullName) > 120 || req.OrgName == "" || len(req.OrgName) > 120 {
+		writeError(w, http.StatusBadRequest, "valid full_name (<=120) and org_name (<=120) are required")
+		return
+	}
+	if err := validatePassword(req.Password, req.Email); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if req.OrgType == "" {
@@ -90,10 +98,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
+	// The address is unverified until the user follows the emailed link.
 	var userID string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO users (email, password_hash, full_name, email_verified_at)
-		VALUES ($1, $2, $3, NOW())
+		VALUES ($1, $2, $3, NULL)
 		RETURNING id
 	`, req.Email, pwHash, req.FullName).Scan(&userID)
 	if err != nil {
@@ -163,9 +172,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.sendVerificationEmail(ctx, userID, req.Email, req.FullName)
+
 	setSessionCookie(w, r, rawToken, expires)
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"user":         map[string]any{"id": userID, "email": req.Email, "full_name": req.FullName},
+		"user":         map[string]any{"id": userID, "email": req.Email, "full_name": req.FullName, "email_verified": false},
 		"organisation": map[string]any{"id": orgID, "name": req.OrgName, "slug": slug, "domain": req.Domain},
 	})
 }
@@ -191,12 +202,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var userID, pwHash, fullName string
-	var mfaEnabled bool
+	var mfaEnabled, emailVerified bool
 	var totpEnc *string
 	err := s.pool.QueryRow(r.Context(), `
-		SELECT id, password_hash, full_name, mfa_enabled, totp_secret_enc FROM users WHERE email = $1
-	`, req.Email).Scan(&userID, &pwHash, &fullName, &mfaEnabled, &totpEnc)
-	if err != nil || !crypto.VerifyPassword(req.Password, pwHash) {
+		SELECT id, password_hash, full_name, mfa_enabled, totp_secret_enc, email_verified_at IS NOT NULL
+		FROM users WHERE email = $1
+	`, req.Email).Scan(&userID, &pwHash, &fullName, &mfaEnabled, &totpEnc, &emailVerified)
+	if err != nil {
+		// Spend the same hashing time as a real check so response timing does
+		// not reveal which emails have accounts.
+		_ = crypto.VerifyPassword(req.Password, s.dummyPasswordHash)
+		writeError(w, http.StatusUnauthorized, "invalid email or password")
+		return
+	}
+	if !crypto.VerifyPassword(req.Password, pwHash) {
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
@@ -235,7 +254,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	setSessionCookie(w, r, rawToken, expires)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":          map[string]any{"id": userID, "email": req.Email, "full_name": fullName, "mfa_enabled": mfaEnabled},
+		"user":          map[string]any{"id": userID, "email": req.Email, "full_name": fullName, "mfa_enabled": mfaEnabled, "email_verified": emailVerified},
 		"mfa_required":  false,
 		"active_org_id": activeOrgID,
 	})
@@ -265,14 +284,22 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 			SELECT name, org_type, COALESCE(primary_domain, ''), ai_enabled FROM organisations WHERE id = $1
 		`, ac.ActiveOrgID).Scan(&orgName, &orgType, &domain, &aiEnabled)
 	}
+	emailVerified := true
+	if ac.UserID != "" {
+		_ = s.pool.QueryRow(r.Context(), `SELECT email_verified_at IS NOT NULL FROM users WHERE id = $1`, ac.UserID).Scan(&emailVerified)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
-			"id":           ac.UserID,
-			"email":        ac.Email,
-			"full_name":    ac.FullName,
-			"mfa_enabled":  ac.MFAEnabled,
-			"mfa_verified": ac.MFAVerified,
+			"id":             ac.UserID,
+			"email":          ac.Email,
+			"full_name":      ac.FullName,
+			"mfa_enabled":    ac.MFAEnabled,
+			"mfa_verified":   ac.MFAVerified,
+			"email_verified": emailVerified,
 		},
+		"mfa_required":           ac.MFAEnabled && !ac.MFAVerified,
+		"email_delivery_enabled": s.cfg.EmailEnabled(),
+		"via_api_key":            ac.ViaAPIKey,
 		"active_org": map[string]any{
 			"id":         ac.ActiveOrgID,
 			"name":       orgName,

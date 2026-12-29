@@ -27,6 +27,11 @@ type Config struct {
 	AllowedOrigins    []string
 }
 
+// EmailEnabled reports whether transactional email (Resend) is configured.
+func (c *Config) EmailEnabled() bool {
+	return c.ResendAPIKey != ""
+}
+
 func Load() *Config {
 	port := getenv("PORT", "8080")
 	appURL := getenv("APP_URL", "http://localhost:3000")
