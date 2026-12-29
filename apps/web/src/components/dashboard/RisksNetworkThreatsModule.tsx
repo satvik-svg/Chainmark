@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ReactFlow, Background, Controls, Node, Edge } from "@xyflow/react";
+import { ReactFlow, Background, Controls, Node, Edge, Position } from "@xyflow/react";
 import { Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
@@ -202,41 +202,62 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
     tierBuckets[t].push(n);
   }
 
+  const ROW_GAP = 112;
+  const COL_GAP = 370;
+  const maxRows = Math.max(1, ...Object.values(tierBuckets).map((list) => list.length));
+
   const rfNodes: Node[] = [];
   Object.entries(tierBuckets).forEach(([tierStr, list]) => {
     const tier = Number(tierStr);
+    const yOffset = ((maxRows - list.length) * ROW_GAP) / 2;
     list.forEach((n, idx) => {
       const isBottleneck = tier > 0 && (n.dependent_count || 0) >= 2;
       rfNodes.push({
         id: n.id,
-        position: { x: tier * 270 + 36, y: idx * 108 + 36 },
-        data: { label: `${n.name}\n${n.role}${isBottleneck ? ` · ${n.dependent_count} deps` : ""}` },
+        sourcePosition: Position.Right,
+        targetPosition: Position.Left,
+        position: { x: tier * COL_GAP + 40, y: Math.round(yOffset + idx * ROW_GAP + 40) },
+        data: {
+          label: (
+            <div className="text-left leading-snug">
+              <div className="truncate text-[13px] font-semibold">{n.name}</div>
+              <div className="mt-1 flex items-center gap-1.5 text-[11px] opacity-70">
+                <span>{n.role}</span>
+                {isBottleneck && <span className="font-mono font-semibold text-[#F38B8E]">· {n.dependent_count} deps</span>}
+              </div>
+            </div>
+          ),
+        },
         style: {
           background: tier === 0 ? "var(--bg-raised)" : isBottleneck ? "rgba(179, 40, 55, 0.14)" : "var(--bg-card)",
           color: "var(--text-primary)",
-          border: tier === 0 ? "1px solid var(--accent)" : isBottleneck ? "1px solid var(--negative)" : "1px solid var(--border-hairline)",
-          borderRadius: 10,
-          fontSize: 12,
-          fontWeight: 500,
-          fontFamily: "var(--font-plex-sans)",
-          padding: 12,
-          width: 215,
-          whiteSpace: "pre-line",
+          border: tier === 0 ? "1.5px solid var(--accent)" : isBottleneck ? "1.5px solid var(--negative)" : "1px solid var(--border-hairline)",
+          borderRadius: 12,
+          padding: "12px 14px",
+          width: 230,
+          boxShadow: "0 4px 14px rgba(0, 0, 0, 0.14)",
         },
       });
     });
   });
 
-  const rfEdges: Edge[] = (graph.edges || []).map((e: any) => ({
-    id: e.id,
-    source: e.source,
-    target: e.target,
-    label: e.label,
-    animated: e.criticality === "critical",
-    style: { stroke: e.criticality === "critical" ? "#2456A2" : "#4A5264", strokeWidth: 1.5 },
-    labelStyle: { fontSize: 10, fill: "var(--text-secondary)", fontFamily: "var(--font-plex-mono)" },
-    labelBgStyle: { fill: "var(--bg-canvas)", fillOpacity: 0.92 },
-  }));
+  const rfEdges: Edge[] = (graph.edges || []).map((e: any) => {
+    const rawLabel = (e.label || "").trim();
+    const shortLabel = rawLabel.length > 26 ? rawLabel.slice(0, 25).trimEnd() + "…" : rawLabel;
+    return {
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      type: "default",
+      label: shortLabel,
+      animated: e.criticality === "critical",
+      style: { stroke: e.criticality === "critical" ? "#4F83D8" : "#5B6B82", strokeWidth: 1.6 },
+      labelStyle: { fontSize: 10, fill: "var(--text-secondary)", fontWeight: 500 },
+      labelBgStyle: { fill: "var(--bg-canvas)", fillOpacity: 0.94, stroke: "var(--border-hairline)", strokeWidth: 1 },
+      labelBgPadding: [8, 4] as [number, number],
+      labelBgBorderRadius: 6,
+    };
+  });
 
   if (loading) return <SupplyMapSkeleton />;
 
@@ -262,7 +283,7 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
         </div>
       )}
 
-      <div className="relative h-[460px] w-full overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F4F6F9]">
+      <div className="relative h-[520px] w-full overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F4F6F9]">
         {rfNodes.length <= 1 ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
             <div className="text-[15px] font-medium text-[#172235]">No supplier edges mapped yet</div>
@@ -271,10 +292,27 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
             </p>
           </div>
         ) : (
-          <ReactFlow nodes={rfNodes} edges={rfEdges} fitView>
-            <Background color="rgba(148, 163, 184, 0.24)" gap={24} />
-            <Controls />
-          </ReactFlow>
+          <>
+            <div className="pointer-events-none absolute top-3 right-3 z-10 flex items-center gap-3 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF]/90 px-3 py-1.5 text-[11px] text-[#546174] backdrop-blur-sm">
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#2456A2]" />Your org</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#5B6B82]" />Supplier</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#B32837]" />Choke point</span>
+            </div>
+            <ReactFlow
+              key={`${rfNodes.length}-${rfEdges.length}`}
+              nodes={rfNodes}
+              edges={rfEdges}
+              fitView
+              fitViewOptions={{ padding: 0.28, maxZoom: 1 }}
+              minZoom={0.4}
+              maxZoom={1.5}
+              nodesConnectable={false}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background color="rgba(148, 163, 184, 0.22)" gap={24} />
+              <Controls showInteractive={false} />
+            </ReactFlow>
+          </>
         )}
       </div>
 
