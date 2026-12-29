@@ -593,8 +593,11 @@ func (s *Server) handleUpsertSSOConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, name, key_prefix, scopes, last_used_at, created_at
-		FROM api_keys WHERE org_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC
+		SELECT k.id, k.name, k.key_prefix, k.role, k.scopes, k.last_used_at, k.created_at,
+		       COALESCE(k.created_by::text, ''), COALESCE(u.full_name, '')
+		FROM api_keys k
+		LEFT JOIN users u ON u.id = k.created_by
+		WHERE k.org_id = $1 AND k.revoked_at IS NULL ORDER BY k.created_at DESC
 	`, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
@@ -603,26 +606,45 @@ func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, name, prefix string
+		var id, name, prefix, role, createdBy, createdByName string
 		var scopes []string
 		var lastUsed *time.Time
 		var createdAt time.Time
-		if rows.Scan(&id, &name, &prefix, &scopes, &lastUsed, &createdAt) == nil {
+		if rows.Scan(&id, &name, &prefix, &role, &scopes, &lastUsed, &createdAt, &createdBy, &createdByName) == nil {
 			out = append(out, map[string]any{
-				"id": id, "name": name, "key_prefix": prefix, "scopes": scopes, "last_used_at": lastUsed, "created_at": createdAt,
+				"id": id, "name": name, "key_prefix": prefix, "role": role, "scopes": scopes,
+				"last_used_at": lastUsed, "created_at": createdAt,
+				"created_by_name": createdByName, "created_by_me": createdBy != "" && createdBy == ac.UserID,
+				"can_revoke": isAdminRole(ac.OrgRole) || (createdBy != "" && createdBy == ac.UserID),
 			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"api_keys": out})
 }
 
+// handleCreateAPIKey mints a key whose role can never exceed the caller's own.
 func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
 		Name string `json:"name"`
+		Role string `json:"role"`
 	}
 	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" || len(req.Name) > 80 {
 		writeError(w, http.StatusBadRequest, "name (1-80 characters) is required")
+		return
+	}
+	if req.Role == "" {
+		req.Role = "analyst"
+		if roleRank(ac.OrgRole) < roleRank("analyst") {
+			req.Role = "viewer"
+		}
+	}
+	if req.Role != "admin" && req.Role != "analyst" && req.Role != "viewer" {
+		writeError(w, http.StatusBadRequest, "role must be admin, analyst, or viewer")
+		return
+	}
+	if roleRank(req.Role) > roleRank(ac.OrgRole) {
+		writeError(w, http.StatusForbidden, "you cannot mint an API key with more access than your own role")
 		return
 	}
 	randPart, _ := crypto.RandomToken(24)
@@ -630,23 +652,36 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	prefix := fullKey[:11]
 	var id string
 	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO api_keys (org_id, name, key_prefix, key_hash, created_by)
-		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid) RETURNING id
-	`, ac.ActiveOrgID, req.Name, prefix, crypto.SHA256Hex(fullKey), ac.UserID).Scan(&id)
+		INSERT INTO api_keys (org_id, name, key_prefix, key_hash, created_by, role)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, $6) RETURNING id
+	`, ac.ActiveOrgID, strings.TrimSpace(req.Name), prefix, crypto.SHA256Hex(fullKey), ac.UserID, req.Role).Scan(&id)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
-	s.auditLog(r, "api_key.created", "api_key", id, map[string]string{"name": req.Name, "prefix": prefix})
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name, "key_prefix": prefix, "api_key": fullKey})
+	s.auditLog(r, "api_key.created", "api_key", id, map[string]string{"name": req.Name, "prefix": prefix, "role": req.Role})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name, "key_prefix": prefix, "role": req.Role, "api_key": fullKey})
 }
 
+// handleRevokeAPIKey lets owners and admins revoke any key in the organisation,
+// and anyone else revoke only keys they minted.
 func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
-	_, err := s.pool.Exec(r.Context(), `UPDATE api_keys SET revoked_at = NOW() WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid API key id")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE api_keys SET revoked_at = NOW()
+		WHERE id = $1 AND org_id = $2 AND revoked_at IS NULL AND ($3 OR created_by = NULLIF($4, '')::uuid)
+	`, id, ac.ActiveOrgID, isAdminRole(ac.OrgRole), ac.UserID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "API key not found, already revoked, or not yours to revoke")
 		return
 	}
 	s.auditLog(r, "api_key.revoked", "api_key", id, nil)

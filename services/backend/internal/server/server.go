@@ -45,6 +45,7 @@ type AuthContext struct {
 	MFAEnabled  bool
 	MFAVerified bool
 	ViaAPIKey   bool
+	APIKeyID    string
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool, dispatcher *jobs.Dispatcher) *Server {
@@ -246,27 +247,47 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		isMutation := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
 
-		// 1. Check Bearer API key
+		// 1. Check Bearer API key. A key acts with the lower of its own role and its
+		//    creator's current role, and stops working once the creator leaves the org.
 		authHdr := r.Header.Get("Authorization")
 		if strings.HasPrefix(authHdr, "Bearer cm_") {
 			rawKey := strings.TrimPrefix(authHdr, "Bearer ")
 			hash := crypto.SHA256Hex(rawKey)
-			var orgID, keyName string
+			var keyID, orgID, keyName, keyRole, creatorRole string
 			err := s.pool.QueryRow(ctx, `
-				SELECT org_id, name FROM api_keys
-				WHERE key_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
-			`, hash).Scan(&orgID, &keyName)
+				SELECT k.id, k.org_id, k.name, k.role, COALESCE(m.role, '')
+				FROM api_keys k
+				LEFT JOIN org_memberships m ON m.org_id = k.org_id AND m.user_id = k.created_by
+				WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW())
+			`, hash).Scan(&keyID, &orgID, &keyName, &keyRole, &creatorRole)
 			if err != nil {
 				writeError(w, http.StatusUnauthorized, "invalid or revoked API key")
 				return
 			}
-			_, _ = s.pool.Exec(ctx, `UPDATE api_keys SET last_used_at = NOW() WHERE key_hash = $1`, hash)
+			if creatorRole == "" {
+				writeError(w, http.StatusUnauthorized, "this API key's creator is no longer a member of the organisation; mint a new key")
+				return
+			}
+			_, _ = s.pool.Exec(ctx, `UPDATE api_keys SET last_used_at = NOW() WHERE id = $1`, keyID)
 			ac := &AuthContext{
 				FullName:    "API Key: " + keyName,
 				ActiveOrgID: orgID,
-				OrgRole:     "admin",
+				OrgRole:     minRole(keyRole, creatorRole),
 				ViaAPIKey:   true,
+				APIKeyID:    keyID,
+			}
+			// Keys are organisation credentials, not people: they cannot manage
+			// sessions, MFA or other keys, and cannot create organisations.
+			if (strings.HasPrefix(r.URL.Path, "/api/v1/auth/") && !(r.Method == http.MethodGet && r.URL.Path == "/api/v1/auth/session")) ||
+				r.URL.Path == "/api/v1/orgs" {
+				writeError(w, http.StatusForbidden, "API keys cannot manage sessions, MFA, API keys or organisations")
+				return
+			}
+			if ac.OrgRole == "viewer" && isMutation && r.URL.Path != "/api/v1/insights/query" {
+				writeError(w, http.StatusForbidden, "this API key is read-only")
+				return
 			}
 			if s.connectionAccess(w, r, ac) {
 				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authCtxKey{}, ac)))
@@ -332,7 +353,6 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		}
 
 		// Enforce Viewer read-only role across all mutating endpoints
-		isMutation := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
 		viewerAllowedPost := r.URL.Path == "/api/v1/auth/switch-org" ||
 			r.URL.Path == "/api/v1/orgs" ||
 			r.URL.Path == "/api/v1/insights/query" ||
