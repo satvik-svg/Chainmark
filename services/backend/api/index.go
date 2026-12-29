@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -30,9 +31,11 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 		srv = server.New(cfg, pool, dispatcher)
 	})
 	if initErr != nil {
+		// Log the detail; never echo driver errors (hosts, users) to callers.
+		slog.Error("api initialisation failed", "err", initErr)
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"error":"database initialization failed: ` + initErr.Error() + `"}`))
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"service temporarily unavailable"}`))
 		return
 	}
 
