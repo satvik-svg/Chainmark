@@ -15,6 +15,7 @@ import (
 
 	"chainmark/backend/internal/config"
 	"chainmark/backend/internal/crypto"
+	"chainmark/backend/internal/scanner"
 )
 
 type EmailPayload struct {
@@ -83,7 +84,7 @@ func DispatchOrgEvent(ctx context.Context, cfg *config.Config, pool *pgxpool.Poo
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Chainmark-Event", eventType)
 			req.Header.Set("X-Chainmark-Signature", fmt.Sprintf("t=%s,v1=%s", ts, sig))
-			resp, err := (&http.Client{Timeout: 6 * time.Second}).Do(req)
+			resp, err := scanner.NewSafeHTTPClient(6*time.Second, 0).Do(req)
 			code := 0
 			if err == nil {
 				code = resp.StatusCode
@@ -120,7 +121,7 @@ func DispatchOrgEvent(ctx context.Context, cfg *config.Config, pool *pgxpool.Poo
 			body, _ := json.Marshal(map[string]any{"text": msg})
 			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			if resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req); err == nil {
+			if resp, err := scanner.NewSafeHTTPClient(5*time.Second, 0).Do(req); err == nil {
 				_ = resp.Body.Close()
 			}
 		}
@@ -168,7 +169,7 @@ func CreateJiraIssue(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool
 	authHeader := base64.StdEncoding.EncodeToString([]byte(email + ":" + apiToken))
 	req.Header.Set("Authorization", "Basic "+authHeader)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
+	resp, err := scanner.NewSafeHTTPClient(8*time.Second, 0).Do(req)
 	if err != nil {
 		return "", err
 	}

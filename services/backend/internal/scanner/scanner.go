@@ -74,13 +74,32 @@ func isBlockedIP(ip net.IP) bool {
 	if ip == nil || ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 		return true
 	}
-	// Explicitly block cloud metadata 169.254.169.254 and CGNAT 100.64.0.0/10
+	// Explicitly block cloud metadata 169.254.169.254, CGNAT 100.64.0.0/10,
+	// "this network" 0.0.0.0/8, IETF protocol assignments 192.0.0.0/24,
+	// benchmarking 198.18.0.0/15 and reserved 240.0.0.0/4.
 	if ip4 := ip.To4(); ip4 != nil {
-		if ip4[0] == 169 && ip4[1] == 254 {
+		switch {
+		case ip4[0] == 169 && ip4[1] == 254,
+			ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127,
+			ip4[0] == 0,
+			ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 0,
+			ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19),
+			ip4[0] >= 240:
 			return true
 		}
-		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
-			return true
+		return false
+	}
+	// NAT64 (64:ff9b::/96) embeds an IPv4 address; judge the embedded one.
+	if len(ip) == net.IPv6len && ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b {
+		allZero := true
+		for _, b := range ip[4:12] {
+			if b != 0 {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			return isBlockedIP(net.IPv4(ip[12], ip[13], ip[14], ip[15]))
 		}
 	}
 	return false
@@ -119,7 +138,7 @@ func ScanDomain(ctx context.Context, rawHost string) (*ScanSummary, error) {
 
 func scanTLS(ctx context.Context, host string) ScanResultItem {
 	findings := map[string]any{"host": host, "tls_valid": false}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := SafeDialer(5 * time.Second)
 	conn, err := tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(host, "443"), &tls.Config{
 		ServerName: host,
 		MinVersion: tls.VersionTLS10,
@@ -182,15 +201,7 @@ func tlsVersionName(v uint16) string {
 
 func scanHTTPHeaders(ctx context.Context, host string) ScanResultItem {
 	findings := map[string]any{"host": host, "http_headers_strong": false}
-	client := &http.Client{
-		Timeout: 6 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("too many redirects")
-			}
-			return nil
-		},
-	}
+	client := NewSafeHTTPClient(6*time.Second, 4)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host, nil)
 	req.Header.Set("User-Agent", "Chainmark-ExternalScanner/1.0")
 
