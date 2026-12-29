@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/hibiken/asynq"
 
@@ -46,6 +47,8 @@ func main() {
 	scheduler := asynq.NewScheduler(redisOpt, nil)
 	_, _ = scheduler.Register("0 8 * * *", asynq.NewTask(jobs.TaskDailyReminders, nil), asynq.Queue("default"))
 	_, _ = scheduler.Register("*/15 * * * *", asynq.NewTask(jobs.TaskStuckWatchdog, nil), asynq.Queue("low"))
+	// Rescan stale outside-in assets every hour, in bounded batches.
+	_, _ = scheduler.Register("17 * * * *", asynq.NewTask(jobs.TaskScanAllAssets, []byte(`{"limit":100}`)), asynq.Queue("low"), asynq.Timeout(50*time.Minute))
 
 	mux := jobs.NewAsynqMux(cfg, pool)
 
