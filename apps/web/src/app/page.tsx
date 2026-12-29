@@ -81,7 +81,6 @@ export default function HomePage() {
           </div>
         </header>
         <section className="frame intro">
-          <div className="eyebrow">Supply chain security</div>
           <h1>Verify every vendor.<br />Map the <em>entire chain.<svg viewBox="0 0 350 20" aria-hidden="true" preserveAspectRatio="none"><path d="M3 15 Q145 -3 346 10 Q188 5 85 17" /></svg></em></h1>
           <p>Discover suppliers, verify their security, and see who they depend on. All in one workspace.</p>
           <div className="actions">
