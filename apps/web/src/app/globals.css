@@ -506,6 +506,19 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   [class~="bg-[#FFFFFF]"] { background-color: #111927 !important; }
   [class~="bg-[#F1F4F8]"] { background-color: #162033 !important; }
   [class~="bg-[#DFE8F6]"] { background-color: #1E2C45 !important; }
+  [class~="bg-[#E1E9F7]"],
+  [class~="bg-[#CCD7E8]"],
+  [class~="bg-[#CAD6E9]"] {
+    background-color: #1A263C !important;
+    color: #E4ECF8 !important;
+    border-color: rgba(226, 234, 248, 0.16) !important;
+  }
+  [class~="bg-[#E1E9F7]"]:hover,
+  [class~="bg-[#CCD7E8]"]:hover,
+  [class~="bg-[#CAD6E9]"]:hover {
+    background-color: #243451 !important;
+    color: #FFFFFF !important;
+  }
   [class~="text-[#172235]"] { color: #F1F5FB !important; }
   [class~="text-[#39475C]"] { color: #B8C4D8 !important; }
   [class~="text-[#546174]"] { color: #8A9BB6 !important; }
@@ -516,8 +529,12 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   [class~="text-[#8B5100]"] { color: #E5B85C !important; }
   [class*="border-[#172235]"] { border-color: rgba(226, 234, 248, 0.12) !important; }
   [class*="divide-[#172235]"] > :not([hidden]) ~ :not([hidden]) { border-color: rgba(226, 234, 248, 0.08) !important; }
-  [class~="bg-[#172235]"] { background-color: #F1F5FB !important; color: #0B101B !important; }
-  [class~="bg-[#172235]"]:hover { background-color: #DCE6F7 !important; }
+  [class~="bg-[#172235]"] {
+    background-color: #2563EB !important;
+    color: #F8FAFC !important;
+    border-color: rgba(108, 166, 255, 0.35) !important;
+  }
+  [class~="bg-[#172235]"]:hover { background-color: #3B78F5 !important; }
 
   :is(input, select, textarea):not([type=checkbox]) {
     background-color: #0E1522 !important;
@@ -641,6 +658,7 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   }
   [class*="bg-[#FFFFFF]/"] { background-color: rgba(17, 25, 39, 0.92) !important; }
   .workspace-sidebar { background: #101724; border-right-color: rgba(226, 234, 248, 0.10); }
+  .workspace-sidebar > div:first-child span { color: #F1F5FB !important; }
   .workspace-sidebar select { background: #162033; border-color: rgba(226, 234, 248, 0.16); color: #F1F5FB; }
   .workspace nav button[aria-current] { background: #1A2740; color: #8AB8FF; box-shadow: inset 3px 0 #6CA6FF; }
   .workspace nav button[aria-current] svg { color: #6CA6FF; }
