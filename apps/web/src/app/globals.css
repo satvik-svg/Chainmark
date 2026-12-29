@@ -659,6 +659,19 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   [class*="bg-[#FFFFFF]/"] { background-color: rgba(17, 25, 39, 0.92) !important; }
   .workspace-sidebar { background: #101724; border-right-color: rgba(226, 234, 248, 0.10); }
   .workspace-sidebar > div:first-child span { color: #F1F5FB !important; }
+  .workspace-sidebar nav button:not([aria-current]):hover,
+  .workspace-sidebar > div:last-child button:not([aria-current]):hover,
+  [class*="hover:bg-[#F1F4F8]"]:hover {
+    background-color: #182338 !important;
+    color: #F1F5FB !important;
+  }
+  [class*="hover:bg-[#DFE8F6]"]:hover,
+  [class*="hover:bg-[#E1E9F7]"]:hover,
+  [class*="hover:bg-[#CCD7E8]"]:hover,
+  [class*="hover:bg-[#CAD6E9]"]:hover {
+    background-color: #21304C !important;
+    color: #F1F5FB !important;
+  }
   .workspace-sidebar select { background: #162033; border-color: rgba(226, 234, 248, 0.16); color: #F1F5FB; }
   .workspace nav button[aria-current] { background: #1A2740; color: #8AB8FF; box-shadow: inset 3px 0 #6CA6FF; }
   .workspace nav button[aria-current] svg { color: #6CA6FF; }

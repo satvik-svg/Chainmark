@@ -619,7 +619,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
-            {!supplier && !viewer && (nav === "overview" || nav === "vendors" || nav === "directory") && (
+            {!supplier && !viewer && (nav === "overview" || nav === "directory") && (
               <button
                 onClick={() => { setNav("vendors"); setVendorModalTrigger((n) => n + 1); }}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#172235] px-3.5 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
