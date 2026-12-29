@@ -34,14 +34,15 @@ Organisations that rely on external software and service providers typically ass
 
 ### 3. Document Vault, Trust Centre Importer, and AI Mapping
 * **Evidence Upload and Malware Screening:** Upload PDF, text, or Markdown compliance documents with byte level signature screening (EICAR detection plus optional ClamAV streaming), HTML/SVG rejection, expiry tracking, and raw file downloads.
-* **Public Trust Centre Importer:** Pull structured certifications, data residency regions, sub processor disclosures, and AI training posture from public vendor trust pages with SSRF protection.
-* **Cited AI Mapping:** Indexes clean documents into PostgreSQL (`pgvector`) and populates the client's private answer layer with verbatim quotes, page numbers, and sentence scoped date extraction for past events and certificate expiries.
-* **AI Executive Summary and Review Findings:** Generates structured gap analyses, contradiction summaries, and analyst feedback tracking controlled by an organisation level AI toggle.
+* **Public Trust Centre Importer:** Pull structured certifications, data residency regions, sub processor disclosures, and AI training posture from public vendor trust pages. Only the vendor itself, or the client that owns a private vendor record, can run an import. Fetches go through an SSRF safe client that re-checks every resolved address and every redirect.
+* **Cited Evidence Mapping:** Indexes clean documents into PostgreSQL (`pgvector`) and fills the client's private answer layer with suggested answers backed by verbatim quotes, page numbers, and sentence scoped date extraction for past events and certificate expiries. Matching is keyword and rule based today; every suggestion is marked unverified until an analyst confirms it.
+* **Executive Summary and Review Findings:** Generates structured gap analyses and contradiction summaries from the mapped answers, with analyst feedback tracking, controlled by an organisation level AI toggle.
 
 ### 4. Live Outside In Domain Scanner and Contradiction Detection
 * **Pure Go Scanner:** Inspects TLS certificate validity and expiry, HTTP security headers (HSTS, CSP, frame and content type protections), DNS email authentication (SPF, DMARC, CAA), and exposed administrative ports with SSRF guards blocking private and loopback ranges.
 * **Automatic Contradiction Flags:** Cross checks live scan results against questionnaire answers and surfaces contradictions automatically (for example, when a supplier claims DMARC enforcement while live DNS records show none).
 * **Public Quick Scan:** Available directly on the landing page with rate limiting for instant domain checks.
+* **Scheduled Re-scans:** Assets are scanned on demand, and any asset not scanned for 7 days is re-scanned automatically: hourly by the Asynq worker when Redis is configured, or by calling `/api/v1/internal/cron/scan-assets` with `Authorization: Bearer $CRON_SECRET` (for example from Vercel Cron) in serverless mode.
 
 ### 5. Daily Assurance Workflows and Executive Approvals
 * **Action Centre:** Unified inbox showing open remediations, incoming network requests, org scoped emerging threats, pending merge requests, and documents expiring within 30 days.
@@ -61,8 +62,10 @@ Organisations that rely on external software and service providers typically ass
 * **Immutable Audit Trail:** Every security relevant mutation is logged to an append only PostgreSQL table protected by a database trigger that blocks updates and deletes, with CSV export neutralized against spreadsheet formula injection.
 
 ### 8. Integrations and Security Controls
-* **Slack, Jira, and Webhooks:** Configure SSRF validated Slack alerts, Jira issue creation with secret authenticated inbound webhooks, and HMAC SHA256 signed outbound procurement webhooks.
-* **Authentication and RBAC:** Argon2id password hashing, HTTP only cookie sessions (`cm_session`), per email login rate limiting, TOTP MFA setup and verification, multi organisation switching, scoped API keys, and enforced team roles (`owner`, `admin`, `analyst`, `viewer`).
+* **Slack, Jira, and Webhooks:** Configure SSRF validated Slack alerts (webhook URLs are stored encrypted), Jira issue creation with a per organisation inbound webhook secret, and HMAC SHA256 signed outbound procurement webhooks. Integration and webhook settings are admin only.
+* **Authentication and RBAC:** Argon2id password hashing, a password policy that rejects common and account derived passwords, HTTP only cookie sessions (`cm_session`), login rate limiting, email verification and password reset links, TOTP MFA enforced at sign in with replay protection, multi organisation switching, and enforced team roles (`owner`, `admin`, `analyst`, `viewer`).
+* **API Keys:** Each key carries a role (`admin`, `analyst`, or `viewer`) that can never exceed its creator's, is capped at the creator's current role, and stops working when the creator leaves the organisation. Keys cannot manage keys, MFA, or organisations.
+* **Supplier Merges:** Duplicate supplier records merge only with consent from the organisation being merged into (or, for a claimed duplicate, from the duplicate itself). A client's merge moves only that client's own connection.
 
 ## Architecture Overview
 
@@ -88,7 +91,7 @@ NeonDB (PostgreSQL 18 + pgvector + Append Only Audit Trigger)
 | Layer | Technology |
 | :--- | :--- |
 | Frontend | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS v4, React Flow, Lucide Icons |
-| Backend API | Go 1.24, Chi Router, pgx v5, Argon2id, AES 256 GCM, TOTP |
+| Backend API | Go 1.25+, Chi Router, pgx v5, Argon2id, AES 256 GCM, TOTP |
 | Background Jobs | Redis and Asynq (with automatic inline execution fallback in serverless mode) |
 | Database | NeonDB (PostgreSQL 18 with `pgvector` extension) |
 | Deployment | Vercel (separate frontend and Go serverless API projects) |
@@ -126,7 +129,7 @@ assets/                   Brand SVG icon
 ## Local Development
 
 ### Prerequisites
-* Go 1.24 or newer
+* Go 1.25 or newer (the Docker image builds with Go 1.26)
 * Node.js 20 or newer with `pnpm`
 * PostgreSQL 16+ with `pgvector` (or a NeonDB connection string)
 * Optional: Docker for local Postgres, Redis, and ClamAV via `infra/docker-compose.yml`
@@ -141,15 +144,31 @@ DATABASE_URL_UNPOOLED="postgres://..."
 APP_ENCRYPTION_KEY="<64-hex-char-aes-256-key>"
 SESSION_SECRET="<64-hex-char-secret>"
 APP_URL="http://localhost:3000"
+# Origins allowed to call the API directly with credentials. The web app proxies
+# /api/v1 same-origin, so list only origins that call the API host itself.
 ALLOWED_ORIGINS="http://localhost:3000"
 
 # Optional external services
 REDIS_URL=""
 CLAMD_ADDR=""
 ANTHROPIC_API_KEY=""
+# Needed to deliver verification, password reset, and invite emails. Without it
+# the links are written to the API log instead.
 RESEND_API_KEY=""
 EMAIL_FROM="alerts@yourdomain.com"
+# Enables /api/v1/internal/cron/{scan-assets,daily-reminders,stuck-watchdog}.
+CRON_SECRET=""
 ```
+
+### Database Migrations
+
+There is no migration runner. Apply the files in `services/backend/internal/db/migrations` in order with `psql`; each is safe to re-run:
+
+```bash
+for f in services/backend/internal/db/migrations/*.sql; do psql "$DATABASE_URL_UNPOOLED" -v ON_ERROR_STOP=1 -f "$f"; done
+```
+
+`004_security_hardening.sql` must be applied before deploying the matching backend. It signs out sessions that never completed MFA and gives existing API keys their creator's role.
 
 ### Run Backend API
 
@@ -167,3 +186,19 @@ BACKEND_API_URL=http://127.0.0.1:8080 pnpm dev
 ```
 
 Open `http://localhost:3000` in your browser.
+
+### Run Tests
+
+```bash
+cd services/backend
+go test ./...                                        # unit tests
+TEST_DATABASE_URL="postgres://..." go test ./...     # plus PostgreSQL integration and security regression tests
+```
+
+Point `TEST_DATABASE_URL` at a disposable database with all migrations applied, never at production.
+
+## Current Limitations
+
+* SSO configuration can be saved, but SAML and OIDC sign in are not implemented yet.
+* Documents are stored in PostgreSQL; the R2 settings are not wired up.
+* Rate limits are kept in memory per instance, so serverless deployments enforce them per instance only.
