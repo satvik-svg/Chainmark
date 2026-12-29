@@ -74,8 +74,27 @@ func (s *Server) handleAddOwnCriticalSupplier(w http.ResponseWriter, r *http.Req
 	if req.Criticality == "" {
 		req.Criticality = "high"
 	}
+	if req.Criticality != "critical" && req.Criticality != "high" && req.Criticality != "medium" && req.Criticality != "low" {
+		writeError(w, http.StatusBadRequest, "criticality must be critical, high, medium, or low")
+		return
+	}
+	if len(req.SupplierName) > 120 || len(req.ServiceDescription) > 300 {
+		writeError(w, http.StatusBadRequest, "supplier_name (<=120) or service_description (<=300) is too long")
+		return
+	}
 
 	supplierID := req.SupplierOrgID
+	if supplierID != "" {
+		// Edges may point at network organisations or at the caller's own private
+		// records, never at another client's private vendor record.
+		var ok bool
+		if !isValidUUID(supplierID) || s.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM organisations WHERE id = $1 AND (is_private_record = FALSE OR private_owner_org_id = $2))
+		`, supplierID, ac.ActiveOrgID).Scan(&ok) != nil || !ok {
+			writeError(w, http.StatusBadRequest, "invalid supplier_org_id")
+			return
+		}
+	}
 	if supplierID == "" && strings.TrimSpace(req.SupplierName) != "" {
 		norm := normalizeOrgName(req.SupplierName)
 		dom := strings.ToLower(strings.TrimSpace(req.SupplierDomain))
@@ -96,6 +115,10 @@ func (s *Server) handleAddOwnCriticalSupplier(w http.ResponseWriter, r *http.Req
 	}
 	if supplierID == "" {
 		writeError(w, http.StatusBadRequest, "supplier_org_id or supplier_name is required")
+		return
+	}
+	if supplierID == ownerOrg {
+		writeError(w, http.StatusBadRequest, "an organisation cannot depend on itself")
 		return
 	}
 
@@ -137,22 +160,33 @@ func (s *Server) handleGetNetworkGraph(w http.ResponseWriter, r *http.Request) {
 	// Combine Client's active connections (hop 1) + declared critical_supplier_edges (hops 1..N)
 	rows, err := s.pool.Query(r.Context(), `
 		WITH RECURSIVE all_edges AS (
-			SELECT client_org_id AS from_id, supplier_org_id AS to_id, criticality, 'Direct Vendor'::text AS label
+			-- Hop 1: the caller's own vendors. Other organisations' vendor lists
+			-- (including their private records) are never traversed. An invite
+			-- that has not been accepted yet is shown but not expanded further.
+			SELECT client_org_id AS from_id, supplier_org_id AS to_id, criticality, 'Direct Vendor'::text AS label,
+			       mode IN ('private_only', 'network_connected') AS expand
 			FROM connections
-			WHERE mode IN ('private_only', 'network_connected', 'network_invited')
+			WHERE client_org_id = $1 AND mode IN ('private_only', 'network_connected', 'network_invited')
 			UNION
-			SELECT org_id AS from_id, supplier_org_id AS to_id, criticality, COALESCE(NULLIF(service_description, ''), 'Critical Sub-Supplier') AS label
-			FROM critical_supplier_edges
+			-- Deeper hops: sub-suppliers each organisation chose to declare, minus
+			-- edges that touch someone else's private vendor record.
+			SELECT e.org_id AS from_id, e.supplier_org_id AS to_id, e.criticality,
+			       COALESCE(NULLIF(e.service_description, ''), 'Critical Sub-Supplier') AS label, TRUE AS expand
+			FROM critical_supplier_edges e
+			JOIN organisations fo ON fo.id = e.org_id
+			JOIN organisations so ON so.id = e.supplier_org_id
+			WHERE (fo.is_private_record = FALSE OR fo.private_owner_org_id = $1)
+			  AND (so.is_private_record = FALSE OR so.private_owner_org_id = $1)
 		),
-		walk(from_id, to_id, criticality, label, hop, path) AS (
-			SELECT e.from_id, e.to_id, e.criticality, e.label, 1, ARRAY[e.from_id, e.to_id]
+		walk(from_id, to_id, criticality, label, hop, path, expand) AS (
+			SELECT e.from_id, e.to_id, e.criticality, e.label, 1, ARRAY[e.from_id, e.to_id], e.expand
 			FROM all_edges e
 			WHERE e.from_id = $1
 			UNION ALL
-			SELECT e.from_id, e.to_id, e.criticality, e.label, w.hop + 1, w.path || e.to_id
+			SELECT e.from_id, e.to_id, e.criticality, e.label, w.hop + 1, w.path || e.to_id, e.expand
 			FROM all_edges e
 			JOIN walk w ON e.from_id = w.to_id
-			WHERE w.hop < $2 AND NOT (e.to_id = ANY(w.path))
+			WHERE w.expand AND w.hop < $2 AND NOT (e.to_id = ANY(w.path))
 		)
 		SELECT DISTINCT w.from_id, fo.name, w.to_id, to2.name, COALESCE(to2.primary_domain, ''), w.criticality, w.label, w.hop
 		FROM walk w
@@ -236,6 +270,10 @@ func (s *Server) handleListExternalAssets(w http.ResponseWriter, r *http.Request
 	if supplierID == "" {
 		supplierID = ac.ActiveOrgID
 	}
+	if !s.supplierAccess(r.Context(), ac.ActiveOrgID, supplierID, true) {
+		writeError(w, http.StatusForbidden, "you can only list assets of your own organisation, your private vendor records, or suppliers you are connected to")
+		return
+	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT id, asset_type, value, status, discovery_status, created_at
 		FROM external_assets WHERE supplier_org_id = $1 ORDER BY created_at DESC
@@ -271,6 +309,16 @@ func (s *Server) handleAddExternalAsset(w http.ResponseWriter, r *http.Request) 
 	if targetOrg == "" {
 		targetOrg = ac.ActiveOrgID
 	}
+	// Assets are shared evidence about an organisation, so only the organisation
+	// itself or the owner of a private vendor record may declare them.
+	if !s.supplierAccess(r.Context(), ac.ActiveOrgID, targetOrg, false) {
+		writeError(w, http.StatusForbidden, "you can only add assets to your own organisation or your private vendor records")
+		return
+	}
+	if req.ScanNow && !s.checkRateLimit("scan:"+ac.ActiveOrgID, 30, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "scan limit reached; please try again later")
+		return
+	}
 	host, _, err := scanner.ValidatePublicHost(r.Context(), req.Value)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -299,10 +347,20 @@ func (s *Server) handleAddExternalAsset(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleScanExternalAssetNow(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	assetID := chi.URLParam(r, "id")
-	var domain string
-	if err := s.pool.QueryRow(r.Context(), `SELECT value FROM external_assets WHERE id = $1`, assetID).Scan(&domain); err != nil {
+	if !isValidUUID(assetID) {
+		writeError(w, http.StatusBadRequest, "invalid asset id")
+		return
+	}
+	var domain, ownerOrg string
+	if err := s.pool.QueryRow(r.Context(), `SELECT value, supplier_org_id FROM external_assets WHERE id = $1 AND status = 'active'`, assetID).Scan(&domain, &ownerOrg); err != nil ||
+		!s.supplierAccess(r.Context(), ac.ActiveOrgID, ownerOrg, true) {
 		writeError(w, http.StatusNotFound, "external asset not found")
+		return
+	}
+	if !s.checkRateLimit("scan:"+ac.ActiveOrgID, 30, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "scan limit reached; please try again later")
 		return
 	}
 	summary, err := scanner.ScanDomain(r.Context(), domain)
@@ -590,6 +648,10 @@ func (s *Server) handleListCommunities(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleJoinCommunity(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid community id")
+		return
+	}
 	_, err := s.pool.Exec(r.Context(), `INSERT INTO community_members (community_id, org_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`, id, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
@@ -598,8 +660,22 @@ func (s *Server) handleJoinCommunity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"joined": true})
 }
 
+func (s *Server) isCommunityMember(r *http.Request, communityID, orgID string) bool {
+	if !isValidUUID(communityID) {
+		return false
+	}
+	var ok bool
+	_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $2)`, communityID, orgID).Scan(&ok)
+	return ok
+}
+
 func (s *Server) handleListCommunityPosts(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.isCommunityMember(r, id, ac.ActiveOrgID) {
+		writeError(w, http.StatusForbidden, "join this community to read its posts")
+		return
+	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT p.id, o.name, COALESCE(u.full_name, 'Member'), p.title, p.body, p.created_at
 		FROM community_posts p
@@ -630,8 +706,12 @@ func (s *Server) handleCreateCommunityPost(w http.ResponseWriter, r *http.Reques
 		Title string `json:"title"`
 		Body  string `json:"body"`
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
-		writeError(w, http.StatusBadRequest, "title and body are required")
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" || len(req.Title) > 200 || len(req.Body) > 10000 {
+		writeError(w, http.StatusBadRequest, "title (1-200 characters) and body (up to 10,000) are required")
+		return
+	}
+	if !s.isCommunityMember(r, id, ac.ActiveOrgID) {
+		writeError(w, http.StatusForbidden, "join this community before posting")
 		return
 	}
 	var pid string
@@ -690,6 +770,23 @@ func (s *Server) handleRequestReviewSharing(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if !isValidUUID(req.CommunityID) || !isValidUUID(req.SupplierOrgID) || !isValidUUID(req.OwnerClientOrg) || req.OwnerClientOrg == ac.ActiveOrgID {
+		writeError(w, http.StatusBadRequest, "community_id, supplier_org_id and another member's owner_client_org_id are required")
+		return
+	}
+	// Both clients must share the community, the supplier must be a network
+	// organisation, and the owner must actually have reviewed it.
+	var eligible bool
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $2)
+		   AND EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $3)
+		   AND EXISTS(SELECT 1 FROM organisations WHERE id = $4 AND is_private_record = FALSE)
+		   AND EXISTS(SELECT 1 FROM connections WHERE client_org_id = $3 AND supplier_org_id = $4)
+	`, req.CommunityID, ac.ActiveOrgID, req.OwnerClientOrg, req.SupplierOrgID).Scan(&eligible)
+	if !eligible {
+		writeError(w, http.StatusForbidden, "review sharing can only be requested between members of the same community about a network supplier the other member assesses")
+		return
+	}
 	var id string
 	err := s.pool.QueryRow(r.Context(), `
 		INSERT INTO review_sharing_grants (community_id, supplier_org_id, owner_client_org_id, recipient_client_org_id, status)
@@ -712,9 +809,21 @@ func (s *Server) handleUpdateReviewSharingGrant(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	_, err := s.pool.Exec(r.Context(), `UPDATE review_sharing_grants SET status = $1 WHERE id = $2 AND owner_client_org_id = $3`, req.Status, id, ac.ActiveOrgID)
+	if req.Status != "approved" && req.Status != "revoked" {
+		writeError(w, http.StatusBadRequest, "status must be approved or revoked")
+		return
+	}
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid grant id")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `UPDATE review_sharing_grants SET status = $1 WHERE id = $2 AND owner_client_org_id = $3`, req.Status, id, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "grant not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Status})

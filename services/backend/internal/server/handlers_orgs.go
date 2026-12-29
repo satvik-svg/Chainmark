@@ -701,12 +701,32 @@ func (s *Server) handleUpgradePrivateToNetwork(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "network_supplier_org_id is required")
 		return
 	}
-	_, err := s.pool.Exec(r.Context(), `
+	if !isValidUUID(req.NetworkSupplierOrgID) {
+		writeError(w, http.StatusBadRequest, "invalid network_supplier_org_id")
+		return
+	}
+	// The target must be a real network supplier the client could also find and
+	// invite through the directory (same visibility and block rules).
+	var visible bool
+	if s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 `+visibleListing+`)`, ac.ActiveOrgID, req.NetworkSupplierOrgID).Scan(&visible) != nil || !visible {
+		writeError(w, http.StatusForbidden, "that supplier is not available to connect with")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `
 		UPDATE connections SET supplier_org_id = $1, mode = 'network_invited', invited_at = NOW(), updated_at = NOW()
 		WHERE id = $2 AND client_org_id = $3 AND mode = 'private_only'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM connections c2
+		      WHERE c2.client_org_id = $3 AND c2.supplier_org_id = $1
+		        AND c2.product_id IS NOT DISTINCT FROM connections.product_id
+		  )
 	`, req.NetworkSupplierOrgID, id, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusConflict, "connection is not a private record, or you already have a connection with that supplier")
 		return
 	}
 	s.auditLog(r, "connection.upgraded_to_network", "connection", id, req)
@@ -1017,8 +1037,18 @@ func (s *Server) handleFederatedOverview(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// handleAddFederatedSubEntity links a subsidiary under the active (parent)
+// organisation. Linking exposes the child's vendor and risk counts to the
+// parent, so the caller must be an owner/admin of both organisations.
 func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "manage federated sub-entities") {
+		return
+	}
+	if ac.UserID == "" {
+		writeError(w, http.StatusForbidden, "sub-entities must be linked by a signed-in owner or admin of both organisations")
+		return
+	}
 	var req struct {
 		ChildOrgID string `json:"child_org_id"`
 		Name       string `json:"name"`
@@ -1028,14 +1058,28 @@ func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	childID := req.ChildOrgID
+	childID := strings.TrimSpace(req.ChildOrgID)
+	if childID != "" {
+		if !isValidUUID(childID) || childID == ac.ActiveOrgID {
+			writeError(w, http.StatusBadRequest, "invalid child_org_id")
+			return
+		}
+		if !s.userIsOrgAdmin(r.Context(), ac.UserID, childID) {
+			writeError(w, http.StatusForbidden, "you must be an owner or admin of the organisation you are adding as a sub-entity")
+			return
+		}
+	}
 	if childID == "" && strings.TrimSpace(req.Name) != "" {
+		if len(req.Name) > 120 {
+			writeError(w, http.StatusBadRequest, "name must be 120 characters or fewer")
+			return
+		}
 		norm := normalizeOrgName(req.Name)
 		dom := strings.ToLower(strings.TrimSpace(req.Domain))
 		// First check if the user already belongs to an existing organisation matching this name/domain so rollups aggregate real vendors & risks!
 		_ = s.pool.QueryRow(r.Context(), `
 			SELECT o.id FROM organisations o
-			JOIN org_memberships m ON m.org_id = o.id
+			JOIN org_memberships m ON m.org_id = o.id AND m.role IN ('owner', 'admin')
 			WHERE m.user_id = $1 AND o.id <> $2
 			  AND (o.normalized_name = $3 OR LOWER(o.name) = LOWER($4) OR ($5 <> '' AND LOWER(COALESCE(o.primary_domain,'')) = $5))
 			LIMIT 1

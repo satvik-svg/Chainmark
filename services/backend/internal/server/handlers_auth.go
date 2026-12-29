@@ -347,6 +347,10 @@ func (s *Server) handleSwitchOrg(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "org_id is required")
 		return
 	}
+	if !isValidUUID(req.OrgID) {
+		writeError(w, http.StatusBadRequest, "invalid org_id")
+		return
+	}
 	var exists bool
 	_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM org_memberships WHERE user_id = $1 AND org_id = $2)`, ac.UserID, req.OrgID).Scan(&exists)
 	if !exists {

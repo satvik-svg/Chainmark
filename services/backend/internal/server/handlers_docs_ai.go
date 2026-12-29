@@ -292,8 +292,25 @@ func (s *Server) handleDownloadDocument(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "file_name": fileName, "mime_type": mime, "content": text})
 }
 
+// handleFetchTrustCentre imports a trust centre page. Trust-centre records and
+// the organisation's trust_centre_url are shared with every client of a network
+// supplier, so only the organisation itself, or the client that owns a private
+// vendor record, may (re)point them.
 func (s *Server) handleFetchTrustCentre(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	supplierOrgID := chi.URLParam(r, "orgId")
+	if !isValidUUID(supplierOrgID) {
+		writeError(w, http.StatusBadRequest, "invalid organisation id")
+		return
+	}
+	if !s.supplierAccess(r.Context(), ac.ActiveOrgID, supplierOrgID, false) {
+		writeError(w, http.StatusForbidden, "only the vendor itself, or the client that owns a private vendor record, can import its trust centre")
+		return
+	}
+	if !s.checkRateLimit("tc-fetch:"+ac.ActiveOrgID, 20, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "too many trust centre imports; please try again later")
+		return
+	}
 	var req struct {
 		URL string `json:"url"`
 	}
@@ -310,8 +327,24 @@ func (s *Server) handleFetchTrustCentre(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"url": req.URL, "structured_data": data})
 }
 
+// handleGetTrustCentre returns the latest import for a network organisation, or
+// for a private vendor record owned by the caller. Other clients' private
+// records stay invisible.
 func (s *Server) handleGetTrustCentre(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	supplierOrgID := chi.URLParam(r, "orgId")
+	if !isValidUUID(supplierOrgID) {
+		writeError(w, http.StatusBadRequest, "invalid organisation id")
+		return
+	}
+	var visible bool
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM organisations WHERE id = $1 AND (is_private_record = FALSE OR private_owner_org_id = $2))
+	`, supplierOrgID, ac.ActiveOrgID).Scan(&visible)
+	if !visible {
+		writeJSON(w, http.StatusOK, map[string]any{"found": false})
+		return
+	}
 	var url, access string
 	var raw []byte
 	var ts time.Time
@@ -530,8 +563,15 @@ func (s *Server) handleListAIFindings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"findings": out})
 }
 
+// handleAIFindingFeedback records an analyst's verdict on an AI review finding.
+// Findings are private to the client side of the connection.
 func (s *Server) handleAIFindingFeedback(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	findingID := chi.URLParam(r, "findingId")
+	if !isValidUUID(findingID) {
+		writeError(w, http.StatusBadRequest, "invalid finding id")
+		return
+	}
 	var req struct {
 		Feedback string `json:"feedback"` // accepted, edited, dismissed
 	}
@@ -539,10 +579,23 @@ func (s *Server) handleAIFindingFeedback(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	_, err := s.pool.Exec(r.Context(), `UPDATE ai_review_findings SET analyst_feedback = $1 WHERE id = $2`, req.Feedback, findingID)
+	if req.Feedback != "accepted" && req.Feedback != "edited" && req.Feedback != "dismissed" {
+		writeError(w, http.StatusBadRequest, "feedback must be accepted, edited, or dismissed")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE ai_review_findings f SET analyst_feedback = $1
+		FROM connections c
+		WHERE f.id = $2 AND c.id = f.connection_id AND c.client_org_id = $3
+	`, req.Feedback, findingID, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "finding not found")
+		return
+	}
+	s.auditLog(r, "ai.finding_feedback", "ai_review_finding", findingID, map[string]string{"feedback": req.Feedback})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -520,8 +520,17 @@ func (s *Server) handleUpdateRemediationStatus(w http.ResponseWriter, r *http.Re
 func (s *Server) handlePushRemediationToJira(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid remediation id")
+		return
+	}
+	// Only the client that raised the remediation may push it into its Jira.
 	var title, desc string
-	if err := s.pool.QueryRow(r.Context(), `SELECT title, description FROM remediation_requests WHERE id = $1`, id).Scan(&title, &desc); err != nil {
+	if err := s.pool.QueryRow(r.Context(), `
+		SELECT rr.title, rr.description FROM remediation_requests rr
+		JOIN connections c ON c.id = rr.connection_id
+		WHERE rr.id = $1 AND c.client_org_id = $2
+	`, id, ac.ActiveOrgID).Scan(&title, &desc); err != nil {
 		writeError(w, http.StatusNotFound, "remediation not found")
 		return
 	}
@@ -601,6 +610,18 @@ func (s *Server) handleCreateRisk(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ConnectionID != "" && !isValidUUID(req.ConnectionID) {
 		writeError(w, http.StatusBadRequest, "invalid connection_id")
+		return
+	}
+	if req.ConnectionID != "" {
+		var own bool
+		_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM connections WHERE id = $1 AND client_org_id = $2)`, req.ConnectionID, ac.ActiveOrgID).Scan(&own)
+		if !own {
+			writeError(w, http.StatusNotFound, "connection not found")
+			return
+		}
+	}
+	if len(req.Name) > 200 || len(req.Description) > 5000 || len(req.RiskType) > 60 {
+		writeError(w, http.StatusBadRequest, "name (<=200), description (<=5000) or risk_type (<=60) is too long")
 		return
 	}
 	var id string
