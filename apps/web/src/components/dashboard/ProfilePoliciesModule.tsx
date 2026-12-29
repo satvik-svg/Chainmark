@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Check, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
 const INPUT_CLS =
@@ -10,6 +10,38 @@ const INPUT_CLS =
 const BTN_PRIMARY =
   "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] bg-[#172235] px-4 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98] disabled:opacity-50";
 
+const BTN_SECONDARY =
+  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235] transition-[background-color,transform] duration-150 hover:bg-[#CCD7E8] active:scale-[0.98] disabled:opacity-50";
+
+const DOMAIN_NAMES: Record<string, string> = {
+  A: "Governance",
+  B: "Certifications",
+  C: "Workforce",
+  D: "Identity & Access",
+  E: "Software Security",
+  F: "Network & Encryption",
+  G: "Physical Security",
+  H: "Resilience & Recovery",
+  I: "Sub-processors",
+  J: "Privacy & Data",
+  K: "AI Governance",
+  XA: "Compliance Add-ons",
+  XB: "Ethics & Supply",
+  XC: "Public Sector",
+};
+
+function isControlAnswered(c: any, ans: any): boolean {
+  if (!ans) return false;
+  const v = ans.value || {};
+  if (c.control_type === "at_least" || c.control_type === "at_max") {
+    return v.number !== undefined && v.number !== null && v.number !== "";
+  }
+  if (c.control_type === "multiselect_at_max") {
+    return Array.isArray(v.selected) && v.selected.length > 0;
+  }
+  return typeof v.bool === "boolean";
+}
+
 export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [fw, setFw] = useState<any>(null);
   const [products, setProducts] = useState<any[]>([]);
@@ -17,7 +49,11 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
   const [answerSetId, setAnswerSetId] = useState("");
   const [scoping, setScoping] = useState<Record<string, boolean>>({});
   const [answers, setAnswers] = useState<Record<string, any>>({});
-  const [newProd, setNewProd] = useState({ name: "", category: "SaaS", description: "" });
+  const [newProd, setNewProd] = useState({ name: "", category: "SaaS", description: "", regions: "" });
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [scopingOpen, setScopingOpen] = useState(false);
+  const [activeDomain, setActiveDomain] = useState<string>("ALL");
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [profileError, setProfileError] = useState("");
@@ -29,6 +65,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
     setProfileError("");
     setSaveError("");
     setReadOnly(false);
+    setDirty(false);
     Promise.all([
       apiFetch("/api/v1/framework/active"),
       apiFetch("/api/v1/products"),
@@ -49,6 +86,41 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
     });
     return () => { current = false; };
   }, [selectedProduct, reloadTick]);
+
+  const visibleControls = useMemo(() => {
+    if (!fw?.controls) return [];
+    return fw.controls.filter((c: any) => {
+      const reqScope = c.scoping_rule?.requires_scoping;
+      if (reqScope && scoping[reqScope] === false) return false;
+      if (selectedProduct && !c.product_overridable) return false;
+      return true;
+    });
+  }, [fw, scoping, selectedProduct]);
+
+  const domainGroups = useMemo(() => {
+    const map = new Map<string, { code: string; name: string; controls: any[]; answered: number }>();
+    for (const c of visibleControls) {
+      const domCode = String(c.code || "").split(".")[0] || "Other";
+      if (!map.has(domCode)) {
+        map.set(domCode, {
+          code: domCode,
+          name: c.domain_name || DOMAIN_NAMES[domCode] || `Domain ${domCode}`,
+          controls: [],
+          answered: 0,
+        });
+      }
+      const g = map.get(domCode)!;
+      g.controls.push(c);
+      if (isControlAnswered(c, answers[c.id])) g.answered++;
+    }
+    return Array.from(map.values());
+  }, [visibleControls, answers]);
+
+  const totalAnswered = useMemo(
+    () => visibleControls.filter((c: any) => isControlAnswered(c, answers[c.id])).length,
+    [visibleControls, answers]
+  );
+  const progressPct = visibleControls.length ? Math.round((totalAnswered / visibleControls.length) * 100) : 0;
 
   async function saveScoping(next: Record<string, boolean>) {
     if (!answerSetId || saving || readOnly) return;
@@ -86,6 +158,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
         method: "PUT",
         body: JSON.stringify({ answers: list }),
       });
+      setDirty(false);
       onNotify(`Saved ${res.saved_count} official control answers`);
     } catch (e: any) {
       const msg = e.message || "Save failed. Your edits are still on screen and can be retried.";
@@ -100,8 +173,17 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
     e.preventDefault();
     if (!newProd.name.trim()) return;
     try {
-      await apiFetch("/api/v1/products", { method: "POST", body: JSON.stringify({ ...newProd, hosting_regions:String(new FormData(e.currentTarget).get("regions")||"").split(",").map(v=>v.trim()).filter(Boolean) }) });
-      setNewProd({ name: "", category: "SaaS", description: "" });
+      await apiFetch("/api/v1/products", {
+        method: "POST",
+        body: JSON.stringify({
+          name: newProd.name.trim(),
+          category: newProd.category.trim() || "SaaS",
+          description: newProd.description.trim(),
+          hosting_regions: newProd.regions.split(",").map((v) => v.trim()).filter(Boolean),
+        }),
+      });
+      setNewProd({ name: "", category: "SaaS", description: "", regions: "" });
+      setProductModalOpen(false);
       onNotify("Product added");
       setProducts((await apiFetch("/api/v1/products")).products || []);
     } catch (err: any) {
@@ -109,21 +191,42 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
     }
   }
 
-  if (!fw) return <div className="py-10 text-[14px] text-[#546174]">{profileError || "Loading standardized framework"}</div>;
+  if (!fw) return <div className="py-10 text-[14px] text-[#546174]">{profileError || "Loading security profile"}</div>;
+
+  const activeScopingCount = (fw.scoping_questions || []).filter((sq: any) => (scoping[sq.code] ?? true) === true).length;
+  const groupsToRender =
+    activeDomain === "ALL"
+      ? domainGroups
+      : activeDomain === "UNANSWERED"
+      ? domainGroups
+          .map((g) => ({ ...g, controls: g.controls.filter((c) => !isControlAnswered(c, answers[c.id])) }))
+          .filter((g) => g.controls.length > 0)
+      : domainGroups.filter((g) => g.code === activeDomain);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-20">
+      {/* Header + Completion Progress */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">My security profile</h1>
+          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Security profile</h1>
           <p className="mt-1 text-[14px] text-[#546174]">
-            Framework v{fw.version_tag} · Owned exclusively by your organisation and shared read-only with approved clients
+            Answer once and share read-only with approved clients.
           </p>
         </div>
-        <button disabled={saving || !answerSetId || readOnly} onClick={saveAllAnswers} className={BTN_PRIMARY}>
-          <Check className="h-4 w-4" strokeWidth={1.5} />
-          {saving ? "Saving..." : "Save profile"}
-        </button>
+        <div className="flex items-center gap-3">
+          <div className="text-right">
+            <div className="font-mono text-[13px] font-medium tabular-nums text-[#172235]">
+              {totalAnswered} / {visibleControls.length} answered ({progressPct}%)
+            </div>
+            <div className="mt-1.5 h-1.5 w-36 overflow-hidden rounded-full bg-[#DFE8F6]">
+              <div className="h-full rounded-full bg-[#2456A2] transition-[width] duration-300" style={{ width: `${progressPct}%` }} />
+            </div>
+          </div>
+          <button disabled={saving || !answerSetId || readOnly} onClick={saveAllAnswers} className={BTN_PRIMARY}>
+            <Check className="h-4 w-4" strokeWidth={1.6} />
+            {saving ? "Saving..." : "Save profile"}
+          </button>
+        </div>
       </div>
 
       {saveError && (
@@ -135,13 +238,9 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
         </div>
       )}
 
-      {/* Product Inherit-and-Override Selector */}
-      <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-[14px] font-medium text-[#172235]">Profile layer</div>
-            <div className="text-[12px] text-[#546174]">Products inherit all company answers by default and override only product differences</div>
-          </div>
+      {/* Compact Controls Bar: Profile Layer + Add Product + Scoping Drawer Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <select
             aria-label="Profile layer"
             disabled={saving}
@@ -151,26 +250,33 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
               setAnswers({});
               setScoping({});
               setSaveError("");
+              setActiveDomain("ALL");
               setSelectedProduct(e.target.value);
             }}
             className={INPUT_CLS}
           >
             <option value="">Company-wide master profile</option>
             {products.map((p) => (
-              <option key={p.id} value={p.id}>Product override: {p.name}</option>
+              <option key={p.id} value={p.id}>Product: {p.name}</option>
             ))}
           </select>
+          {!readOnly && (
+            <button type="button" onClick={() => setProductModalOpen(true)} className={BTN_SECONDARY}>
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.6} />
+              Add product
+            </button>
+          )}
         </div>
-        <form onSubmit={addProduct} className="flex flex-wrap gap-2 border-t border-[#172235]/6 pt-3">
-          <input value={newProd.name} onChange={(e) => setNewProd({ ...newProd, name: e.target.value })} placeholder="Add product name (e.g. Payroll Cloud API)" className={`flex-1 ${INPUT_CLS}`} />
-          <input aria-label="Product category" placeholder="Category" value={newProd.category} onChange={e=>setNewProd({...newProd,category:e.target.value})} className={INPUT_CLS}/>
-<input placeholder="Product description" value={newProd.description} onChange={e=>setNewProd({...newProd,description:e.target.value})} className={INPUT_CLS}/>
-<input placeholder="Hosting regions, comma separated" name="regions" className={INPUT_CLS}/>
-<button type="submit" className="inline-flex min-h-9 items-center whitespace-nowrap gap-1.5 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235]">
-            <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Add product
-          </button>
-        </form>
+
+        <button
+          type="button"
+          onClick={() => setScopingOpen((v) => !v)}
+          className={BTN_SECONDARY}
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
+          <span>Scoping ({activeScopingCount}/{fw.scoping_questions?.length || 0} active)</span>
+          {scopingOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </button>
       </div>
 
       {!answerSetId && !readOnly ? (
@@ -182,115 +288,264 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
             </button>
           )}
         </div>
-      ) : <fieldset disabled={saving || readOnly} className="space-y-6">
-      {/* Smart Scoping */}
-      <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-        <div>
-          <div className="text-[15px] font-medium text-[#172235]">Smart scoping</div>
-          <div className="text-[13px] text-[#546174]">Irrelevant control domains are automatically marked out of scope</div>
-        </div>
-        <div className="grid gap-3 md:grid-cols-2">
-          {fw.scoping_questions.map((sq: any) => {
-            const val = scoping[sq.code] ?? true;
-            return (
-              <div key={sq.id} className="flex items-center justify-between gap-4 rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-4">
-                <div>
-                  <div className="text-[13px] font-medium text-[#172235]">{sq.prompt}</div>
-                  <div className="mt-0.5 text-[12px] text-[#546174]">{sq.help_text}</div>
-                </div>
-                <div className="flex shrink-0 gap-1">
-                  {[true, false].map((b) => (
-                    <button
-                      key={String(b)}
-                      onClick={() => saveScoping({ ...scoping, [sq.code]: b })}
-                      className={`h-8 rounded-[6px] px-3 text-[12px] font-medium ${val === b ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#F1F4F8] text-[#546174]"}`}
-                    >
-                      {b ? "Yes" : "No"}
-                    </button>
-                  ))}
-                </div>
+      ) : (
+        <fieldset disabled={saving || readOnly} className="space-y-6">
+          {/* Collapsible Smart Scoping Panel */}
+          {scopingOpen && (
+            <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3">
+              <div className="text-[14px] font-medium text-[#172235]">Turn off domains that do not apply to your business</div>
+              <div className="grid gap-3 md:grid-cols-2">
+                {fw.scoping_questions.map((sq: any) => {
+                  const val = scoping[sq.code] ?? true;
+                  return (
+                    <div key={sq.id} className="flex items-center justify-between gap-4 rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-4">
+                      <div>
+                        <div className="text-[13px] font-medium text-[#172235]">{sq.prompt}</div>
+                        <div className="mt-0.5 text-[12px] text-[#546174]">{sq.help_text}</div>
+                      </div>
+                      <div className="flex shrink-0 gap-1">
+                        {[true, false].map((b) => (
+                          <button
+                            type="button"
+                            key={String(b)}
+                            onClick={() => saveScoping({ ...scoping, [sq.code]: b })}
+                            className={`h-8 rounded-[6px] px-3 text-[12px] font-medium ${val === b ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#F1F4F8] text-[#546174]"}`}
+                          >
+                            {b ? "Yes" : "No"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            );
-          })}
-        </div>
-      </div>
+            </div>
+          )}
 
-      {/* Typed Control Answers */}
-      <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] divide-y divide-[#172235]/6">
-        {fw.controls.map((c: any) => {
-          const reqScope = c.scoping_rule?.requires_scoping;
-          if (reqScope && scoping[reqScope] === false) return null;
-          if (selectedProduct && !c.product_overridable) return null;
-          const cur = answers[c.id] || { value: {}, notes: "" };
-          const updateAns = (patch: any) => setAnswers((prev) => ({ ...prev, [c.id]: { ...cur, ...patch } }));
+          {/* Domain Navigation Pills */}
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveDomain("ALL")}
+              className={`h-8 rounded-[8px] px-3 text-[12px] font-medium transition-colors ${
+                activeDomain === "ALL" ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#F1F4F8] text-[#39475C] hover:bg-[#DFE8F6]"
+              }`}
+            >
+              All ({visibleControls.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveDomain("UNANSWERED")}
+              className={`h-8 rounded-[8px] px-3 text-[12px] font-medium transition-colors ${
+                activeDomain === "UNANSWERED" ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#F1F4F8] text-[#39475C] hover:bg-[#DFE8F6]"
+              }`}
+            >
+              Remaining ({visibleControls.length - totalAnswered})
+            </button>
+            {domainGroups.map((g) => {
+              const complete = g.answered === g.controls.length && g.controls.length > 0;
+              return (
+                <button
+                  type="button"
+                  key={g.code}
+                  onClick={() => setActiveDomain(g.code)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-[8px] px-3 text-[12px] font-medium transition-colors ${
+                    activeDomain === g.code ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#F1F4F8] text-[#39475C] hover:bg-[#DFE8F6]"
+                  }`}
+                >
+                  <span>{g.code} · {g.name}</span>
+                  <span className={`font-mono text-[11px] ${activeDomain === g.code ? "opacity-80" : complete ? "text-[#15604D]" : "text-[#546174]"}`}>
+                    {g.answered}/{g.controls.length}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
 
-          return (
-            <div key={c.id} className="flex flex-wrap items-start justify-between gap-4 p-5">
-              <div className="max-w-2xl">
-                <div className="flex items-center gap-2.5">
-                  <span className="font-mono text-[12px] text-[#2456A2]">{c.code}</span>
-                  <span className="text-[14px] font-medium text-[#172235]">{c.title}</span>
-                  <span className="font-mono text-[11px] text-[#546174]">{c.control_type}</span>
-                  {cur.evidence_verification_status === "verified" && (
-                    <span className="rounded bg-[#15604D]/10 px-1.5 py-0.5 font-mono text-[11px] text-[#15604D]">Verified</span>
-                  )}
-                </div>
-                <p className="mt-1 text-[13px] text-[#39475C]">{c.question_text}</p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {(c.control_type === "yes_compliant" || c.control_type === "no_compliant" || c.control_type === "yes_with_expiry_date" || c.control_type === "yes_with_past_date") && (
-                  <div className="flex gap-1">
-                    {[true, false].map((b) => (
-                      <button
-                        key={String(b)}
-                        onClick={() => updateAns({ value: { ...cur.value, bool: b } })}
-                        className={`h-8 rounded-[6px] px-3 text-[12px] font-medium ${cur.value?.bool === b ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C]"}`}
-                      >
-                        {b ? "Yes" : "No"}
-                      </button>
-                    ))}
+          {/* Grouped Domain Cards */}
+          {groupsToRender.length === 0 ? (
+            <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-10 text-center text-[14px] text-[#546174]">
+              All controls in this view are answered.
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {groupsToRender.map((group) => (
+                <section key={group.code} className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
+                  <div className="flex items-center justify-between border-b border-[#172235]/8 px-5 py-3.5">
+                    <div className="flex items-center gap-2.5">
+                      <span className="font-mono text-[12px] font-semibold text-[#2456A2]">{group.code}</span>
+                      <h2 className="text-[15px] font-semibold text-[#172235]">{group.name}</h2>
+                    </div>
+                    <span className="font-mono text-[12px] tabular-nums text-[#546174]">
+                      {group.answered} / {group.controls.length} answered
+                    </span>
                   </div>
-                )}
 
-                {c.control_type === "yes_with_expiry_date" && (
-                  <input type="date" value={cur.expiry_date || ""} onChange={(e) => updateAns({ expiry_date: e.target.value })} className={INPUT_CLS} />
-                )}
+                  <div className="divide-y divide-[#172235]/6">
+                    {group.controls.map((c: any) => {
+                      const cur = answers[c.id] || { value: {}, notes: "" };
+                      const answered = isControlAnswered(c, cur);
+                      const updateAns = (patch: any) => {
+                        setDirty(true);
+                        setAnswers((prev) => ({ ...prev, [c.id]: { ...cur, ...patch } }));
+                      };
 
-                {c.control_type === "yes_with_past_date" && (
-                  <input type="date" value={cur.performed_date || ""} onChange={(e) => updateAns({ performed_date: e.target.value })} className={INPUT_CLS} />
-                )}
-
-                {(c.control_type === "at_least" || c.control_type === "at_max") && (
-                  <input type="number" value={cur.value?.number ?? ""} onChange={(e) => updateAns({ value: { number: Number(e.target.value) } })} placeholder="Value" className={`w-28 font-mono ${INPUT_CLS}`} />
-                )}
-
-                {c.control_type === "multiselect_at_max" && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {(c.options || []).map((opt: string) => {
-                      const sel: string[] = cur.value?.selected || [];
-                      const active = sel.includes(opt);
                       return (
-                        <button
-                          key={opt}
-                          onClick={() => {
-                            const next = active ? sel.filter((x) => x !== opt) : [...sel, opt];
-                            updateAns({ value: { selected: next } });
-                          }}
-                          className={`h-7 rounded-[6px] px-2.5 font-mono text-[11px] font-medium ${active ? "bg-[#2456A2] text-white" : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C]"}`}
-                        >
-                          {opt}
-                        </button>
+                        <div key={c.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+                          <div className="max-w-2xl">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${answered ? "bg-[#4CC38A]" : "bg-[#546174]/35"}`}
+                                title={answered ? "Answered" : "Not answered yet"}
+                              />
+                              <span className="font-mono text-[12px] text-[#2456A2]">{c.code}</span>
+                              <span className="text-[14px] font-medium text-[#172235]">{c.title}</span>
+                              {cur.evidence_verification_status === "verified" && (
+                                <span className="rounded bg-[#15604D]/10 px-1.5 py-0.5 font-mono text-[11px] text-[#15604D]">Verified</span>
+                              )}
+                            </div>
+                            <p className="mt-1 pl-4 text-[13px] leading-[1.55] text-[#39475C]">{c.question_text}</p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2.5 pl-4 sm:pl-0">
+                            {(c.control_type === "yes_compliant" || c.control_type === "no_compliant" || c.control_type === "yes_with_expiry_date" || c.control_type === "yes_with_past_date") && (
+                              <div className="flex gap-1">
+                                {[true, false].map((b) => (
+                                  <button
+                                    type="button"
+                                    key={String(b)}
+                                    onClick={() => updateAns({ value: { ...cur.value, bool: b } })}
+                                    className={`h-9 min-w-[52px] rounded-[8px] px-3 text-[13px] font-medium transition-colors ${
+                                      cur.value?.bool === b ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C] hover:bg-[#DFE8F6]"
+                                    }`}
+                                  >
+                                    {b ? "Yes" : "No"}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            {c.control_type === "yes_with_expiry_date" && (
+                              <label className="flex items-center gap-2 text-[12px] text-[#546174]">
+                                <span>Valid until</span>
+                                <input type="date" value={cur.expiry_date || ""} onChange={(e) => updateAns({ expiry_date: e.target.value })} className={INPUT_CLS} />
+                              </label>
+                            )}
+
+                            {c.control_type === "yes_with_past_date" && (
+                              <label className="flex items-center gap-2 text-[12px] text-[#546174]">
+                                <span>Last completed</span>
+                                <input type="date" value={cur.performed_date || ""} onChange={(e) => updateAns({ performed_date: e.target.value })} className={INPUT_CLS} />
+                              </label>
+                            )}
+
+                            {(c.control_type === "at_least" || c.control_type === "at_max") && (
+                              <input
+                                type="number"
+                                value={cur.value?.number ?? ""}
+                                onChange={(e) => updateAns({ value: { number: Number(e.target.value) } })}
+                                placeholder="Enter number"
+                                className={`w-32 font-mono ${INPUT_CLS}`}
+                              />
+                            )}
+
+                            {c.control_type === "multiselect_at_max" && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {(c.options || []).map((opt: string) => {
+                                  const sel: string[] = cur.value?.selected || [];
+                                  const active = sel.includes(opt);
+                                  return (
+                                    <button
+                                      type="button"
+                                      key={opt}
+                                      onClick={() => {
+                                        const next = active ? sel.filter((x) => x !== opt) : [...sel, opt];
+                                        updateAns({ value: { selected: next } });
+                                      }}
+                                      className={`h-8 rounded-[7px] px-3 font-mono text-[12px] font-medium transition-colors ${
+                                        active ? "bg-[#2456A2] text-white" : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C] hover:bg-[#DFE8F6]"
+                                      }`}
+                                    >
+                                      {opt}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       );
                     })}
                   </div>
-                )}
-              </div>
+                </section>
+              ))}
             </div>
-          );
-        })}
-      </div>
-      </fieldset>}
+          )}
+        </fieldset>
+      )}
+
+      {/* Sticky Save Bar when unsaved edits exist */}
+      {dirty && !readOnly && (
+        <div className="fixed right-6 bottom-6 z-30 flex items-center gap-4 rounded-[12px] border border-[#2456A2]/35 bg-[#FFFFFF] px-4 py-3 shadow-[0_14px_36px_rgba(0,0,0,0.35)]">
+          <span className="text-[13px] font-medium text-[#172235]">You have unsaved profile changes</span>
+          <button type="button" disabled={saving} onClick={saveAllAnswers} className={BTN_PRIMARY}>
+            <Check className="h-4 w-4" strokeWidth={1.6} />
+            {saving ? "Saving..." : "Save profile"}
+          </button>
+        </div>
+      )}
+
+      {/* Add Product Modal */}
+      {productModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setProductModalOpen(false)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="vendor-modal relative z-10 w-full max-w-[460px] rounded-[16px] border border-[#172235]/12 bg-[#FFFFFF] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.45)]"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Add product</h2>
+                <p className="mt-1 text-[13px] text-[#546174]">Products inherit company answers and override only product differences.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProductModalOpen(false)}
+                aria-label="Close modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
+              >
+                <X className="h-4 w-4" strokeWidth={1.6} />
+              </button>
+            </div>
+
+            <form onSubmit={addProduct} className="mt-5 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Product name</label>
+                <input required autoFocus maxLength={120} value={newProd.name} onChange={(e) => setNewProd({ ...newProd, name: e.target.value })} placeholder="e.g. Payroll Cloud API" className={`h-10 w-full ${INPUT_CLS}`} />
+              </div>
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Category</label>
+                  <input value={newProd.category} onChange={(e) => setNewProd({ ...newProd, category: e.target.value })} placeholder="SaaS" className={`h-10 w-full ${INPUT_CLS}`} />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Hosting regions</label>
+                  <input value={newProd.regions} onChange={(e) => setNewProd({ ...newProd, regions: e.target.value })} placeholder="EU, UK, US" className={`h-10 w-full ${INPUT_CLS}`} />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Description</label>
+                <input value={newProd.description} onChange={(e) => setNewProd({ ...newProd, description: e.target.value })} placeholder="Brief product summary" className={`h-10 w-full ${INPUT_CLS}`} />
+              </div>
+              <div className="flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
+                <button type="button" onClick={() => setProductModalOpen(false)} className={BTN_SECONDARY}>Cancel</button>
+                <button type="submit" className={BTN_PRIMARY}>Add product</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
