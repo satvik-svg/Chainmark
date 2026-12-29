@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -383,6 +384,78 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+var roleRanks = map[string]int{"viewer": 0, "analyst": 1, "admin": 2, "owner": 3}
+
+// roleRank orders membership roles; unknown roles rank below viewer.
+func roleRank(role string) int {
+	if rank, ok := roleRanks[role]; ok {
+		return rank
+	}
+	return -1
+}
+
+func isAdminRole(role string) bool {
+	return role == "owner" || role == "admin"
+}
+
+// minRole returns the less privileged of two roles. Owner is capped at admin,
+// because an API key never holds ownership.
+func minRole(a, b string) string {
+	if a == "owner" {
+		a = "admin"
+	}
+	if b == "owner" {
+		b = "admin"
+	}
+	if roleRank(a) <= roleRank(b) {
+		return a
+	}
+	return b
+}
+
+// requireAdmin writes a 403 and returns false unless the caller is an owner or
+// admin of the active organisation.
+func requireAdmin(w http.ResponseWriter, ac *AuthContext, action string) bool {
+	if ac != nil && isAdminRole(ac.OrgRole) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "only organisation owners or admins can "+action)
+	return false
+}
+
+// userIsOrgAdmin reports whether a person (not an API key) is an owner or admin of orgID.
+func (s *Server) userIsOrgAdmin(ctx context.Context, userID, orgID string) bool {
+	if userID == "" || !isValidUUID(orgID) {
+		return false
+	}
+	var ok bool
+	_ = s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM org_memberships WHERE user_id = $1 AND org_id = $2 AND role IN ('owner', 'admin'))
+	`, userID, orgID).Scan(&ok)
+	return ok
+}
+
+// supplierAccess reports whether the active organisation may act on supplierOrgID's
+// outside-in data: its own org, a private vendor record it owns, or (when
+// allowConnected) a supplier it has an active connection with.
+func (s *Server) supplierAccess(ctx context.Context, activeOrgID, supplierOrgID string, allowConnected bool) bool {
+	if supplierOrgID == activeOrgID {
+		return true
+	}
+	if !isValidUUID(supplierOrgID) {
+		return false
+	}
+	var ok bool
+	_ = s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM organisations WHERE id = $1 AND is_private_record = TRUE AND private_owner_org_id = $2)
+		    OR ($3 AND EXISTS(
+		        SELECT 1 FROM connections
+		        WHERE client_org_id = $2 AND supplier_org_id = $1
+		          AND mode IN ('private_only', 'network_invited', 'network_connected')))
+	`, supplierOrgID, activeOrgID, allowConnected).Scan(&ok)
+	return ok
+}
+
 func writeServerError(w http.ResponseWriter, err error, publicMsg string) {
 	if err != nil {
 		slog.Error("api error", "public_msg", publicMsg, "err", err)
@@ -405,6 +478,16 @@ func isValidEmail(raw string) bool {
 		return false
 	}
 	return emailSafeRe.MatchString(s)
+}
+
+// clientIP returns the caller's address without its port. RealIP middleware has
+// already applied X-Forwarded-For / X-Real-IP, so behind an untrusted proxy this
+// value can be spoofed; use it only for coarse abuse limits.
+func clientIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func isValidUUID(raw string) bool {
