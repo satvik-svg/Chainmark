@@ -41,9 +41,9 @@ export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Risk register</h1>
+        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Risks</h1>
         <p className="mt-1 text-[14px] text-[#546174]">
-          Score unmitigated vendor gaps by likelihood and impact, assign owners, and track closure
+          Track open vendor risks and closure status.
         </p>
       </div>
 
@@ -214,9 +214,9 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Supply chain map</h1>
+        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Supply map</h1>
         <p className="mt-1 text-[14px] text-[#546174]">
-          Recursive multi-hop graph across third, fourth, and fifth-party dependencies
+          Direct vendors and shared upstream dependencies.
         </p>
       </div>
 
@@ -309,9 +309,9 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Emerging threats</h1>
+        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Threats</h1>
         <p className="mt-1 text-[14px] text-[#546174]">
-          Broadcast major incidents or CVEs; suppliers report status once for every connected client
+          Alert connected suppliers and track incident responses.
         </p>
       </div>
 

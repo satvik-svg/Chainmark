@@ -64,6 +64,8 @@ export default function DashboardPage() {
   const [toast, setToast] = useState("");
   const [newOrgOpen, setNewOrgOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState("");
+  const [newOrgDomain, setNewOrgDomain] = useState("");
+  const [newOrgType, setNewOrgType] = useState<"both" | "client" | "supplier">("both");
   const [seeding, setSeeding] = useState(false);
 
   useEffect(() => { setToast(""); }, [nav, selling]);
@@ -133,8 +135,13 @@ export default function DashboardPage() {
   async function createOrg(e: React.FormEvent) {
     e.preventDefault();
     if (!newOrgName.trim()) return;
-    const res = await apiFetch("/api/v1/orgs", { method: "POST", body: JSON.stringify({ name: newOrgName.trim(), org_type: "both" }) });
+    const res = await apiFetch("/api/v1/orgs", {
+      method: "POST",
+      body: JSON.stringify({ name: newOrgName.trim(), domain: newOrgDomain.trim(), org_type: newOrgType }),
+    });
     setNewOrgName("");
+    setNewOrgDomain("");
+    setNewOrgType("both");
     setNewOrgOpen(false);
     await switchOrg(res.id);
   }
@@ -457,30 +464,17 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                 </div>
 
                 <div className="mt-2 border-t border-[#172235]/8 pt-2">
-                  {!newOrgOpen ? (
-                    <button
-                      type="button"
-                      onClick={() => setNewOrgOpen(true)}
-                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[12px] font-medium text-[#2456A2] hover:bg-[#F1F4F8]"
-                    >
-                      <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
-                      New organisation
-                    </button>
-                  ) : (
-                    <form onSubmit={createOrg} className="flex gap-1.5 pt-1">
-                      <input
-                        autoFocus
-                        maxLength={120}
-                        value={newOrgName}
-                        onChange={(e) => setNewOrgName(e.target.value)}
-                        placeholder="Organisation name"
-                        className="h-8 w-full rounded-[6px] border border-[#172235]/14 bg-[#F8F9FB] px-2 text-[12px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
-                      />
-                      <button type="submit" className="h-8 shrink-0 rounded-[6px] bg-[#172235] px-2.5 text-[12px] font-medium text-white">
-                        Add
-                      </button>
-                    </form>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwitcherOpen(false);
+                      setNewOrgOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-[13px] font-medium text-[#2456A2] hover:bg-[#F1F4F8]"
+                  >
+                    <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
+                    New organisation
+                  </button>
                 </div>
               </div>
             </>
@@ -624,20 +618,15 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           </div>
 
           <div className="flex shrink-0 items-center gap-3">
-            <div className="hidden sm:block">
-              <StatusIndicator
-                status="Compliant"
-                label={session.active_org?.ai_enabled ? "AI ready" : "AI off"}
-                mono
-              />
-            </div>
-            {!supplier&&!viewer&&<button
-              onClick={() => { setNav("vendors"); setVendorModalTrigger((n) => n + 1); }}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#172235] px-3 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
-            >
-              <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Add vendor
-            </button>}
+            {!supplier && !viewer && (nav === "overview" || nav === "vendors" || nav === "directory") && (
+              <button
+                onClick={() => { setNav("vendors"); setVendorModalTrigger((n) => n + 1); }}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#172235] px-3.5 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={1.6} />
+                Add vendor
+              </button>
+            )}
           </div>
         </header>
 
@@ -937,6 +926,96 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
         </main>
         </div>
       </div>
+
+      {/* Create Organisation Modal */}
+      {newOrgOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setNewOrgOpen(false)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="vendor-modal relative z-10 w-full max-w-[460px] rounded-[16px] border border-[#172235]/12 bg-[#FFFFFF] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.45)]"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Create organisation</h2>
+                <p className="mt-1 text-[13px] text-[#546174]">Set up a new workspace and switch into it immediately.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewOrgOpen(false)}
+                aria-label="Close modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
+              >
+                <X className="h-4 w-4" strokeWidth={1.6} />
+              </button>
+            </div>
+
+            <form onSubmit={createOrg} className="mt-5 space-y-4">
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Organisation name</label>
+                <input
+                  required
+                  autoFocus
+                  maxLength={120}
+                  value={newOrgName}
+                  onChange={(e) => setNewOrgName(e.target.value)}
+                  placeholder="e.g. Meridian Bank"
+                  className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Primary domain (optional)</label>
+                <input
+                  value={newOrgDomain}
+                  onChange={(e) => setNewOrgDomain(e.target.value)}
+                  placeholder="e.g. meridianbank.com"
+                  className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Workspace type</label>
+                <div className="grid grid-cols-3 gap-1.5 rounded-[10px] bg-[#F1F4F8] p-1">
+                  {[
+                    { id: "both", label: "Client & Vendor" },
+                    { id: "client", label: "Client" },
+                    { id: "supplier", label: "Vendor" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNewOrgType(opt.id as any)}
+                      className={`h-8 rounded-[7px] text-[12px] font-medium transition-colors ${
+                        newOrgType === opt.id ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setNewOrgOpen(false)}
+                  className="inline-flex h-9 items-center rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235] hover:bg-[#CCD7E8]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex h-9 items-center rounded-[8px] bg-[#172235] px-4 text-[13px] font-medium text-white hover:bg-[#304663]"
+                >
+                  Create organisation
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

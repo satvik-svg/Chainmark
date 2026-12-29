@@ -49,9 +49,9 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
     <div className="space-y-8">
       <div className="space-y-4">
         <div>
-          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Communities & federation</h1>
+          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Communities</h1>
           <p className="mt-1 text-[14px] text-[#546174]">
-            Sector cohorts for sharing peer risk signals and parent/sub-entity supplier rollups
+            Peer cohorts and subsidiary rollups.
           </p>
         </div>
 
@@ -215,9 +215,9 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
     <div className="space-y-8">
       <div className="space-y-4">
         <div>
-          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Insights & audit trail</h1>
+          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Insights & audit</h1>
           <p className="mt-1 text-[14px] text-[#546174]">
-            Query any standardized control across every supplier and export the append-only compliance log
+            Search vendor controls and export audit history.
           </p>
         </div>
 
@@ -286,8 +286,8 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
       <div className="space-y-4 border-t border-[#172235]/8 pt-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-[20px] font-medium text-[#172235]">Append-only audit trail</h2>
-            <p className="mt-0.5 text-[13px] text-[#546174]">Protected by a PostgreSQL database trigger rejecting updates and deletes</p>
+            <h2 className="text-[20px] font-medium text-[#172235]">Audit log</h2>
+            <p className="mt-0.5 text-[13px] text-[#546174]">Timestamped history of workspace activity.</p>
           </div>
           <a href="/api/v1/audit-logs/export.csv" className={BTN_SECONDARY}>
             <Download className="h-3.5 w-3.5" strokeWidth={1.5} />

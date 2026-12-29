@@ -699,7 +699,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
               <div>
                 <div className="text-[15px] font-medium text-[#172235]">Upload private evidence</div>
                 <p className="mt-1 text-[13px] text-[#546174]">
-                  Scanned for malware (ClamAV + EICAR signature guard) and indexed into pgvector for page-cited extraction
+                  Upload PDF or text reports to extract answers automatically.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -1120,9 +1120,9 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
           className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4"
         >
           <div>
-            <div className="text-[15px] font-medium text-[#172235]">Declare fourth-party dependencies for {conn.supplier_name}</div>
+            <div className="text-[15px] font-medium text-[#172235]">Fourth-party dependencies for {conn.supplier_name}</div>
             <p className="mt-1 text-[13px] text-[#546174]">
-              Sub-processors declared here feed the recursive supply chain graph and systemic concentration risk detector.
+              List critical sub-processors this vendor relies on.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
