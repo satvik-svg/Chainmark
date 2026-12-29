@@ -600,8 +600,9 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
 
       {/* Main Content Column */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Bar (56px) */}
-        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#172235]/8 bg-[#FFFFFF]/95 px-4 backdrop-blur sm:px-6 lg:px-8">
+        {/* Top Bar */}
+        <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center border-b border-[#172235]/8 bg-[#FFFFFF]/95 backdrop-blur">
+          <div className="mx-auto flex w-full max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex min-w-0 items-center gap-3">
             <button
               onClick={() => setMobileMenuOpen(true)}
@@ -627,6 +628,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                 Add vendor
               </button>
             )}
+          </div>
           </div>
         </header>
 

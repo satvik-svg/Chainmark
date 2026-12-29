@@ -635,6 +635,11 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
     opacity: 0.5;
   }
   .workspace { background: #0B101B; }
+  .workspace header {
+    background: rgba(11, 16, 27, 0.92) !important;
+    border-bottom-color: rgba(226, 234, 248, 0.10) !important;
+  }
+  [class*="bg-[#FFFFFF]/"] { background-color: rgba(17, 25, 39, 0.92) !important; }
   .workspace-sidebar { background: #101724; border-right-color: rgba(226, 234, 248, 0.10); }
   .workspace-sidebar select { background: #162033; border-color: rgba(226, 234, 248, 0.16); color: #F1F5FB; }
   .workspace nav button[aria-current] { background: #1A2740; color: #8AB8FF; box-shadow: inset 3px 0 #6CA6FF; }
