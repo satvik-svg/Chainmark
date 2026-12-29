@@ -626,10 +626,15 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
 
             <form onSubmit={fetchTC} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
               <div className="text-[15px] font-medium text-[#172235]">Trust centre importer</div>
-              <div className="flex gap-2">
-                <input value={tcURL} onChange={(e) => setTcURL(e.target.value)} placeholder="https://trust.vendor.com" className={`flex-1 ${INPUT_CLS}`} />
-                <button disabled={busy} type="submit" className={BTN_SECONDARY}>Import</button>
-              </div>
+              {/* Only a private vendor record belongs to you; a network vendor maintains its own trust centre link. */}
+              {conn.mode === "private_only" ? (
+                <div className="flex gap-2">
+                  <input value={tcURL} onChange={(e) => setTcURL(e.target.value)} placeholder="https://trust.vendor.com" className={`flex-1 ${INPUT_CLS}`} />
+                  <button disabled={busy} type="submit" className={BTN_SECONDARY}>Import</button>
+                </div>
+              ) : (
+                <p className="text-[13px] text-[#546174]">This vendor manages its own trust centre link on Chainmark. The latest import is shown below.</p>
+              )}
               {trustCentre?.found && (
                 <div className="rounded-[8px] border border-[#172235]/8 bg-[#FFFFFF] p-3 text-[12px] text-[#39475C]">
                   <div className="font-mono text-[#2456A2]">{trustCentre.source_url}</div>
@@ -670,9 +675,13 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                             <button
                               key={fb}
                               onClick={async () => {
-                                await apiFetch(`/api/v1/ai/findings/${f.id}/feedback`, { method: "POST", body: JSON.stringify({ feedback: fb }) });
-                                onNotify(`Feedback recorded: ${fb}`);
-                                await refreshAll();
+                                try {
+                                  await apiFetch(`/api/v1/ai/findings/${f.id}/feedback`, { method: "POST", body: JSON.stringify({ feedback: fb }) });
+                                  onNotify(`Feedback recorded: ${fb}`);
+                                  await refreshAll();
+                                } catch (err: any) {
+                                  onNotify(err.message);
+                                }
                               }}
                               className={`h-6 rounded-[4px] px-2 text-[11px] font-medium ${f.analyst_feedback === fb ? "bg-[#172235] text-white" : "border border-[#172235]/10 text-[#546174] hover:text-[#172235]"}`}
                             >
@@ -722,13 +731,19 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
       {/* TAB 3: GO OUTSIDE-IN SCANNER */}
       {tab === "scanner" && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
-            <input value={newAssetDomain} onChange={(e) => setNewAssetDomain(e.target.value)} placeholder={conn.domain || "Enter public domain"} className={`flex-1 ${INPUT_CLS}`} />
-            <button disabled={busy} onClick={() => scanDomainNow()} className={BTN_PRIMARY}>
-              <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} strokeWidth={1.5} />
-              {busy ? "Scanning..." : "Run live scan"}
-            </button>
-          </div>
+          {conn.mode === "private_only" ? (
+            <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
+              <input value={newAssetDomain} onChange={(e) => setNewAssetDomain(e.target.value)} placeholder={conn.domain || "Enter public domain"} className={`flex-1 ${INPUT_CLS}`} />
+              <button disabled={busy} onClick={() => scanDomainNow()} className={BTN_PRIMARY}>
+                <RefreshCw className={`h-3.5 w-3.5 ${busy ? "animate-spin" : ""}`} strokeWidth={1.5} />
+                {busy ? "Scanning..." : "Run live scan"}
+              </button>
+            </div>
+          ) : (
+            <p className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 text-[13px] text-[#546174]">
+              This vendor declares its own domains. You can re-scan them below; scans also run automatically each week.
+            </p>
+          )}
           <div className="grid gap-4 md:grid-cols-2">
             {scans.map((s, idx) => (
               <div key={idx} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
@@ -739,7 +754,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                   </div>
                   <div className="flex items-center gap-3">
                     <span className={`font-mono text-[24px] font-medium ${gradeTextClass(s.grade)}`}>{s.grade || "-"}</span>
-                    <button onClick={() => scanDomainNow(s.asset_id)} className={BTN_SECONDARY}>Re-scan</button>
+                    <button disabled={busy} onClick={() => scanDomainNow(s.asset_id)} className={BTN_SECONDARY}>Re-scan</button>
                   </div>
                 </div>
                 {s.findings && (

@@ -74,8 +74,27 @@ func (s *Server) handleAddOwnCriticalSupplier(w http.ResponseWriter, r *http.Req
 	if req.Criticality == "" {
 		req.Criticality = "high"
 	}
+	if req.Criticality != "critical" && req.Criticality != "high" && req.Criticality != "medium" && req.Criticality != "low" {
+		writeError(w, http.StatusBadRequest, "criticality must be critical, high, medium, or low")
+		return
+	}
+	if len(req.SupplierName) > 120 || len(req.ServiceDescription) > 300 {
+		writeError(w, http.StatusBadRequest, "supplier_name (<=120) or service_description (<=300) is too long")
+		return
+	}
 
 	supplierID := req.SupplierOrgID
+	if supplierID != "" {
+		// Edges may point at network organisations or at the caller's own private
+		// records, never at another client's private vendor record.
+		var ok bool
+		if !isValidUUID(supplierID) || s.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM organisations WHERE id = $1 AND (is_private_record = FALSE OR private_owner_org_id = $2))
+		`, supplierID, ac.ActiveOrgID).Scan(&ok) != nil || !ok {
+			writeError(w, http.StatusBadRequest, "invalid supplier_org_id")
+			return
+		}
+	}
 	if supplierID == "" && strings.TrimSpace(req.SupplierName) != "" {
 		norm := normalizeOrgName(req.SupplierName)
 		dom := strings.ToLower(strings.TrimSpace(req.SupplierDomain))
@@ -96,6 +115,10 @@ func (s *Server) handleAddOwnCriticalSupplier(w http.ResponseWriter, r *http.Req
 	}
 	if supplierID == "" {
 		writeError(w, http.StatusBadRequest, "supplier_org_id or supplier_name is required")
+		return
+	}
+	if supplierID == ownerOrg {
+		writeError(w, http.StatusBadRequest, "an organisation cannot depend on itself")
 		return
 	}
 
@@ -137,22 +160,33 @@ func (s *Server) handleGetNetworkGraph(w http.ResponseWriter, r *http.Request) {
 	// Combine Client's active connections (hop 1) + declared critical_supplier_edges (hops 1..N)
 	rows, err := s.pool.Query(r.Context(), `
 		WITH RECURSIVE all_edges AS (
-			SELECT client_org_id AS from_id, supplier_org_id AS to_id, criticality, 'Direct Vendor'::text AS label
+			-- Hop 1: the caller's own vendors. Other organisations' vendor lists
+			-- (including their private records) are never traversed. An invite
+			-- that has not been accepted yet is shown but not expanded further.
+			SELECT client_org_id AS from_id, supplier_org_id AS to_id, criticality, 'Direct Vendor'::text AS label,
+			       mode IN ('private_only', 'network_connected') AS expand
 			FROM connections
-			WHERE mode IN ('private_only', 'network_connected', 'network_invited')
+			WHERE client_org_id = $1 AND mode IN ('private_only', 'network_connected', 'network_invited')
 			UNION
-			SELECT org_id AS from_id, supplier_org_id AS to_id, criticality, COALESCE(NULLIF(service_description, ''), 'Critical Sub-Supplier') AS label
-			FROM critical_supplier_edges
+			-- Deeper hops: sub-suppliers each organisation chose to declare, minus
+			-- edges that touch someone else's private vendor record.
+			SELECT e.org_id AS from_id, e.supplier_org_id AS to_id, e.criticality,
+			       COALESCE(NULLIF(e.service_description, ''), 'Critical Sub-Supplier') AS label, TRUE AS expand
+			FROM critical_supplier_edges e
+			JOIN organisations fo ON fo.id = e.org_id
+			JOIN organisations so ON so.id = e.supplier_org_id
+			WHERE (fo.is_private_record = FALSE OR fo.private_owner_org_id = $1)
+			  AND (so.is_private_record = FALSE OR so.private_owner_org_id = $1)
 		),
-		walk(from_id, to_id, criticality, label, hop, path) AS (
-			SELECT e.from_id, e.to_id, e.criticality, e.label, 1, ARRAY[e.from_id, e.to_id]
+		walk(from_id, to_id, criticality, label, hop, path, expand) AS (
+			SELECT e.from_id, e.to_id, e.criticality, e.label, 1, ARRAY[e.from_id, e.to_id], e.expand
 			FROM all_edges e
 			WHERE e.from_id = $1
 			UNION ALL
-			SELECT e.from_id, e.to_id, e.criticality, e.label, w.hop + 1, w.path || e.to_id
+			SELECT e.from_id, e.to_id, e.criticality, e.label, w.hop + 1, w.path || e.to_id, e.expand
 			FROM all_edges e
 			JOIN walk w ON e.from_id = w.to_id
-			WHERE w.hop < $2 AND NOT (e.to_id = ANY(w.path))
+			WHERE w.expand AND w.hop < $2 AND NOT (e.to_id = ANY(w.path))
 		)
 		SELECT DISTINCT w.from_id, fo.name, w.to_id, to2.name, COALESCE(to2.primary_domain, ''), w.criticality, w.label, w.hop
 		FROM walk w
@@ -236,6 +270,10 @@ func (s *Server) handleListExternalAssets(w http.ResponseWriter, r *http.Request
 	if supplierID == "" {
 		supplierID = ac.ActiveOrgID
 	}
+	if !s.supplierAccess(r.Context(), ac.ActiveOrgID, supplierID, true) {
+		writeError(w, http.StatusForbidden, "you can only list assets of your own organisation, your private vendor records, or suppliers you are connected to")
+		return
+	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT id, asset_type, value, status, discovery_status, created_at
 		FROM external_assets WHERE supplier_org_id = $1 ORDER BY created_at DESC
@@ -271,6 +309,16 @@ func (s *Server) handleAddExternalAsset(w http.ResponseWriter, r *http.Request) 
 	if targetOrg == "" {
 		targetOrg = ac.ActiveOrgID
 	}
+	// Assets are shared evidence about an organisation, so only the organisation
+	// itself or the owner of a private vendor record may declare them.
+	if !s.supplierAccess(r.Context(), ac.ActiveOrgID, targetOrg, false) {
+		writeError(w, http.StatusForbidden, "you can only add assets to your own organisation or your private vendor records")
+		return
+	}
+	if req.ScanNow && !s.checkRateLimit("scan:"+ac.ActiveOrgID, 30, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "scan limit reached; please try again later")
+		return
+	}
 	host, _, err := scanner.ValidatePublicHost(r.Context(), req.Value)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -299,10 +347,20 @@ func (s *Server) handleAddExternalAsset(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleScanExternalAssetNow(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	assetID := chi.URLParam(r, "id")
-	var domain string
-	if err := s.pool.QueryRow(r.Context(), `SELECT value FROM external_assets WHERE id = $1`, assetID).Scan(&domain); err != nil {
+	if !isValidUUID(assetID) {
+		writeError(w, http.StatusBadRequest, "invalid asset id")
+		return
+	}
+	var domain, ownerOrg string
+	if err := s.pool.QueryRow(r.Context(), `SELECT value, supplier_org_id FROM external_assets WHERE id = $1 AND status = 'active'`, assetID).Scan(&domain, &ownerOrg); err != nil ||
+		!s.supplierAccess(r.Context(), ac.ActiveOrgID, ownerOrg, true) {
 		writeError(w, http.StatusNotFound, "external asset not found")
+		return
+	}
+	if !s.checkRateLimit("scan:"+ac.ActiveOrgID, 30, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "scan limit reached; please try again later")
 		return
 	}
 	summary, err := scanner.ScanDomain(r.Context(), domain)
@@ -590,6 +648,10 @@ func (s *Server) handleListCommunities(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleJoinCommunity(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid community id")
+		return
+	}
 	_, err := s.pool.Exec(r.Context(), `INSERT INTO community_members (community_id, org_id, role) VALUES ($1, $2, 'member') ON CONFLICT DO NOTHING`, id, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
@@ -598,8 +660,22 @@ func (s *Server) handleJoinCommunity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"joined": true})
 }
 
+func (s *Server) isCommunityMember(r *http.Request, communityID, orgID string) bool {
+	if !isValidUUID(communityID) {
+		return false
+	}
+	var ok bool
+	_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $2)`, communityID, orgID).Scan(&ok)
+	return ok
+}
+
 func (s *Server) handleListCommunityPosts(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
+	if !s.isCommunityMember(r, id, ac.ActiveOrgID) {
+		writeError(w, http.StatusForbidden, "join this community to read its posts")
+		return
+	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT p.id, o.name, COALESCE(u.full_name, 'Member'), p.title, p.body, p.created_at
 		FROM community_posts p
@@ -630,8 +706,12 @@ func (s *Server) handleCreateCommunityPost(w http.ResponseWriter, r *http.Reques
 		Title string `json:"title"`
 		Body  string `json:"body"`
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
-		writeError(w, http.StatusBadRequest, "title and body are required")
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" || len(req.Title) > 200 || len(req.Body) > 10000 {
+		writeError(w, http.StatusBadRequest, "title (1-200 characters) and body (up to 10,000) are required")
+		return
+	}
+	if !s.isCommunityMember(r, id, ac.ActiveOrgID) {
+		writeError(w, http.StatusForbidden, "join this community before posting")
 		return
 	}
 	var pid string
@@ -690,6 +770,23 @@ func (s *Server) handleRequestReviewSharing(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if !isValidUUID(req.CommunityID) || !isValidUUID(req.SupplierOrgID) || !isValidUUID(req.OwnerClientOrg) || req.OwnerClientOrg == ac.ActiveOrgID {
+		writeError(w, http.StatusBadRequest, "community_id, supplier_org_id and another member's owner_client_org_id are required")
+		return
+	}
+	// Both clients must share the community, the supplier must be a network
+	// organisation, and the owner must actually have reviewed it.
+	var eligible bool
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $2)
+		   AND EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $3)
+		   AND EXISTS(SELECT 1 FROM organisations WHERE id = $4 AND is_private_record = FALSE)
+		   AND EXISTS(SELECT 1 FROM connections WHERE client_org_id = $3 AND supplier_org_id = $4)
+	`, req.CommunityID, ac.ActiveOrgID, req.OwnerClientOrg, req.SupplierOrgID).Scan(&eligible)
+	if !eligible {
+		writeError(w, http.StatusForbidden, "review sharing can only be requested between members of the same community about a network supplier the other member assesses")
+		return
+	}
 	var id string
 	err := s.pool.QueryRow(r.Context(), `
 		INSERT INTO review_sharing_grants (community_id, supplier_org_id, owner_client_org_id, recipient_client_org_id, status)
@@ -712,9 +809,21 @@ func (s *Server) handleUpdateReviewSharingGrant(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	_, err := s.pool.Exec(r.Context(), `UPDATE review_sharing_grants SET status = $1 WHERE id = $2 AND owner_client_org_id = $3`, req.Status, id, ac.ActiveOrgID)
+	if req.Status != "approved" && req.Status != "revoked" {
+		writeError(w, http.StatusBadRequest, "status must be approved or revoked")
+		return
+	}
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid grant id")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `UPDATE review_sharing_grants SET status = $1 WHERE id = $2 AND owner_client_org_id = $3`, req.Status, id, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "grant not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Status})
@@ -864,10 +973,13 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 // INTEGRATIONS (SLACK/TEAMS/JIRA/LINEAR), OUTBOUND WEBHOOKS & IMMUTABLE AUDIT
 // ============================================================================
 
+// handleListIntegrations never returns credentials. Chat webhook URLs are
+// secrets (anyone holding one can post into the channel), so they are masked.
 func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT provider, config_json, enabled, updated_at FROM integration_connections WHERE org_id = $1
+		SELECT provider, config_json, enabled, updated_at, credentials_enc <> '', inbound_secret_hash IS NOT NULL
+		FROM integration_connections WHERE org_id = $1
 	`, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
@@ -878,19 +990,45 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) 
 	for rows.Next() {
 		var prov string
 		var raw []byte
-		var enabled bool
+		var enabled, hasCreds, hasInbound bool
 		var ts time.Time
-		if rows.Scan(&prov, &raw, &enabled, &ts) == nil {
-			var cfg map[string]any
+		if rows.Scan(&prov, &raw, &enabled, &ts, &hasCreds, &hasInbound) == nil {
+			cfg := map[string]any{}
 			_ = json.Unmarshal(raw, &cfg)
-			out = append(out, map[string]any{"provider": prov, "config": cfg, "enabled": enabled, "updated_at": ts})
+			if u, ok := cfg["webhook_url"].(string); ok && u != "" {
+				cfg["webhook_url"] = maskSecretURL(u)
+				hasCreds = true
+			}
+			if (prov == "slack" || prov == "teams") && hasCreds {
+				cfg["webhook_url_set"] = true
+			}
+			out = append(out, map[string]any{
+				"provider": prov, "config": cfg, "enabled": enabled, "updated_at": ts,
+				"credentials_set": hasCreds, "inbound_secret_set": hasInbound,
+			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"integrations": out})
 }
 
+// maskSecretURL keeps only the scheme and host of a secret-bearing URL.
+func maskSecretURL(raw string) string {
+	rest := raw
+	scheme := ""
+	if i := strings.Index(rest, "://"); i >= 0 {
+		scheme, rest = rest[:i+3], rest[i+3:]
+	}
+	if i := strings.Index(rest, "/"); i >= 0 {
+		rest = rest[:i]
+	}
+	return scheme + rest + "/…"
+}
+
 func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "change integrations") {
+		return
+	}
 	provider := chi.URLParam(r, "provider")
 	var req struct {
 		Config      map[string]any `json:"config"`
@@ -920,7 +1058,25 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	if req.Config == nil {
+		req.Config = map[string]any{}
+	}
+	// A chat webhook URL is a credential: store it encrypted, never in config_json.
+	if provider == "slack" || provider == "teams" {
+		if u, ok := req.Config["webhook_url"].(string); ok && strings.TrimSpace(u) != "" {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://") {
+				writeError(w, http.StatusBadRequest, "webhook_url must be an https URL")
+				return
+			}
+			req.Credentials = strings.TrimSpace(u)
+		}
+		delete(req.Config, "webhook_url")
+	}
 	cb, _ := json.Marshal(req.Config)
+	if len(cb) > 4096 || len(req.Credentials) > 2048 {
+		writeError(w, http.StatusBadRequest, "integration config is too large")
+		return
+	}
 	enc := ""
 	if req.Credentials != "" {
 		enc, _ = crypto.EncryptAESGCM(s.cfg.EncryptionKey, req.Credentials)
@@ -941,18 +1097,62 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// Inbound Jira 2-way webhook: requires verified secret header (rejects unsigned calls with 401).
+// handleRotateJiraInboundSecret issues a new per-organisation secret for the
+// inbound Jira webhook and returns it once. Only its hash is stored.
+func (s *Server) handleRotateJiraInboundSecret(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if !requireAdmin(w, ac, "manage the Jira webhook secret") {
+		return
+	}
+	raw, err := crypto.RandomToken(32)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	secret := "cmjira_" + raw
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE integration_connections SET inbound_secret_hash = $1, updated_at = NOW()
+		WHERE org_id = $2 AND provider = 'jira'
+	`, crypto.SHA256Hex(secret), ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusBadRequest, "save the Jira integration first")
+		return
+	}
+	s.auditLog(r, "integration.jira_inbound_secret_rotated", "integration", "jira", nil)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret":      secret,
+		"webhook_url": s.cfg.AppURL + "/api/v1/integrations/jira/webhook",
+		"header":      "X-Chainmark-Jira-Secret",
+	})
+}
+
+// handleJiraInboundWebhook syncs Jira "done" transitions back into Chainmark.
+// The secret identifies one organisation, and only that organisation's
+// remediations and risks can change. A remediation moves to verified only from
+// submitted, the same rule the UI enforces.
 func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request) {
 	providedSecret := strings.TrimSpace(r.Header.Get("X-Chainmark-Jira-Secret"))
 	if providedSecret == "" {
+		// Native Jira webhooks cannot send custom headers, so the secret may
+		// also arrive as ?secret=.
 		providedSecret = strings.TrimSpace(r.URL.Query().Get("secret"))
 	}
 	if providedSecret == "" {
 		writeError(w, http.StatusUnauthorized, "missing X-Chainmark-Jira-Secret header")
 		return
 	}
-	expected := crypto.SHA256Hex(s.cfg.SessionSecret + ":jira-webhook")
-	if providedSecret != expected && providedSecret != s.cfg.SessionSecret {
+	if !s.checkRateLimit("jira-webhook:"+clientIP(r), 120, time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+	var orgID string
+	if err := s.pool.QueryRow(r.Context(), `
+		SELECT org_id FROM integration_connections WHERE provider = 'jira' AND enabled = TRUE AND inbound_secret_hash = $1
+	`, crypto.SHA256Hex(providedSecret)).Scan(&orgID); err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid Jira webhook secret")
 		return
 	}
@@ -966,16 +1166,28 @@ func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request
 			} `json:"fields"`
 		} `json:"issue"`
 	}
-	if err := decodeJSON(r, &payload); err != nil || payload.Issue.Key == "" {
+	if err := decodeJSON(r, &payload); err != nil || payload.Issue.Key == "" || len(payload.Issue.Key) > 64 {
 		writeError(w, http.StatusBadRequest, "invalid Jira webhook payload")
 		return
 	}
 	st := strings.ToLower(payload.Issue.Fields.Status.Name)
+	var remediations, risks int64
 	if st == "done" || st == "closed" || st == "resolved" {
-		_, _ = s.pool.Exec(r.Context(), `UPDATE remediation_requests SET status = 'verified', updated_at = NOW() WHERE jira_issue_key = $1`, payload.Issue.Key)
-		_, _ = s.pool.Exec(r.Context(), `UPDATE risks SET status = 'mitigated', updated_at = NOW() WHERE jira_issue_key = $1`, payload.Issue.Key)
+		if tag, err := s.pool.Exec(r.Context(), `
+			UPDATE remediation_requests rr SET status = 'verified', updated_at = NOW()
+			FROM connections c
+			WHERE rr.jira_issue_key = $1 AND rr.status = 'submitted' AND c.id = rr.connection_id AND c.client_org_id = $2
+		`, payload.Issue.Key, orgID); err == nil {
+			remediations = tag.RowsAffected()
+		}
+		if tag, err := s.pool.Exec(r.Context(), `
+			UPDATE risks SET status = 'mitigated', updated_at = NOW()
+			WHERE jira_issue_key = $1 AND client_org_id = $2 AND status = 'open'
+		`, payload.Issue.Key, orgID); err == nil {
+			risks = tag.RowsAffected()
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"synced": true, "issue_key": payload.Issue.Key})
+	writeJSON(w, http.StatusOK, map[string]any{"synced": true, "issue_key": payload.Issue.Key, "remediations_updated": remediations, "risks_updated": risks})
 }
 
 func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
@@ -1009,6 +1221,9 @@ func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "create webhooks") {
+		return
+	}
 	var req struct {
 		Name      string   `json:"name"`
 		TargetURL string   `json:"target_url"`
@@ -1021,6 +1236,10 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	// SSRF protection: block localhost, 127.0.0.1, metadata IPs, and private RFC1918 ranges
 	if _, _, err := scanner.ValidatePublicHost(r.Context(), req.TargetURL); err != nil {
 		writeError(w, http.StatusBadRequest, "blocked target_url: webhooks must point to a valid public host")
+		return
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.TargetURL)), "https://") || len(req.TargetURL) > 500 || len(req.Name) > 80 || len(req.Events) > 20 {
+		writeError(w, http.StatusBadRequest, "target_url must be an https URL (<=500 chars), name <=80 chars, at most 20 events")
 		return
 	}
 	if req.Name == "" {
@@ -1048,8 +1267,24 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "delete webhooks") {
+		return
+	}
 	id := chi.URLParam(r, "id")
-	_, _ = s.pool.Exec(r.Context(), `DELETE FROM outbound_webhooks WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid webhook id")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `DELETE FROM outbound_webhooks WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "webhook not found")
+		return
+	}
+	s.auditLog(r, "webhook.deleted", "outbound_webhook", id, nil)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 

@@ -681,16 +681,33 @@ func (s *Server) handleSaveCustomAnswers(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	if len(req.Answers) > 200 {
+		writeError(w, http.StatusBadRequest, "at most 200 answers per request")
+		return
+	}
+	saved, skipped := 0, 0
 	for _, a := range req.Answers {
+		if !isValidUUID(a.CustomQuestionID) || len(a.Notes) > 5000 {
+			skipped++
+			continue
+		}
 		vb, _ := json.Marshal(a.Value)
-		_, _ = s.pool.Exec(r.Context(), `
+		// Only questions that the connection's own client defined can be answered.
+		tag, err := s.pool.Exec(r.Context(), `
 			INSERT INTO custom_question_answers (connection_id, custom_question_id, value_json, notes, answered_by, updated_at)
-			VALUES ($1, $2, $3::jsonb, $4, NULLIF($5, '')::uuid, NOW())
+			SELECT c.id, q.id, $3::jsonb, $4, NULLIF($5, '')::uuid, NOW()
+			FROM connections c JOIN custom_questions q ON q.client_org_id = c.client_org_id
+			WHERE c.id = $1 AND q.id = $2
 			ON CONFLICT (connection_id, custom_question_id)
 			DO UPDATE SET value_json = EXCLUDED.value_json, notes = EXCLUDED.notes, updated_at = NOW()
 		`, connID, a.CustomQuestionID, string(vb), a.Notes, ac.UserID)
+		if err != nil || tag.RowsAffected() == 0 {
+			skipped++
+			continue
+		}
+		saved++
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": skipped == 0, "saved": saved, "skipped": skipped})
 }
 
 func validatePolicyThreshold(t map[string]any) string {

@@ -25,6 +25,14 @@ type Config struct {
 	R2SecretAccessKey string
 	R2BucketName      string
 	AllowedOrigins    []string
+	// CronSecret authenticates /api/v1/internal/cron/* calls (for example from Vercel Cron).
+	// When empty those endpoints are disabled.
+	CronSecret string
+}
+
+// EmailEnabled reports whether transactional email (Resend) is configured.
+func (c *Config) EmailEnabled() bool {
+	return c.ResendAPIKey != ""
 }
 
 func Load() *Config {
@@ -65,6 +73,7 @@ func Load() *Config {
 		R2SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
 		R2BucketName:      getenv("R2_BUCKET_NAME", "chainmark-docs"),
 		AllowedOrigins:    origins,
+		CronSecret:        os.Getenv("CRON_SECRET"),
 	}
 }
 

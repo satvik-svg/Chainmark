@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log/slog"
 	"sync"
 	"time"
@@ -26,6 +27,15 @@ const (
 	TaskDispatchEvent  = "webhook:deliver"
 	TaskDailyReminders = "cron:daily_reminders"
 	TaskStuckWatchdog  = "cron:stuck_ai_watchdog"
+	TaskScanAllAssets  = "cron:scan_stale_assets"
+)
+
+// Scheduled scan defaults: assets not scanned for StaleScanAge are rescanned,
+// at most DefaultScanBatch per run, ScanConcurrency at a time.
+const (
+	StaleScanAge     = 7 * 24 * time.Hour
+	DefaultScanBatch = 50
+	ScanConcurrency  = 5
 )
 
 type Dispatcher struct {
@@ -160,6 +170,14 @@ func ExecuteTask(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ta
 	case TaskDailyReminders:
 		return RunDailyReminders(ctx, cfg, pool)
 
+	case TaskScanAllAssets:
+		var p struct {
+			Limit int `json:"limit"`
+		}
+		_ = json.Unmarshal(payload, &p)
+		_, err := RunScheduledScans(ctx, pool, p.Limit)
+		return err
+
 	case TaskStuckWatchdog:
 		_, err := pool.Exec(ctx, `
 			UPDATE ai_mapping_runs
@@ -170,6 +188,83 @@ func ExecuteTask(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, ta
 		return err
 	}
 	return nil
+}
+
+// ScheduledScanResult summarises one scheduled scan sweep.
+type ScheduledScanResult struct {
+	Candidates int `json:"candidates"`
+	Scanned    int `json:"scanned"`
+	Failed     int `json:"failed"`
+}
+
+// RunScheduledScans rescans active assets whose newest result is older than
+// StaleScanAge (or that were never scanned), oldest first, with bounded
+// concurrency. limit <= 0 means DefaultScanBatch; it is capped at 500.
+func RunScheduledScans(ctx context.Context, pool *pgxpool.Pool, limit int) (ScheduledScanResult, error) {
+	if limit <= 0 {
+		limit = DefaultScanBatch
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT a.id, a.value
+		FROM external_assets a
+		LEFT JOIN LATERAL (
+			SELECT max(r.scanned_at) AS last_scanned FROM external_scan_results r WHERE r.asset_id = a.id
+		) ls ON TRUE
+		WHERE a.status = 'active' AND a.discovery_status = 'verified'
+		  AND (ls.last_scanned IS NULL OR ls.last_scanned < NOW() - make_interval(secs => $1))
+		ORDER BY ls.last_scanned NULLS FIRST
+		LIMIT $2
+	`, StaleScanAge.Seconds(), limit)
+	if err != nil {
+		return ScheduledScanResult{}, err
+	}
+	type asset struct{ id, domain string }
+	var assets []asset
+	for rows.Next() {
+		var a asset
+		if rows.Scan(&a.id, &a.domain) == nil {
+			assets = append(assets, a)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return ScheduledScanResult{}, err
+	}
+
+	res := ScheduledScanResult{Candidates: len(assets)}
+	var mu sync.Mutex
+	sem := make(chan struct{}, ScanConcurrency)
+	var wg sync.WaitGroup
+	for _, a := range assets {
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(a asset) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			summary, err := scanner.ScanDomain(ctx, a.domain)
+			if err == nil {
+				summary.AssetID = a.id
+				err = scanner.PersistScanSummary(ctx, pool, a.id, summary)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				res.Failed++
+				slog.Warn("scheduled scan failed", "asset_id", a.id, "err", err)
+				return
+			}
+			res.Scanned++
+		}(a)
+	}
+	wg.Wait()
+	slog.Info("scheduled asset scan sweep finished", "candidates", res.Candidates, "scanned", res.Scanned, "failed", res.Failed)
+	return res, nil
 }
 
 func RunDailyReminders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) error {
@@ -197,7 +292,7 @@ func RunDailyReminders(ctx context.Context, cfg *config.Config, pool *pgxpool.Po
 		_ = integrations.SendEmail(ctx, cfg, integrations.EmailPayload{
 			To:      email,
 			Subject: fmt.Sprintf("[Chainmark] Document expiring soon: %s", fileName),
-			HTML:    fmt.Sprintf("<p>Your uploaded evidence <strong>%s</strong> expires on <strong>%s</strong>. Please upload a renewed document.</p>", fileName, exp.Format("2006-01-02")),
+			HTML:    fmt.Sprintf("<p>Your uploaded evidence <strong>%s</strong> expires on <strong>%s</strong>. Please upload a renewed document.</p>", html.EscapeString(fileName), exp.Format("2006-01-02")),
 		})
 		integrations.DispatchOrgEvent(ctx, cfg, pool, orgID, "cert.expired", map[string]any{
 			"document_id": docID,
@@ -222,6 +317,7 @@ func NewAsynqMux(cfg *config.Config, pool *pgxpool.Pool) *asynq.ServeMux {
 		TaskDispatchEvent,
 		TaskDailyReminders,
 		TaskStuckWatchdog,
+		TaskScanAllAssets,
 	} {
 		taskType := tt
 		mux.HandleFunc(taskType, func(ctx context.Context, t *asynq.Task) error {

@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
 	"chainmark/backend/internal/crypto"
@@ -40,8 +43,16 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "please enter a valid work email address")
 		return
 	}
-	if len(req.Password) < 8 || len(req.Password) > 128 || req.FullName == "" || len(req.FullName) > 120 || req.OrgName == "" || len(req.OrgName) > 120 {
-		writeError(w, http.StatusBadRequest, "valid full_name (<=120), org_name (<=120), and password (8-128 chars) are required")
+	if !s.checkRateLimit("register:"+clientIP(r), 10, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "too many sign-ups from this network; please try again later")
+		return
+	}
+	if req.FullName == "" || len(req.FullName) > 120 || req.OrgName == "" || len(req.OrgName) > 120 {
+		writeError(w, http.StatusBadRequest, "valid full_name (<=120) and org_name (<=120) are required")
+		return
+	}
+	if err := validatePassword(req.Password, req.Email); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if req.OrgType == "" {
@@ -87,10 +98,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(ctx)
 
+	// The address is unverified until the user follows the emailed link.
 	var userID string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO users (email, password_hash, full_name, email_verified_at)
-		VALUES ($1, $2, $3, NOW())
+		VALUES ($1, $2, $3, NULL)
 		RETURNING id
 	`, req.Email, pwHash, req.FullName).Scan(&userID)
 	if err != nil {
@@ -160,9 +172,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.sendVerificationEmail(ctx, userID, req.Email, req.FullName)
+
 	setSessionCookie(w, r, rawToken, expires)
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"user":         map[string]any{"id": userID, "email": req.Email, "full_name": req.FullName},
+		"user":         map[string]any{"id": userID, "email": req.Email, "full_name": req.FullName, "email_verified": false},
 		"organisation": map[string]any{"id": orgID, "name": req.OrgName, "slug": slug, "domain": req.Domain},
 	})
 }
@@ -188,23 +202,38 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var userID, pwHash, fullName string
-	var mfaEnabled bool
+	var mfaEnabled, emailVerified bool
 	var totpEnc *string
 	err := s.pool.QueryRow(r.Context(), `
-		SELECT id, password_hash, full_name, mfa_enabled, totp_secret_enc FROM users WHERE email = $1
-	`, req.Email).Scan(&userID, &pwHash, &fullName, &mfaEnabled, &totpEnc)
-	if err != nil || !crypto.VerifyPassword(req.Password, pwHash) {
+		SELECT id, password_hash, full_name, mfa_enabled, totp_secret_enc, email_verified_at IS NOT NULL
+		FROM users WHERE email = $1
+	`, req.Email).Scan(&userID, &pwHash, &fullName, &mfaEnabled, &totpEnc, &emailVerified)
+	if err != nil {
+		// Spend the same hashing time as a real check so response timing does
+		// not reveal which emails have accounts.
+		_ = crypto.VerifyPassword(req.Password, s.dummyPasswordHash)
+		writeError(w, http.StatusUnauthorized, "invalid email or password")
+		return
+	}
+	if !crypto.VerifyPassword(req.Password, pwHash) {
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
 
-	mfaVerified := !mfaEnabled
-	if mfaEnabled && totpEnc != nil && req.TOTPCode != "" {
+	// With MFA on, no session exists until the second factor is proven.
+	if mfaEnabled {
+		code := strings.TrimSpace(req.TOTPCode)
+		if code == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "enter the 6-digit code from your authenticator app", "mfa_required": true})
+			return
+		}
+		if totpEnc == nil || *totpEnc == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "MFA is enabled but no authenticator is registered; contact support", "mfa_required": true})
+			return
+		}
 		secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, *totpEnc)
-		if err == nil && totp.Validate(req.TOTPCode, secret) {
-			mfaVerified = true
-		} else {
-			writeError(w, http.StatusUnauthorized, "invalid MFA code")
+		if err != nil || !s.consumeTOTP(r.Context(), userID, secret, code) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid or already used MFA code", "mfa_required": true})
 			return
 		}
 	}
@@ -216,8 +245,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	expires := time.Now().UTC().Add(7 * 24 * time.Hour)
 	_, err = s.pool.Exec(r.Context(), `
 		INSERT INTO sessions (user_id, active_org_id, token_hash, mfa_verified, ip_address, user_agent, expires_at)
-		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7)
-	`, userID, activeOrgID, crypto.SHA256Hex(rawToken), mfaVerified, r.RemoteAddr, r.UserAgent(), expires)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, TRUE, $4, $5, $6)
+	`, userID, activeOrgID, crypto.SHA256Hex(rawToken), r.RemoteAddr, r.UserAgent(), expires)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -225,8 +254,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	setSessionCookie(w, r, rawToken, expires)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":          map[string]any{"id": userID, "email": req.Email, "full_name": fullName, "mfa_enabled": mfaEnabled},
-		"mfa_required":  mfaEnabled && !mfaVerified,
+		"user":          map[string]any{"id": userID, "email": req.Email, "full_name": fullName, "mfa_enabled": mfaEnabled, "email_verified": emailVerified},
+		"mfa_required":  false,
 		"active_org_id": activeOrgID,
 	})
 }
@@ -255,14 +284,22 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 			SELECT name, org_type, COALESCE(primary_domain, ''), ai_enabled FROM organisations WHERE id = $1
 		`, ac.ActiveOrgID).Scan(&orgName, &orgType, &domain, &aiEnabled)
 	}
+	emailVerified := true
+	if ac.UserID != "" {
+		_ = s.pool.QueryRow(r.Context(), `SELECT email_verified_at IS NOT NULL FROM users WHERE id = $1`, ac.UserID).Scan(&emailVerified)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
-			"id":           ac.UserID,
-			"email":        ac.Email,
-			"full_name":    ac.FullName,
-			"mfa_enabled":  ac.MFAEnabled,
-			"mfa_verified": ac.MFAVerified,
+			"id":             ac.UserID,
+			"email":          ac.Email,
+			"full_name":      ac.FullName,
+			"mfa_enabled":    ac.MFAEnabled,
+			"mfa_verified":   ac.MFAVerified,
+			"email_verified": emailVerified,
 		},
+		"mfa_required":           ac.MFAEnabled && !ac.MFAVerified,
+		"email_delivery_enabled": s.cfg.EmailEnabled(),
+		"via_api_key":            ac.ViaAPIKey,
 		"active_org": map[string]any{
 			"id":         ac.ActiveOrgID,
 			"name":       orgName,
@@ -310,6 +347,10 @@ func (s *Server) handleSwitchOrg(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "org_id is required")
 		return
 	}
+	if !isValidUUID(req.OrgID) {
+		writeError(w, http.StatusBadRequest, "invalid org_id")
+		return
+	}
 	var exists bool
 	_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM org_memberships WHERE user_id = $1 AND org_id = $2)`, ac.UserID, req.OrgID).Scan(&exists)
 	if !exists {
@@ -324,8 +365,63 @@ func (s *Server) handleSwitchOrg(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"active_org_id": req.OrgID})
 }
 
+// consumeTOTP accepts a 6-digit code for the current 30-second step or one step
+// either side, and records the step so the same code cannot be replayed.
+func (s *Server) consumeTOTP(ctx context.Context, userID, secret, code string) bool {
+	return s.consumeTOTPStep(ctx, userID, secret, code, true)
+}
+
+// consumeTOTPStep checks a code. With strict, the step must be newer than the
+// last accepted one; without it (activating a brand-new secret) the same step is
+// allowed, so the user can confirm right after entering a code from the old app.
+func (s *Server) consumeTOTPStep(ctx context.Context, userID, secret, code string, strict bool) bool {
+	code = strings.TrimSpace(code)
+	if len(code) != 6 || secret == "" {
+		return false
+	}
+	opts := totp.ValidateOpts{Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1}
+	now := time.Now().UTC()
+	for _, skew := range []int64{0, -1, 1} {
+		t := now.Add(time.Duration(skew*30) * time.Second)
+		expected, err := totp.GenerateCodeCustom(secret, t, opts)
+		if err != nil {
+			return false
+		}
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
+			step := t.Unix() / 30
+			query := `UPDATE users SET totp_last_step = $1 WHERE id = $2 AND totp_last_step < $1`
+			if !strict {
+				query = `UPDATE users SET totp_last_step = $1 WHERE id = $2 AND totp_last_step <= $1`
+			}
+			tag, err := s.pool.Exec(ctx, query, step, userID)
+			return err == nil && tag.RowsAffected() == 1
+		}
+	}
+	return false
+}
+
+// handleMFASetup creates a new authenticator secret. It stays pending, and the
+// active secret (if any) keeps working, until handleMFAVerify proves the user
+// holds the new one. Replacing an active authenticator needs a current code.
 func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	var req struct {
+		CurrentCode string `json:"current_code"`
+	}
+	_ = decodeJSON(r, &req)
+	if !s.checkRateLimit("mfa-setup:"+ac.UserID, 10, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "too many MFA setup attempts; please try again later")
+		return
+	}
+	if ac.MFAEnabled {
+		var activeEnc string
+		_ = s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&activeEnc)
+		secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, activeEnc)
+		if req.CurrentCode == "" || err != nil || !s.consumeTOTP(r.Context(), ac.UserID, secret, req.CurrentCode) {
+			writeError(w, http.StatusForbidden, "enter a current code from your existing authenticator to replace it")
+			return
+		}
+	}
 	key, err := totp.Generate(totp.GenerateOpts{
 		Issuer:      "Chainmark",
 		AccountName: ac.Email,
@@ -339,7 +435,7 @@ func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
-	_, err = s.pool.Exec(r.Context(), `UPDATE users SET totp_secret_enc = $1 WHERE id = $2`, enc, ac.UserID)
+	_, err = s.pool.Exec(r.Context(), `UPDATE users SET totp_pending_secret_enc = $1 WHERE id = $2`, enc, ac.UserID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
@@ -350,6 +446,8 @@ func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleMFAVerify activates the pending authenticator, signs out every other
+// session of the user, and marks this session as verified.
 func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
@@ -359,24 +457,83 @@ func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	var enc string
-	if err := s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&enc); err != nil || enc == "" {
+	if !s.checkRateLimit("mfa-verify:"+ac.UserID, 10, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "too many MFA attempts; please wait 15 minutes")
+		return
+	}
+	var pending string
+	if err := s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_pending_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&pending); err != nil || pending == "" {
 		writeError(w, http.StatusBadRequest, "MFA setup not initiated")
 		return
 	}
-	secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, enc)
-	if err != nil || !totp.Validate(req.Code, secret) {
+	secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, pending)
+	if err != nil || !s.consumeTOTPStep(r.Context(), ac.UserID, secret, req.Code, false) {
 		writeError(w, http.StatusUnauthorized, "invalid 6-digit TOTP code")
 		return
 	}
-	_, _ = s.pool.Exec(r.Context(), `UPDATE users SET mfa_enabled = TRUE WHERE id = $1`, ac.UserID)
-	_, _ = s.pool.Exec(r.Context(), `UPDATE sessions SET mfa_verified = TRUE WHERE id = $1`, ac.SessionID)
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	tag, err := tx.Exec(r.Context(), `
+		UPDATE users SET totp_secret_enc = totp_pending_secret_enc, totp_pending_secret_enc = NULL, mfa_enabled = TRUE, updated_at = NOW()
+		WHERE id = $1 AND totp_pending_secret_enc = $2
+	`, ac.UserID, pending)
+	if err != nil || tag.RowsAffected() != 1 {
+		writeError(w, http.StatusConflict, "MFA setup changed; start again")
+		return
+	}
+	if _, err := tx.Exec(r.Context(), `UPDATE sessions SET mfa_verified = TRUE WHERE id = $1`, ac.SessionID); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	// Any other session predates the second factor, so end it.
+	if _, err := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id = $1 AND id <> $2`, ac.UserID, ac.SessionID); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
 	s.auditLog(r, "auth.mfa_enabled", "user", ac.UserID, map[string]bool{"mfa_enabled": true})
 	writeJSON(w, http.StatusOK, map[string]bool{"mfa_enabled": true})
 }
 
+// handleMFAChallenge completes the second factor for a session that was created
+// before MFA was enforced at login.
 func (s *Server) handleMFAChallenge(w http.ResponseWriter, r *http.Request) {
-	s.handleMFAVerify(w, r)
+	ac := getAuth(r)
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if !ac.MFAEnabled {
+		writeError(w, http.StatusBadRequest, "MFA is not enabled for this account")
+		return
+	}
+	if !s.checkRateLimit("mfa-challenge:"+ac.UserID, 10, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "too many MFA attempts; please wait 15 minutes")
+		return
+	}
+	var enc string
+	_ = s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&enc)
+	secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, enc)
+	if enc == "" || err != nil || !s.consumeTOTP(r.Context(), ac.UserID, secret, req.Code) {
+		writeError(w, http.StatusUnauthorized, "invalid 6-digit TOTP code")
+		return
+	}
+	if _, err := s.pool.Exec(r.Context(), `UPDATE sessions SET mfa_verified = TRUE WHERE id = $1`, ac.SessionID); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "auth.mfa_challenge_passed", "user", ac.UserID, nil)
+	writeJSON(w, http.StatusOK, map[string]bool{"mfa_verified": true})
 }
 
 func (s *Server) handleGetSSOConfig(w http.ResponseWriter, r *http.Request) {
@@ -405,6 +562,9 @@ func (s *Server) handleGetSSOConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpsertSSOConfig(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "change single sign-on settings") {
+		return
+	}
 	var req struct {
 		Provider         string   `json:"provider"`
 		Enforced         bool     `json:"enforced"`
@@ -467,8 +627,11 @@ func (s *Server) handleUpsertSSOConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, name, key_prefix, scopes, last_used_at, created_at
-		FROM api_keys WHERE org_id = $1 AND revoked_at IS NULL ORDER BY created_at DESC
+		SELECT k.id, k.name, k.key_prefix, k.role, k.scopes, k.last_used_at, k.created_at,
+		       COALESCE(k.created_by::text, ''), COALESCE(u.full_name, '')
+		FROM api_keys k
+		LEFT JOIN users u ON u.id = k.created_by
+		WHERE k.org_id = $1 AND k.revoked_at IS NULL ORDER BY k.created_at DESC
 	`, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
@@ -477,26 +640,45 @@ func (s *Server) handleListAPIKeys(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, name, prefix string
+		var id, name, prefix, role, createdBy, createdByName string
 		var scopes []string
 		var lastUsed *time.Time
 		var createdAt time.Time
-		if rows.Scan(&id, &name, &prefix, &scopes, &lastUsed, &createdAt) == nil {
+		if rows.Scan(&id, &name, &prefix, &role, &scopes, &lastUsed, &createdAt, &createdBy, &createdByName) == nil {
 			out = append(out, map[string]any{
-				"id": id, "name": name, "key_prefix": prefix, "scopes": scopes, "last_used_at": lastUsed, "created_at": createdAt,
+				"id": id, "name": name, "key_prefix": prefix, "role": role, "scopes": scopes,
+				"last_used_at": lastUsed, "created_at": createdAt,
+				"created_by_name": createdByName, "created_by_me": createdBy != "" && createdBy == ac.UserID,
+				"can_revoke": isAdminRole(ac.OrgRole) || (createdBy != "" && createdBy == ac.UserID),
 			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"api_keys": out})
 }
 
+// handleCreateAPIKey mints a key whose role can never exceed the caller's own.
 func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
 		Name string `json:"name"`
+		Role string `json:"role"`
 	}
 	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" || len(req.Name) > 80 {
 		writeError(w, http.StatusBadRequest, "name (1-80 characters) is required")
+		return
+	}
+	if req.Role == "" {
+		req.Role = "analyst"
+		if roleRank(ac.OrgRole) < roleRank("analyst") {
+			req.Role = "viewer"
+		}
+	}
+	if req.Role != "admin" && req.Role != "analyst" && req.Role != "viewer" {
+		writeError(w, http.StatusBadRequest, "role must be admin, analyst, or viewer")
+		return
+	}
+	if roleRank(req.Role) > roleRank(ac.OrgRole) {
+		writeError(w, http.StatusForbidden, "you cannot mint an API key with more access than your own role")
 		return
 	}
 	randPart, _ := crypto.RandomToken(24)
@@ -504,23 +686,36 @@ func (s *Server) handleCreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	prefix := fullKey[:11]
 	var id string
 	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO api_keys (org_id, name, key_prefix, key_hash, created_by)
-		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid) RETURNING id
-	`, ac.ActiveOrgID, req.Name, prefix, crypto.SHA256Hex(fullKey), ac.UserID).Scan(&id)
+		INSERT INTO api_keys (org_id, name, key_prefix, key_hash, created_by, role)
+		VALUES ($1, $2, $3, $4, NULLIF($5, '')::uuid, $6) RETURNING id
+	`, ac.ActiveOrgID, strings.TrimSpace(req.Name), prefix, crypto.SHA256Hex(fullKey), ac.UserID, req.Role).Scan(&id)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
-	s.auditLog(r, "api_key.created", "api_key", id, map[string]string{"name": req.Name, "prefix": prefix})
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name, "key_prefix": prefix, "api_key": fullKey})
+	s.auditLog(r, "api_key.created", "api_key", id, map[string]string{"name": req.Name, "prefix": prefix, "role": req.Role})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "name": req.Name, "key_prefix": prefix, "role": req.Role, "api_key": fullKey})
 }
 
+// handleRevokeAPIKey lets owners and admins revoke any key in the organisation,
+// and anyone else revoke only keys they minted.
 func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
-	_, err := s.pool.Exec(r.Context(), `UPDATE api_keys SET revoked_at = NOW() WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid API key id")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE api_keys SET revoked_at = NOW()
+		WHERE id = $1 AND org_id = $2 AND revoked_at IS NULL AND ($3 OR created_by = NULLIF($4, '')::uuid)
+	`, id, ac.ActiveOrgID, isAdminRole(ac.OrgRole), ac.UserID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "API key not found, already revoked, or not yours to revoke")
 		return
 	}
 	s.auditLog(r, "api_key.revoked", "api_key", id, nil)

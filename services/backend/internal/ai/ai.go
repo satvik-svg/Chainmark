@@ -193,7 +193,9 @@ func FetchTrustCentre(ctx context.Context, pool *pgxpool.Pool, supplierOrgID, ra
 		return nil, err
 	}
 
-	client := &http.Client{Timeout: 8 * time.Second}
+	// The safe client re-checks every connection (including redirects) against the
+	// SSRF block list; a public URL may otherwise redirect to an internal address.
+	client := scanner.NewSafeHTTPClient(8*time.Second, 3)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	req.Header.Set("User-Agent", "Chainmark-TrustCentreImporter/1.0")
 	resp, err := client.Do(req)

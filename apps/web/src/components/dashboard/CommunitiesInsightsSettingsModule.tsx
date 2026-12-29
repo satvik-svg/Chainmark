@@ -326,6 +326,10 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
   const [org, setOrg] = useState<any>(null);
   const [mfaSetup, setMfaSetup] = useState<any>(null);
   const [mfaCode, setMfaCode] = useState("");
+  const [mfaCurrentCode, setMfaCurrentCode] = useState("");
+  const [me, setMe] = useState<any>(null);
+  const [integrations, setIntegrations] = useState<any[]>([]);
+  const [jiraInbound, setJiraInbound] = useState<any>(null);
   const [sso, setSso] = useState({ provider: "oidc", enforced: false, default_role: "analyst", issuer_or_metadata: "", client_id: "", client_secret: "" });
   const [slackURL, setSlackURL] = useState("");
   const [jira, setJira] = useState({ base_url: "", project_key: "", email: "", api_token: "" });
@@ -334,6 +338,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
   const [createdSecret, setCreatedSecret] = useState("");
   const [apiKeys, setApiKeys] = useState<any[]>([]);
   const [newKeyName, setNewKeyName] = useState("");
+  const [newKeyRole, setNewKeyRole] = useState("analyst");
   const [createdApiKey, setCreatedApiKey] = useState("");
   const [customQs, setCustomQs] = useState<any[]>([]);
   const [cqForm, setCqForm] = useState({ title: "", question_text: "" });
@@ -342,26 +347,48 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
   const [inviteUserForm, setInviteUserForm] = useState({ email: "", role: "analyst" });
 
   async function load() {
-    const [oRes, wRes, kRes, cqRes, mRes, ssoRes, uRes] = await Promise.all([
-      apiFetch("/api/v1/org"),
-      apiFetch("/api/v1/webhooks"),
-      apiFetch("/api/v1/auth/api-keys"),
-      apiFetch("/api/v1/custom-questions"),
-      apiFetch("/api/v1/merge-requests"),
-      apiFetch("/api/v1/sso/config"),
-      apiFetch("/api/v1/org/users"),
+    // One unavailable panel should not blank the whole settings page.
+    const safe = (path: string) => apiFetch(path).catch(() => null);
+    const [oRes, wRes, kRes, cqRes, mRes, ssoRes, uRes, sRes, iRes] = await Promise.all([
+      safe("/api/v1/org"),
+      safe("/api/v1/webhooks"),
+      safe("/api/v1/auth/api-keys"),
+      safe("/api/v1/custom-questions"),
+      safe("/api/v1/merge-requests"),
+      safe("/api/v1/sso/config"),
+      safe("/api/v1/org/users"),
+      safe("/api/v1/auth/session"),
+      safe("/api/v1/integrations"),
     ]);
     setOrg(oRes);
-    setWebhooks(wRes.webhooks || []);
-    setApiKeys(kRes.api_keys || []);
-    setCustomQs(cqRes.custom_questions || []);
-    setMerges(mRes.merge_requests || []);
-    setTeamUsers(uRes.users || []);
-    if (ssoRes.configured) {
+    setWebhooks(wRes?.webhooks || []);
+    setApiKeys(kRes?.api_keys || []);
+    setCustomQs(cqRes?.custom_questions || []);
+    setMerges(mRes?.merge_requests || []);
+    setTeamUsers(uRes?.users || []);
+    setMe(sRes);
+    setIntegrations(iRes?.integrations || []);
+    if (ssoRes?.configured) {
       setSso((prev) => ({ ...prev, ...ssoRes, client_secret: "" }));
     }
   }
   useEffect(() => { load().catch(() => {}); }, []);
+
+  /** Runs a settings action, reporting failures (403s for non-admins included) instead of throwing. */
+  async function run(action: () => Promise<void>) {
+    try {
+      await action();
+    } catch (err: any) {
+      onNotify(err?.message || "Request failed");
+    }
+  }
+
+  const myRole: string = me?.active_org?.role || "";
+  const isAdmin = myRole === "owner" || myRole === "admin";
+  const mfaEnabled = !!me?.user?.mfa_enabled;
+  const slackIntegration = integrations.find((i) => i.provider === "slack");
+  const jiraIntegration = integrations.find((i) => i.provider === "jira");
+  const keyRoles = ["viewer", "analyst", "admin"].filter((r) => ({ viewer: 0, analyst: 1, admin: 2 } as any)[r] <= ({ viewer: 0, analyst: 1, admin: 2, owner: 2 } as any)[myRole || "viewer"]);
 
   return (
     <div className="settings-panel space-y-6">
@@ -382,11 +409,13 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             <h2><ShieldCheck aria-hidden="true" />AI controls & TOTP MFA</h2>
             {org && (
               <button
-                onClick={async () => {
+                disabled={!isAdmin}
+                title={isAdmin ? undefined : "Only owners and admins can change this"}
+                onClick={() => run(async () => {
                   await apiFetch("/api/v1/org", { method: "PATCH", body: JSON.stringify({ ai_enabled: !org.ai_enabled }) });
                   onNotify(`AI features ${!org.ai_enabled ? "enabled" : "disabled"}`);
                   await load();
-                }}
+                })}
                 className={`h-8 rounded-[6px] px-3 font-mono text-[12px] font-medium ${org.ai_enabled ? "bg-[#2456A2] text-white" : "border border-[#172235]/12 bg-[#E1E9F7] text-[#39475C]"}`}
               >
                 AI: {org.ai_enabled ? "On" : "Off"}
@@ -394,17 +423,26 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             )}
           </div>
           <div className="border-t border-[#172235]/6 pt-4 space-y-3">
-            <div className="text-[13px] text-[#39475C]">Two-factor authentication (authenticator app)</div>
+            <div className="text-[13px] text-[#39475C]">
+              Two-factor authentication (authenticator app){" "}
+              <span className={`font-mono text-[12px] ${mfaEnabled ? "text-[#15604D]" : "text-[#546174]"}`}>{mfaEnabled ? "· on" : "· off"}</span>
+            </div>
             {!mfaSetup ? (
-              <button
-                onClick={async () => {
-                  const res = await apiFetch("/api/v1/auth/mfa/totp/setup", { method: "POST" });
-                  setMfaSetup(res);
-                }}
-                className={BTN_SECONDARY}
-              >
-                Generate TOTP secret
-              </button>
+              <div className="flex flex-wrap gap-2">
+                {mfaEnabled && (
+                  <input value={mfaCurrentCode} onChange={(e) => setMfaCurrentCode(e.target.value.replace(/\D/g, ""))} inputMode="numeric" maxLength={6} placeholder="Current 6-digit code" className={`flex-1 font-mono ${INPUT_CLS}`} />
+                )}
+                <button
+                  onClick={() => run(async () => {
+                    const res = await apiFetch("/api/v1/auth/mfa/totp/setup", { method: "POST", body: JSON.stringify(mfaEnabled ? { current_code: mfaCurrentCode } : {}) });
+                    setMfaCurrentCode("");
+                    setMfaSetup(res);
+                  })}
+                  className={BTN_SECONDARY}
+                >
+                  {mfaEnabled ? "Replace authenticator" : "Generate TOTP secret"}
+                </button>
+              </div>
             ) : (
               <div className="space-y-3 rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-4 text-[13px]">
                 <div className="text-[#39475C]">Secret: <code className="font-mono text-[#2456A2]">{mfaSetup.secret}</code></div>
@@ -414,8 +452,10 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
                     onClick={async () => {
                       try {
                         await apiFetch("/api/v1/auth/mfa/totp/verify", { method: "POST", body: JSON.stringify({ code: mfaCode }) });
-                        onNotify("TOTP MFA enabled");
+                        onNotify("TOTP MFA enabled. Your other sessions were signed out.");
                         setMfaSetup(null);
+                        setMfaCode("");
+                        await load();
                       } catch (e: any) {
                         onNotify(e.message);
                       }
@@ -434,12 +474,15 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
           <h2><Cable aria-hidden="true" />Slack & Jira two-way sync</h2>
           <div className="flex gap-2">
-            <input value={slackURL} onChange={(e) => setSlackURL(e.target.value)} placeholder="Slack or Teams webhook URL" className={`flex-1 ${INPUT_CLS}`} />
+            <input value={slackURL} onChange={(e) => setSlackURL(e.target.value)} placeholder={slackIntegration?.config?.webhook_url_set ? "Webhook saved (hidden) · paste to replace" : "Slack or Teams webhook URL"} className={`flex-1 ${INPUT_CLS}`} />
             <button
-              onClick={async () => {
+              disabled={!isAdmin}
+              onClick={() => run(async () => {
                 await apiFetch("/api/v1/integrations/slack", { method: "PUT", body: JSON.stringify({ config: { webhook_url: slackURL }, enabled: true }) });
+                setSlackURL("");
                 onNotify("Slack alerts connected");
-              }}
+                await load();
+              })}
               className={BTN_SECONDARY}
             >
               Save
@@ -451,31 +494,59 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             <input value={jira.email} onChange={(e) => setJira({ ...jira, email: e.target.value })} placeholder="Jira email" className={INPUT_CLS} />
             <input type="password" value={jira.api_token} onChange={(e) => setJira({ ...jira, api_token: e.target.value })} placeholder="Jira API token" className={INPUT_CLS} />
           </div>
-          <button
-            onClick={async () => {
-              await apiFetch("/api/v1/integrations/jira", {
-                method: "PUT",
-                body: JSON.stringify({ config: { base_url: jira.base_url, project_key: jira.project_key, email: jira.email }, credentials: jira.api_token, enabled: true }),
-              });
-              onNotify("Jira sync configured");
-            }}
-            className={BTN_PRIMARY}
-          >
-            Save Jira connection
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              disabled={!isAdmin}
+              onClick={() => run(async () => {
+                await apiFetch("/api/v1/integrations/jira", {
+                  method: "PUT",
+                  body: JSON.stringify({ config: { base_url: jira.base_url, project_key: jira.project_key, email: jira.email }, credentials: jira.api_token, enabled: true }),
+                });
+                setJira({ ...jira, api_token: "" });
+                onNotify("Jira sync configured");
+                await load();
+              })}
+              className={BTN_PRIMARY}
+            >
+              Save Jira connection
+            </button>
+            {jiraIntegration && (
+              <button
+                disabled={!isAdmin}
+                onClick={() => run(async () => {
+                  const res = await apiFetch("/api/v1/integrations/jira/inbound-secret", { method: "POST" });
+                  setJiraInbound(res);
+                  await load();
+                })}
+                className={BTN_SECONDARY}
+              >
+                {jiraIntegration.inbound_secret_set ? "Rotate inbound webhook secret" : "Create inbound webhook secret"}
+              </button>
+            )}
+          </div>
+          {jiraInbound && (
+            <div className="space-y-1 rounded-[8px] border border-[#8B5100]/30 bg-[#FFFFFF] p-2.5 text-[11px] text-[#39475C]">
+              <div>Point a Jira webhook at <code className="font-mono text-[#2456A2] break-all">{jiraInbound.webhook_url}</code></div>
+              <div>and send header <code className="font-mono">{jiraInbound.header}</code> (or <code className="font-mono">?secret=</code>) with:</div>
+              <div className="font-mono text-[#875007] break-all">{jiraInbound.secret}</div>
+              <div className="text-[#546174]">Shown once. Rotating it invalidates the old secret.</div>
+            </div>
+          )}
         </div>
 
         {/* Procurement Webhooks */}
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
           <h2><Webhook aria-hidden="true" />Signed procurement webhooks</h2>
           <form
-            onSubmit={async (e) => {
+            onSubmit={(e) => {
               e.preventDefault();
-              const res = await apiFetch("/api/v1/webhooks", { method: "POST", body: JSON.stringify(whForm) });
-              setCreatedSecret(res.signing_secret);
-              setWhForm({ name: "Procurement ERP", target_url: "" });
-              onNotify("Webhook created");
-              await load();
+              run(async () => {
+                const res = await apiFetch("/api/v1/webhooks", { method: "POST", body: JSON.stringify(whForm) });
+                setCreatedSecret(res.signing_secret);
+                setWhForm({ name: "Procurement ERP", target_url: "" });
+                onNotify("Webhook created");
+                await load();
+              });
             }}
             className="flex gap-2"
           >
@@ -487,7 +558,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             {webhooks.map((w) => (
               <div key={w.id} className="flex items-center justify-between py-2.5 text-[12px]">
                 <span className="truncate font-mono text-[#39475C]">{w.target_url}</span>
-                <button onClick={async () => { await apiFetch(`/api/v1/webhooks/${w.id}`, { method: "DELETE" }); await load(); }} className="text-[#B32837]">Delete</button>
+                {isAdmin && <button onClick={() => run(async () => { await apiFetch(`/api/v1/webhooks/${w.id}`, { method: "DELETE" }); await load(); })} className="text-[#B32837]">Delete</button>}
               </div>
             ))}
           </div>
@@ -498,13 +569,18 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
           <h2><KeyRound aria-hidden="true" />API keys & enterprise SSO</h2>
           <div className="flex gap-2">
             <input value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} placeholder="Key label" className={`flex-1 ${INPUT_CLS}`} />
+            <select value={newKeyRole} onChange={(e) => setNewKeyRole(e.target.value)} aria-label="Key access level" className={INPUT_CLS}>
+              {keyRoles.map((r) => (
+                <option key={r} value={r}>{r === "viewer" ? "Read-only" : r === "analyst" ? "Analyst" : "Admin"}</option>
+              ))}
+            </select>
             <button
-              onClick={async () => {
-                const res = await apiFetch("/api/v1/auth/api-keys", { method: "POST", body: JSON.stringify({ name: newKeyName }) });
+              onClick={() => run(async () => {
+                const res = await apiFetch("/api/v1/auth/api-keys", { method: "POST", body: JSON.stringify({ name: newKeyName, role: newKeyRole }) });
                 setCreatedApiKey(res.api_key);
                 setNewKeyName("");
                 await load();
-              }}
+              })}
               className={BTN_PRIMARY}
             >
               Mint key
@@ -514,8 +590,11 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
           <div className="divide-y divide-[#172235]/6">
             {apiKeys.map((k) => (
               <div key={k.id} className="flex items-center justify-between py-2 text-[12px]">
-                <span className="text-[#172235]">{k.name} <code className="font-mono text-[#546174]">{k.key_prefix}…</code></span>
-                <button onClick={async () => { await apiFetch(`/api/v1/auth/api-keys/${k.id}`, { method: "DELETE" }); await load(); }} className="text-[#B32837]">Revoke</button>
+                <span className="text-[#172235]">
+                  {k.name} <code className="font-mono text-[#546174]">{k.key_prefix}…</code>{" "}
+                  <span className="font-mono text-[11px] text-[#546174]">{k.role}{k.created_by_name ? ` · ${k.created_by_name}` : ""}</span>
+                </span>
+                {k.can_revoke && <button onClick={() => run(async () => { await apiFetch(`/api/v1/auth/api-keys/${k.id}`, { method: "DELETE" }); await load(); })} className="text-[#B32837]">Revoke</button>}
               </div>
             ))}
           </div>
@@ -549,12 +628,14 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
           <h2><MessageSquareText aria-hidden="true" />Custom private questions</h2>
           <form
-            onSubmit={async (e) => {
+            onSubmit={(e) => {
               e.preventDefault();
-              await apiFetch("/api/v1/custom-questions", { method: "POST", body: JSON.stringify({ ...cqForm, control_type: "yes_compliant", required: true }) });
-              setCqForm({ title: "", question_text: "" });
-              onNotify("Custom question added");
-              await load();
+              run(async () => {
+                await apiFetch("/api/v1/custom-questions", { method: "POST", body: JSON.stringify({ ...cqForm, control_type: "yes_compliant", required: true }) });
+                setCqForm({ title: "", question_text: "" });
+                onNotify("Custom question added");
+                await load();
+              });
             }}
             className="space-y-2.5"
           >
@@ -580,12 +661,42 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
           ) : (
             <div className="divide-y divide-[#172235]/6">
               {merges.map((m) => (
-                <div key={m.id} className="flex items-center justify-between py-2.5 text-[13px]">
+                <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-[13px]">
                   <div>
                     <div className="font-medium text-[#172235]">{m.source_org_name} → {m.target_org_name}</div>
-                    <div className="text-[12px] text-[#546174]">{m.detection_reason}</div>
+                    <div className="text-[12px] text-[#546174]">
+                      {m.detection_reason}
+                      {m.requesting_org_name ? ` · requested by ${m.requesting_org_name}` : ""}
+                      {m.status === "approved" ? ` · ${m.moved_connections} connection(s) moved` : ""}
+                    </div>
                   </div>
-                  <StatusIndicator status={m.status} />
+                  <div className="flex items-center gap-2">
+                    {m.can_approve && (
+                      <button
+                        onClick={() => run(async () => {
+                          const res = await apiFetch(`/api/v1/merge-requests/${m.id}/resolve`, { method: "POST", body: JSON.stringify({ decision: "approved" }) });
+                          onNotify(`Merge approved · ${res.moved_connections} connection(s) moved`);
+                          await load();
+                        })}
+                        className={BTN_PRIMARY}
+                      >
+                        Approve
+                      </button>
+                    )}
+                    {m.can_reject && (
+                      <button
+                        onClick={() => run(async () => {
+                          await apiFetch(`/api/v1/merge-requests/${m.id}/resolve`, { method: "POST", body: JSON.stringify({ decision: "rejected" }) });
+                          onNotify("Merge request rejected");
+                          await load();
+                        })}
+                        className={BTN_SECONDARY}
+                      >
+                        {m.requesting_org_id === me?.active_org?.id ? "Withdraw" : "Reject"}
+                      </button>
+                    )}
+                    <StatusIndicator status={m.status} />
+                  </div>
                 </div>
               ))}
             </div>

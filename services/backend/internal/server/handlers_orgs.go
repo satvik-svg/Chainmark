@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -32,8 +33,13 @@ func (s *Server) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var validOrgTypes = map[string]bool{"client": true, "supplier": true, "both": true, "federated_parent": true}
+
 func (s *Server) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "change organisation settings") {
+		return
+	}
 	var req struct {
 		Name             *string `json:"name"`
 		PrimaryDomain    *string `json:"primary_domain"`
@@ -46,6 +52,21 @@ func (s *Server) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
+	}
+	if req.OrgType != nil && !validOrgTypes[*req.OrgType] {
+		writeError(w, http.StatusBadRequest, "org_type must be client, supplier, both, or federated_parent")
+		return
+	}
+	if req.Name != nil && (strings.TrimSpace(*req.Name) == "" || len(*req.Name) > 120) {
+		writeError(w, http.StatusBadRequest, "name must be 1-120 characters")
+		return
+	}
+	if req.TrustCentreURL != nil && strings.TrimSpace(*req.TrustCentreURL) != "" {
+		u := strings.ToLower(strings.TrimSpace(*req.TrustCentreURL))
+		if len(u) > 500 || strings.ContainsAny(u, " <>\"'") || (strings.Contains(u, "://") && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
+			writeError(w, http.StatusBadRequest, "trust_centre_url must be an http(s) URL")
+			return
+		}
 	}
 	_, err := s.pool.Exec(r.Context(), `
 		UPDATE organisations SET
@@ -75,12 +96,16 @@ func (s *Server) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		OrgType  string `json:"org_type"`
 		Industry string `json:"industry"`
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
-		writeError(w, http.StatusBadRequest, "name is required")
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" || len(req.Name) > 120 {
+		writeError(w, http.StatusBadRequest, "name (1-120 characters) is required")
 		return
 	}
 	if req.OrgType == "" {
 		req.OrgType = "both"
+	}
+	if !validOrgTypes[req.OrgType] {
+		writeError(w, http.StatusBadRequest, "org_type must be client, supplier, both, or federated_parent")
+		return
 	}
 	norm := normalizeOrgName(req.Name)
 	slug := fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
@@ -325,6 +350,9 @@ func (s *Server) handleCreatePrivateVendor(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// inviteEmailDailyBudget caps vendor invite emails per client organisation per rolling 24 hours.
+const inviteEmailDailyBudget = 25
+
 // MODE B: Explicit Network Invite / Connect — verified clients only, Redis cooldown, vendor must approve.
 func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
@@ -361,9 +389,23 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "please provide a valid vendor invite email")
 		return
 	}
-	if req.InviteEmail != "" && !s.dispatcher.CheckInviteCooldown(r.Context(), ac.ActiveOrgID, req.InviteEmail) {
-		writeError(w, http.StatusTooManyRequests, "invite cooldown active: cannot re-invite the same vendor email within 72 hours")
-		return
+	if req.InviteEmail != "" {
+		// Durable checks (shared by every serverless instance): one email per
+		// address per 72 hours, and a rolling daily budget per organisation.
+		var recentSame, recentTotal int
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT count(*) FILTER (WHERE lower(invite_email) = $2 AND invited_at > NOW() - INTERVAL '72 hours'),
+			       count(*) FILTER (WHERE invited_at > NOW() - INTERVAL '24 hours')
+			FROM connections WHERE client_org_id = $1 AND invite_email IS NOT NULL
+		`, ac.ActiveOrgID, req.InviteEmail).Scan(&recentSame, &recentTotal)
+		if recentTotal >= inviteEmailDailyBudget {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("invite limit reached: at most %d vendor invite emails per organisation per 24 hours", inviteEmailDailyBudget))
+			return
+		}
+		if recentSame > 0 || !s.dispatcher.CheckInviteCooldown(r.Context(), ac.ActiveOrgID, req.InviteEmail) {
+			writeError(w, http.StatusTooManyRequests, "invite cooldown active: cannot re-invite the same vendor email within 72 hours")
+			return
+		}
 	}
 
 	supplierID := req.ExistingSupplierID
@@ -402,45 +444,37 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 		norm := normalizeOrgName(req.Name)
 		dom := strings.ToLower(strings.TrimSpace(req.Domain))
 
-		// Safe identity matching:
-		// 1) If invite_email belongs to a registered Chainmark user, match THEIR organisation accurately.
-		// 2) Otherwise only match an existing public org by exact normalized name (or non-generic corporate domain + matching name).
+		// Identity matching never merges on claims anyone can make. Names and
+		// primary domains are self-declared and unverified, so they only produce
+		// a hint. The one automatic match is an invite email that belongs to a
+		// person who has verified it and is an owner or admin of a supplier org.
 		var existingID, existingName string
 		if req.InviteEmail != "" {
 			_ = s.pool.QueryRow(r.Context(), `
 				SELECT o.id, o.name
 				FROM users u
-				JOIN org_memberships m ON m.user_id = u.id
+				JOIN org_memberships m ON m.user_id = u.id AND m.role IN ('owner', 'admin')
 				JOIN organisations o ON o.id = m.org_id
-				WHERE u.email = $1 AND o.is_private_record = FALSE AND o.id <> $2
+				WHERE u.email = $1 AND u.email_verified_at IS NOT NULL
+				  AND o.is_private_record = FALSE AND o.org_type IN ('supplier', 'both') AND o.id <> $2
 				ORDER BY m.created_at LIMIT 1
 			`, req.InviteEmail, ac.ActiveOrgID).Scan(&existingID, &existingName)
-		}
-		if existingID == "" {
-			genericDomains := map[string]bool{
-				"gmail.com": true, "googlemail.com": true, "outlook.com": true, "hotmail.com": true,
-				"yahoo.com": true, "icloud.com": true, "proton.me": true, "protonmail.com": true,
-				"github.com": true, "example.com": true, "example.org": true, "example.net": true,
-			}
-			safeDom := dom
-			if genericDomains[safeDom] {
-				safeDom = ""
-			}
-			_ = s.pool.QueryRow(r.Context(), `
-				SELECT id, name FROM organisations
-				WHERE is_private_record = FALSE AND id <> $3
-				  AND (
-				      normalized_name = $1 OR
-				      ($2 <> '' AND primary_domain = $2 AND (normalized_name LIKE $1 || '%' OR $1 LIKE normalized_name || '%'))
-				  )
-				LIMIT 1
-			`, norm, safeDom, ac.ActiveOrgID).Scan(&existingID, &existingName)
 		}
 
 		if existingID != "" {
 			supplierID = existingID
-			duplicateHint = fmt.Sprintf("Matched existing network organisation '%s'", existingName)
+			duplicateHint = fmt.Sprintf("Matched existing network organisation '%s' (the invite email belongs to one of its verified admins)", existingName)
 		} else {
+			var similarName string
+			_ = s.pool.QueryRow(r.Context(), `
+				SELECT name FROM organisations
+				WHERE is_private_record = FALSE AND id <> $3 AND org_type IN ('supplier', 'both')
+				  AND (normalized_name = $1 OR ($2 <> '' AND primary_domain = $2))
+				LIMIT 1
+			`, norm, dom, ac.ActiveOrgID).Scan(&similarName)
+			if similarName != "" {
+				duplicateHint = fmt.Sprintf("A network organisation named '%s' looks similar. A new record was created; if they are the same company, request a merge once the vendor confirms.", similarName)
+			}
 			slug := fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
 			err := s.pool.QueryRow(r.Context(), `
 				INSERT INTO organisations (name, slug, normalized_name, primary_domain, org_type, is_verified_client, is_private_record)
@@ -502,7 +536,7 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 		_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskSendEmail, "critical", integrations.EmailPayload{
 			To:      req.InviteEmail,
 			Subject: fmt.Sprintf("%s requested your Chainmark security profile", clientName),
-			HTML:    fmt.Sprintf("<p><strong>%s</strong> has invited your organisation to share your standardized security profile on Chainmark. <a href='%s/dashboard'>Review & Approve Request</a></p>", clientName, s.cfg.AppURL),
+			HTML:    fmt.Sprintf("<p><strong>%s</strong> has invited your organisation to share your standardized security profile on Chainmark. <a href='%s/dashboard'>Review & Approve Request</a></p>", html.EscapeString(clientName), s.cfg.AppURL),
 		})
 	}
 
@@ -701,12 +735,32 @@ func (s *Server) handleUpgradePrivateToNetwork(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "network_supplier_org_id is required")
 		return
 	}
-	_, err := s.pool.Exec(r.Context(), `
+	if !isValidUUID(req.NetworkSupplierOrgID) {
+		writeError(w, http.StatusBadRequest, "invalid network_supplier_org_id")
+		return
+	}
+	// The target must be a real network supplier the client could also find and
+	// invite through the directory (same visibility and block rules).
+	var visible bool
+	if s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 `+visibleListing+`)`, ac.ActiveOrgID, req.NetworkSupplierOrgID).Scan(&visible) != nil || !visible {
+		writeError(w, http.StatusForbidden, "that supplier is not available to connect with")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `
 		UPDATE connections SET supplier_org_id = $1, mode = 'network_invited', invited_at = NOW(), updated_at = NOW()
 		WHERE id = $2 AND client_org_id = $3 AND mode = 'private_only'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM connections c2
+		      WHERE c2.client_org_id = $3 AND c2.supplier_org_id = $1
+		        AND c2.product_id IS NOT DISTINCT FROM connections.product_id
+		  )
 	`, req.NetworkSupplierOrgID, id, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusConflict, "connection is not a private record, or you already have a connection with that supplier")
 		return
 	}
 	s.auditLog(r, "connection.upgraded_to_network", "connection", id, req)
@@ -716,11 +770,14 @@ func (s *Server) handleUpgradePrivateToNetwork(w http.ResponseWriter, r *http.Re
 func (s *Server) handleListMergeRequests(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT mr.id, mr.source_org_id, so.name, mr.target_org_id, to2.name, mr.detection_reason, mr.status, mr.created_at
+		SELECT mr.id, mr.source_org_id, so.name, mr.target_org_id, to2.name, mr.detection_reason, mr.status, mr.created_at,
+		       COALESCE(mr.requesting_org_id::text, ''), COALESCE(ro.name, ''), mr.moved_connections,
+		       EXISTS(SELECT 1 FROM org_memberships m WHERE m.org_id = mr.source_org_id AND m.role IN ('owner','admin'))
 		FROM merge_requests mr
 		JOIN organisations so ON so.id = mr.source_org_id
 		JOIN organisations to2 ON to2.id = mr.target_org_id
-		WHERE mr.source_org_id = $1 OR mr.target_org_id = $1
+		LEFT JOIN organisations ro ON ro.id = mr.requesting_org_id
+		WHERE mr.source_org_id = $1 OR mr.target_org_id = $1 OR mr.requesting_org_id = $1
 		ORDER BY mr.created_at DESC
 	`, ac.ActiveOrgID)
 	if err != nil {
@@ -730,21 +787,46 @@ func (s *Server) handleListMergeRequests(w http.ResponseWriter, r *http.Request)
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, sid, sname, tid, tname, reason, status string
+		var id, sid, sname, tid, tname, reason, status, rid, rname string
+		var moved int
+		var sourceHasAdmins bool
 		var createdAt time.Time
-		if rows.Scan(&id, &sid, &sname, &tid, &tname, &reason, &status, &createdAt) == nil {
+		if rows.Scan(&id, &sid, &sname, &tid, &tname, &reason, &status, &createdAt, &rid, &rname, &moved, &sourceHasAdmins) == nil {
+			approver := mergeApproverOrg(rid, sid, tid)
 			out = append(out, map[string]any{
 				"id": id, "source_org_id": sid, "source_org_name": sname,
 				"target_org_id": tid, "target_org_name": tname,
+				"requesting_org_id": rid, "requesting_org_name": rname,
 				"detection_reason": reason, "status": status, "created_at": createdAt,
+				"moved_connections": moved,
+				"approver_org_id":   approver,
+				"can_approve":       status == "pending" && rid != "" && approver == ac.ActiveOrgID && isAdminRole(ac.OrgRole),
+				"can_reject":        status == "pending" && isAdminRole(ac.OrgRole) && (approver == ac.ActiveOrgID || rid == ac.ActiveOrgID || rid == ""),
 			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"merge_requests": out})
 }
 
+// mergeApproverOrg decides who must consent to a merge. Normally the target
+// (canonical) organisation approves, because connections arrive on it. When the
+// target itself asks to absorb another record, the source organisation must
+// confirm it really is the same company.
+func mergeApproverOrg(requestingOrgID, sourceOrgID, targetOrgID string) string {
+	if requestingOrgID != "" && requestingOrgID == targetOrgID {
+		return sourceOrgID
+	}
+	return targetOrgID
+}
+
+// handleCreateMergeRequest records that source_org_id is a duplicate of
+// target_org_id. Only owners/admins may ask, and only when their organisation
+// is the source, the target, or a client with its own connection to the source.
 func (s *Server) handleCreateMergeRequest(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "request organisation merges") {
+		return
+	}
 	var req struct {
 		SourceOrgID string `json:"source_org_id"`
 		TargetOrgID string `json:"target_org_id"`
@@ -754,23 +836,113 @@ func (s *Server) handleCreateMergeRequest(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "source_org_id and target_org_id are required")
 		return
 	}
+	if !isValidUUID(req.SourceOrgID) || !isValidUUID(req.TargetOrgID) || req.SourceOrgID == req.TargetOrgID {
+		writeError(w, http.StatusBadRequest, "source_org_id and target_org_id must be two different organisation ids")
+		return
+	}
+	if len(req.Reason) > 500 {
+		writeError(w, http.StatusBadRequest, "detection_reason must be 500 characters or fewer")
+		return
+	}
+	ctx := r.Context()
+	var srcPrivate, srcIsSupplier bool
+	var srcOwner string
+	if s.pool.QueryRow(ctx, `
+		SELECT is_private_record, COALESCE(private_owner_org_id::text, ''), org_type IN ('supplier', 'both')
+		FROM organisations WHERE id = $1
+	`, req.SourceOrgID).Scan(&srcPrivate, &srcOwner, &srcIsSupplier) != nil {
+		writeError(w, http.StatusNotFound, "source organisation not found")
+		return
+	}
+	var tgtPrivate, tgtIsSupplier bool
+	if s.pool.QueryRow(ctx, `
+		SELECT is_private_record, org_type IN ('supplier', 'both') FROM organisations WHERE id = $1
+	`, req.TargetOrgID).Scan(&tgtPrivate, &tgtIsSupplier) != nil || tgtPrivate {
+		writeError(w, http.StatusNotFound, "target organisation not found")
+		return
+	}
+	if !srcIsSupplier || !tgtIsSupplier {
+		writeError(w, http.StatusBadRequest, "only supplier organisations can be merged")
+		return
+	}
+	// A private vendor record belongs to exactly one client; nobody else may touch it.
+	if srcPrivate && srcOwner != ac.ActiveOrgID {
+		writeError(w, http.StatusNotFound, "source organisation not found")
+		return
+	}
+
+	me := ac.ActiveOrgID
+	switch {
+	case me == req.SourceOrgID:
+		// A vendor folding its own duplicate record into the canonical one.
+	case me == req.TargetOrgID:
+		// A vendor claiming a duplicate record. Someone who speaks for the source
+		// must confirm, so the source needs an owner or admin.
+		if srcPrivate {
+			writeError(w, http.StatusForbidden, "private vendor records can only be merged by the client that owns them")
+			return
+		}
+		var hasAdmins bool
+		_ = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM org_memberships WHERE org_id = $1 AND role IN ('owner','admin'))`, req.SourceOrgID).Scan(&hasAdmins)
+		if !hasAdmins {
+			writeError(w, http.StatusUnprocessableEntity, "that record has no members who could confirm the merge; ask the clients connected to it to re-invite you instead")
+			return
+		}
+	default:
+		// A client pointing its own connection at the canonical organisation.
+		var connected bool
+		_ = s.pool.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM connections WHERE client_org_id = $1 AND supplier_org_id = $2 AND product_id IS NULL)
+		`, me, req.SourceOrgID).Scan(&connected)
+		if !connected {
+			writeError(w, http.StatusForbidden, "you can only request merges for organisations you are, or that you are connected to")
+			return
+		}
+	}
+
+	var dup bool
+	_ = s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM merge_requests WHERE source_org_id = $1 AND target_org_id = $2 AND requesting_org_id = $3 AND status = 'pending')
+	`, req.SourceOrgID, req.TargetOrgID, me).Scan(&dup)
+	if dup {
+		writeError(w, http.StatusConflict, "an identical merge request is already pending")
+		return
+	}
 	var id string
-	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO merge_requests (source_org_id, target_org_id, requested_by_user_id, detection_reason)
-		VALUES ($1, $2, NULLIF($3, '')::uuid, COALESCE(NULLIF($4, ''), 'Duplicate supplier identity'))
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO merge_requests (source_org_id, target_org_id, requested_by_user_id, requesting_org_id, detection_reason)
+		VALUES ($1, $2, NULLIF($3, '')::uuid, $4, COALESCE(NULLIF($5, ''), 'Duplicate supplier identity'))
 		RETURNING id
-	`, req.SourceOrgID, req.TargetOrgID, ac.UserID, req.Reason).Scan(&id)
+	`, req.SourceOrgID, req.TargetOrgID, ac.UserID, me, strings.TrimSpace(req.Reason)).Scan(&id)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
 	s.auditLog(r, "merge_request.created", "merge_request", id, req)
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "status": "pending"})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id": id, "status": "pending",
+		"approver_org_id": mergeApproverOrg(me, req.SourceOrgID, req.TargetOrgID),
+	})
 }
 
+// handleResolveMergeRequest approves or rejects a pending merge.
+//
+// Approval comes from an owner/admin of the approver organisation (see
+// mergeApproverOrg). The requester may withdraw its own request by rejecting.
+// On approval, company-level connections move from source to target in one
+// transaction: every one of them when the source or target asked (the vendor
+// itself is consolidating), otherwise only the requesting client's own.
+// Connections that would duplicate an existing one with the target stay put.
 func (s *Server) handleResolveMergeRequest(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "resolve organisation merges") {
+		return
+	}
 	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid merge request id")
+		return
+	}
 	var req struct {
 		Decision string `json:"decision"` // approved or rejected
 	}
@@ -778,21 +950,73 @@ func (s *Server) handleResolveMergeRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "decision must be approved or rejected")
 		return
 	}
-	var srcID, dstID string
-	err := s.pool.QueryRow(r.Context(), `
-		UPDATE merge_requests SET status = $1, reviewed_by = NULLIF($2, '')::uuid, reviewed_at = NOW()
-		WHERE id = $3 AND status = 'pending' RETURNING source_org_id, target_org_id
-	`, req.Decision, ac.UserID, id).Scan(&srcID, &dstID)
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	var srcID, dstID, requester string
+	err = tx.QueryRow(ctx, `
+		SELECT source_org_id, target_org_id, COALESCE(requesting_org_id::text, '')
+		FROM merge_requests WHERE id = $1 AND status = 'pending' FOR UPDATE
+	`, id).Scan(&srcID, &dstID, &requester)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "pending merge request not found")
 		return
 	}
+	approver := mergeApproverOrg(requester, srcID, dstID)
+	me := ac.ActiveOrgID
 	if req.Decision == "approved" {
-		// Re-point connections from duplicate source org to canonical target org
-		_, _ = s.pool.Exec(r.Context(), `UPDATE connections SET supplier_org_id = $1 WHERE supplier_org_id = $2`, dstID, srcID)
+		if requester == "" {
+			writeError(w, http.StatusConflict, "this merge request predates merge authorisation checks and can only be rejected; create a new request")
+			return
+		}
+		if me != approver {
+			writeError(w, http.StatusForbidden, "only the organisation being merged into (or, for a claimed duplicate, the duplicate itself) can approve this merge")
+			return
+		}
+	} else if me != approver && me != requester && !(requester == "" && (me == srcID || me == dstID)) {
+		writeError(w, http.StatusForbidden, "you are not a party to this merge request")
+		return
 	}
-	s.auditLog(r, "merge_request."+req.Decision, "merge_request", id, map[string]string{"source_org_id": srcID, "target_org_id": dstID})
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Decision})
+
+	moved := int64(0)
+	if req.Decision == "approved" {
+		vendorLevel := requester == srcID || requester == dstID
+		tag, err := tx.Exec(ctx, `
+			UPDATE connections c SET supplier_org_id = $1, updated_at = NOW()
+			WHERE c.supplier_org_id = $2 AND c.product_id IS NULL
+			  AND ($3 OR c.client_org_id = $4::uuid)
+			  AND c.client_org_id <> $1
+			  AND NOT EXISTS (
+			      SELECT 1 FROM connections c2
+			      WHERE c2.client_org_id = c.client_org_id AND c2.supplier_org_id = $1 AND c2.product_id IS NULL
+			  )
+		`, dstID, srcID, vendorLevel, requester)
+		if err != nil {
+			writeServerError(w, err, "failed to move connections")
+			return
+		}
+		moved = tag.RowsAffected()
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE merge_requests SET status = $1, reviewed_by = NULLIF($2, '')::uuid, reviewed_at = NOW(), moved_connections = $3
+		WHERE id = $4
+	`, req.Decision, ac.UserID, moved, id); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "merge_request."+req.Decision, "merge_request", id, map[string]any{
+		"source_org_id": srcID, "target_org_id": dstID, "requesting_org_id": requester, "moved_connections": moved,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Decision, "moved_connections": moved})
 }
 
 func (s *Server) handleFederatedOverview(w http.ResponseWriter, r *http.Request) {
@@ -847,8 +1071,18 @@ func (s *Server) handleFederatedOverview(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// handleAddFederatedSubEntity links a subsidiary under the active (parent)
+// organisation. Linking exposes the child's vendor and risk counts to the
+// parent, so the caller must be an owner/admin of both organisations.
 func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "manage federated sub-entities") {
+		return
+	}
+	if ac.UserID == "" {
+		writeError(w, http.StatusForbidden, "sub-entities must be linked by a signed-in owner or admin of both organisations")
+		return
+	}
 	var req struct {
 		ChildOrgID string `json:"child_org_id"`
 		Name       string `json:"name"`
@@ -858,14 +1092,28 @@ func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	childID := req.ChildOrgID
+	childID := strings.TrimSpace(req.ChildOrgID)
+	if childID != "" {
+		if !isValidUUID(childID) || childID == ac.ActiveOrgID {
+			writeError(w, http.StatusBadRequest, "invalid child_org_id")
+			return
+		}
+		if !s.userIsOrgAdmin(r.Context(), ac.UserID, childID) {
+			writeError(w, http.StatusForbidden, "you must be an owner or admin of the organisation you are adding as a sub-entity")
+			return
+		}
+	}
 	if childID == "" && strings.TrimSpace(req.Name) != "" {
+		if len(req.Name) > 120 {
+			writeError(w, http.StatusBadRequest, "name must be 120 characters or fewer")
+			return
+		}
 		norm := normalizeOrgName(req.Name)
 		dom := strings.ToLower(strings.TrimSpace(req.Domain))
 		// First check if the user already belongs to an existing organisation matching this name/domain so rollups aggregate real vendors & risks!
 		_ = s.pool.QueryRow(r.Context(), `
 			SELECT o.id FROM organisations o
-			JOIN org_memberships m ON m.org_id = o.id
+			JOIN org_memberships m ON m.org_id = o.id AND m.role IN ('owner', 'admin')
 			WHERE m.user_id = $1 AND o.id <> $2
 			  AND (o.normalized_name = $3 OR LOWER(o.name) = LOWER($4) OR ($5 <> '' AND LOWER(COALESCE(o.primary_domain,'')) = $5))
 			LIMIT 1
@@ -899,12 +1147,15 @@ func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleCreateFederatedComm(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "send federated communications") {
+		return
+	}
 	var req struct {
 		Title string `json:"title"`
 		Body  string `json:"body"`
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
-		writeError(w, http.StatusBadRequest, "title and body are required")
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" || len(req.Title) > 200 || len(req.Body) > 10000 {
+		writeError(w, http.StatusBadRequest, "title (1-200 characters) and body (up to 10,000) are required")
 		return
 	}
 	var id string

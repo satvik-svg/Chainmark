@@ -1,3 +1,6 @@
+/** Error thrown by apiFetch: carries the HTTP status and the parsed JSON body. */
+export type ApiError = Error & { status?: number; data?: any };
+
 export async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
   if (init?.headers) {
@@ -23,7 +26,7 @@ export async function apiFetch<T = any>(path: string, init?: RequestInit): Promi
   }
   if (!res.ok) {
     const msg = data?.error || `Request failed (${res.status})`;
-    throw Object.assign(new Error(msg), { status: res.status });
+    throw Object.assign(new Error(msg), { status: res.status, data });
   }
   return data as T;
 }

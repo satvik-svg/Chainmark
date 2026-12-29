@@ -483,6 +483,27 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           )}
 
           {loadError && <p role="alert">{loadError}</p>}
+          {session.email_delivery_enabled && session.user?.email_verified === false && (
+            <div role="status" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#8B5100]/30 bg-[#8B5100]/8 px-4 py-3 text-[13px] text-[#172235]">
+              <span>
+                Confirm your email address ({session.user?.email}) using the link we sent. Vendors can only be matched to your
+                organisation by email once it is confirmed.
+              </span>
+              <button
+                onClick={async () => {
+                  try {
+                    await apiFetch("/api/v1/auth/email/resend-verification", { method: "POST" });
+                    notify("Verification email sent");
+                  } catch (err: any) {
+                    notify(err.message || "Could not send the verification email");
+                  }
+                }}
+                className="shrink-0 text-[12px] font-medium text-[#2456A2] hover:underline"
+              >
+                Resend link
+              </button>
+            </div>
+          )}
           {((supplier&&nav==="overview")||nav==="directory")&&<Directory supplier={supplier} org={org} onNotify={notify}/>}
  {nav === "overview" && !supplier && (
             <div className="space-y-6">

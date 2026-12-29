@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/mail"
 	"regexp"
@@ -30,6 +31,9 @@ type Server struct {
 	router     chi.Router
 	rlMu       sync.Mutex
 	loginHits  map[string][]time.Time
+	// dummyPasswordHash lets failed logins for unknown emails cost the same
+	// hashing time as wrong passwords for real accounts.
+	dummyPasswordHash string
 }
 
 type authCtxKey struct{}
@@ -44,6 +48,7 @@ type AuthContext struct {
 	MFAEnabled  bool
 	MFAVerified bool
 	ViaAPIKey   bool
+	APIKeyID    string
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool, dispatcher *jobs.Dispatcher) *Server {
@@ -53,6 +58,7 @@ func New(cfg *config.Config, pool *pgxpool.Pool, dispatcher *jobs.Dispatcher) *S
 		dispatcher: dispatcher,
 		loginHits:  map[string][]time.Time{},
 	}
+	s.dummyPasswordHash, _ = crypto.HashPassword("chainmark-timing-equaliser")
 	s.router = s.buildRouter()
 	return s
 }
@@ -78,8 +84,17 @@ func (s *Server) buildRouter() chi.Router {
 			next.ServeHTTP(w, r)
 		})
 	})
+	// Only explicitly configured origins may make credentialed cross-origin calls.
+	// The web app reaches the API same-origin through its /api/v1 rewrite, so preview
+	// deployments that need direct access must be listed in ALLOWED_ORIGINS.
+	// An empty list would make the CORS middleware allow every origin, so fall
+	// back to the app's own URL.
+	origins := s.cfg.AllowedOrigins
+	if len(origins) == 0 && s.cfg.AppURL != "" {
+		origins = []string{s.cfg.AppURL}
+	}
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   append(s.cfg.AllowedOrigins, "https://*.vercel.app"),
+		AllowedOrigins:   origins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
 		AllowCredentials: true,
@@ -100,10 +115,16 @@ func (s *Server) buildRouter() chi.Router {
 		r.Post("/auth/register", s.handleRegister)
 		r.Post("/auth/login", s.handleLogin)
 		r.Post("/auth/logout", s.handleLogout)
+		r.Post("/auth/password/forgot", s.handleForgotPassword)
+		r.Post("/auth/password/reset", s.handleResetPassword)
+		r.Post("/auth/email/verify", s.handleVerifyEmail)
 		r.Post("/public/quick-scan", s.handlePublicQuickScan) // Free lead-magnet domain/trust-centre instant check
 		r.Get("/public/approvals/{token}", s.handleGetPublicApproval)
 		r.Post("/public/approvals/{token}/decide", s.handleDecidePublicApproval)
 		r.Post("/integrations/jira/webhook", s.handleJiraInboundWebhook)
+		// Scheduled jobs for serverless deployments (Vercel Cron sends GET with a Bearer CRON_SECRET).
+		r.Get("/internal/cron/{task}", s.handleInternalCron)
+		r.Post("/internal/cron/{task}", s.handleInternalCron)
 
 		// Authenticated endpoints
 		r.Group(func(r chi.Router) {
@@ -116,6 +137,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/auth/mfa/totp/setup", s.handleMFASetup)
 			r.Post("/auth/mfa/totp/verify", s.handleMFAVerify)
 			r.Post("/auth/mfa/challenge", s.handleMFAChallenge)
+			r.Post("/auth/email/resend-verification", s.handleResendVerification)
 			r.Get("/sso/config", s.handleGetSSOConfig)
 			r.Put("/sso/config", s.handleUpsertSSOConfig)
 			r.Get("/auth/api-keys", s.handleListAPIKeys)
@@ -221,6 +243,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/reporting/executive", s.handleExecutiveReporting)
 			r.Get("/integrations", s.handleListIntegrations)
 			r.Put("/integrations/{provider}", s.handleUpsertIntegration)
+			r.Post("/integrations/jira/inbound-secret", s.handleRotateJiraInboundSecret)
 			r.Get("/webhooks", s.handleListWebhooks)
 			r.Post("/webhooks", s.handleCreateWebhook)
 			r.Delete("/webhooks/{id}", s.handleDeleteWebhook)
@@ -245,27 +268,47 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
+		isMutation := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
 
-		// 1. Check Bearer API key
+		// 1. Check Bearer API key. A key acts with the lower of its own role and its
+		//    creator's current role, and stops working once the creator leaves the org.
 		authHdr := r.Header.Get("Authorization")
 		if strings.HasPrefix(authHdr, "Bearer cm_") {
 			rawKey := strings.TrimPrefix(authHdr, "Bearer ")
 			hash := crypto.SHA256Hex(rawKey)
-			var orgID, keyName string
+			var keyID, orgID, keyName, keyRole, creatorRole string
 			err := s.pool.QueryRow(ctx, `
-				SELECT org_id, name FROM api_keys
-				WHERE key_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > NOW())
-			`, hash).Scan(&orgID, &keyName)
+				SELECT k.id, k.org_id, k.name, k.role, COALESCE(m.role, '')
+				FROM api_keys k
+				LEFT JOIN org_memberships m ON m.org_id = k.org_id AND m.user_id = k.created_by
+				WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > NOW())
+			`, hash).Scan(&keyID, &orgID, &keyName, &keyRole, &creatorRole)
 			if err != nil {
 				writeError(w, http.StatusUnauthorized, "invalid or revoked API key")
 				return
 			}
-			_, _ = s.pool.Exec(ctx, `UPDATE api_keys SET last_used_at = NOW() WHERE key_hash = $1`, hash)
+			if creatorRole == "" {
+				writeError(w, http.StatusUnauthorized, "this API key's creator is no longer a member of the organisation; mint a new key")
+				return
+			}
+			_, _ = s.pool.Exec(ctx, `UPDATE api_keys SET last_used_at = NOW() WHERE id = $1`, keyID)
 			ac := &AuthContext{
 				FullName:    "API Key: " + keyName,
 				ActiveOrgID: orgID,
-				OrgRole:     "admin",
+				OrgRole:     minRole(keyRole, creatorRole),
 				ViaAPIKey:   true,
+				APIKeyID:    keyID,
+			}
+			// Keys are organisation credentials, not people: they cannot manage
+			// sessions, MFA or other keys, and cannot create organisations.
+			if (strings.HasPrefix(r.URL.Path, "/api/v1/auth/") && !(r.Method == http.MethodGet && r.URL.Path == "/api/v1/auth/session")) ||
+				r.URL.Path == "/api/v1/orgs" {
+				writeError(w, http.StatusForbidden, "API keys cannot manage sessions, MFA, API keys or organisations")
+				return
+			}
+			if ac.OrgRole == "viewer" && isMutation && r.URL.Path != "/api/v1/insights/query" {
+				writeError(w, http.StatusForbidden, "this API key is read-only")
+				return
 			}
 			if s.connectionAccess(w, r, ac) {
 				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authCtxKey{}, ac)))
@@ -300,6 +343,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 
+		// A session that has not passed the second factor may only read its own
+		// state or complete the MFA challenge.
+		if ac.MFAEnabled && !ac.MFAVerified &&
+			!(r.Method == http.MethodGet && r.URL.Path == "/api/v1/auth/session") &&
+			r.URL.Path != "/api/v1/auth/mfa/challenge" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "multi-factor verification required", "mfa_required": true})
+			return
+		}
+
 		// Auto-heal session if active_org_id was deleted or empty, by falling back to user's first membership
 		if ac.ActiveOrgID == "" {
 			var fallbackOrg, fallbackRole string
@@ -322,10 +374,10 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		}
 
 		// Enforce Viewer read-only role across all mutating endpoints
-		isMutation := r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch || r.Method == http.MethodDelete
 		viewerAllowedPost := r.URL.Path == "/api/v1/auth/switch-org" ||
 			r.URL.Path == "/api/v1/orgs" ||
 			r.URL.Path == "/api/v1/insights/query" ||
+			r.URL.Path == "/api/v1/auth/email/resend-verification" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/")
 		if ac.OrgRole == "viewer" && isMutation && !viewerAllowedPost {
 			writeError(w, http.StatusForbidden, "viewers have read-only access and cannot modify organisation data")
@@ -383,6 +435,78 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
+var roleRanks = map[string]int{"viewer": 0, "analyst": 1, "admin": 2, "owner": 3}
+
+// roleRank orders membership roles; unknown roles rank below viewer.
+func roleRank(role string) int {
+	if rank, ok := roleRanks[role]; ok {
+		return rank
+	}
+	return -1
+}
+
+func isAdminRole(role string) bool {
+	return role == "owner" || role == "admin"
+}
+
+// minRole returns the less privileged of two roles. Owner is capped at admin,
+// because an API key never holds ownership.
+func minRole(a, b string) string {
+	if a == "owner" {
+		a = "admin"
+	}
+	if b == "owner" {
+		b = "admin"
+	}
+	if roleRank(a) <= roleRank(b) {
+		return a
+	}
+	return b
+}
+
+// requireAdmin writes a 403 and returns false unless the caller is an owner or
+// admin of the active organisation.
+func requireAdmin(w http.ResponseWriter, ac *AuthContext, action string) bool {
+	if ac != nil && isAdminRole(ac.OrgRole) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "only organisation owners or admins can "+action)
+	return false
+}
+
+// userIsOrgAdmin reports whether a person (not an API key) is an owner or admin of orgID.
+func (s *Server) userIsOrgAdmin(ctx context.Context, userID, orgID string) bool {
+	if userID == "" || !isValidUUID(orgID) {
+		return false
+	}
+	var ok bool
+	_ = s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM org_memberships WHERE user_id = $1 AND org_id = $2 AND role IN ('owner', 'admin'))
+	`, userID, orgID).Scan(&ok)
+	return ok
+}
+
+// supplierAccess reports whether the active organisation may act on supplierOrgID's
+// outside-in data: its own org, a private vendor record it owns, or (when
+// allowConnected) a supplier it has an active connection with.
+func (s *Server) supplierAccess(ctx context.Context, activeOrgID, supplierOrgID string, allowConnected bool) bool {
+	if supplierOrgID == activeOrgID {
+		return true
+	}
+	if !isValidUUID(supplierOrgID) {
+		return false
+	}
+	var ok bool
+	_ = s.pool.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM organisations WHERE id = $1 AND is_private_record = TRUE AND private_owner_org_id = $2)
+		    OR ($3 AND EXISTS(
+		        SELECT 1 FROM connections
+		        WHERE client_org_id = $2 AND supplier_org_id = $1
+		          AND mode IN ('private_only', 'network_invited', 'network_connected')))
+	`, supplierOrgID, activeOrgID, allowConnected).Scan(&ok)
+	return ok
+}
+
 func writeServerError(w http.ResponseWriter, err error, publicMsg string) {
 	if err != nil {
 		slog.Error("api error", "public_msg", publicMsg, "err", err)
@@ -405,6 +529,16 @@ func isValidEmail(raw string) bool {
 		return false
 	}
 	return emailSafeRe.MatchString(s)
+}
+
+// clientIP returns the caller's address without its port. RealIP middleware has
+// already applied X-Forwarded-For / X-Real-IP, so behind an untrusted proxy this
+// value can be spoofed; use it only for coarse abuse limits.
+func clientIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
 }
 
 func isValidUUID(raw string) bool {
