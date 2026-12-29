@@ -325,6 +325,9 @@ func (s *Server) handleCreatePrivateVendor(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+// inviteEmailDailyBudget caps vendor invite emails per client organisation per rolling 24 hours.
+const inviteEmailDailyBudget = 25
+
 // MODE B: Explicit Network Invite / Connect — verified clients only, Redis cooldown, vendor must approve.
 func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
@@ -361,9 +364,23 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "please provide a valid vendor invite email")
 		return
 	}
-	if req.InviteEmail != "" && !s.dispatcher.CheckInviteCooldown(r.Context(), ac.ActiveOrgID, req.InviteEmail) {
-		writeError(w, http.StatusTooManyRequests, "invite cooldown active: cannot re-invite the same vendor email within 72 hours")
-		return
+	if req.InviteEmail != "" {
+		// Durable checks (shared by every serverless instance): one email per
+		// address per 72 hours, and a rolling daily budget per organisation.
+		var recentSame, recentTotal int
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT count(*) FILTER (WHERE lower(invite_email) = $2 AND invited_at > NOW() - INTERVAL '72 hours'),
+			       count(*) FILTER (WHERE invited_at > NOW() - INTERVAL '24 hours')
+			FROM connections WHERE client_org_id = $1 AND invite_email IS NOT NULL
+		`, ac.ActiveOrgID, req.InviteEmail).Scan(&recentSame, &recentTotal)
+		if recentTotal >= inviteEmailDailyBudget {
+			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("invite limit reached: at most %d vendor invite emails per organisation per 24 hours", inviteEmailDailyBudget))
+			return
+		}
+		if recentSame > 0 || !s.dispatcher.CheckInviteCooldown(r.Context(), ac.ActiveOrgID, req.InviteEmail) {
+			writeError(w, http.StatusTooManyRequests, "invite cooldown active: cannot re-invite the same vendor email within 72 hours")
+			return
+		}
 	}
 
 	supplierID := req.ExistingSupplierID
@@ -402,45 +419,37 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 		norm := normalizeOrgName(req.Name)
 		dom := strings.ToLower(strings.TrimSpace(req.Domain))
 
-		// Safe identity matching:
-		// 1) If invite_email belongs to a registered Chainmark user, match THEIR organisation accurately.
-		// 2) Otherwise only match an existing public org by exact normalized name (or non-generic corporate domain + matching name).
+		// Identity matching never merges on claims anyone can make. Names and
+		// primary domains are self-declared and unverified, so they only produce
+		// a hint. The one automatic match is an invite email that belongs to a
+		// person who has verified it and is an owner or admin of a supplier org.
 		var existingID, existingName string
 		if req.InviteEmail != "" {
 			_ = s.pool.QueryRow(r.Context(), `
 				SELECT o.id, o.name
 				FROM users u
-				JOIN org_memberships m ON m.user_id = u.id
+				JOIN org_memberships m ON m.user_id = u.id AND m.role IN ('owner', 'admin')
 				JOIN organisations o ON o.id = m.org_id
-				WHERE u.email = $1 AND o.is_private_record = FALSE AND o.id <> $2
+				WHERE u.email = $1 AND u.email_verified_at IS NOT NULL
+				  AND o.is_private_record = FALSE AND o.org_type IN ('supplier', 'both') AND o.id <> $2
 				ORDER BY m.created_at LIMIT 1
 			`, req.InviteEmail, ac.ActiveOrgID).Scan(&existingID, &existingName)
-		}
-		if existingID == "" {
-			genericDomains := map[string]bool{
-				"gmail.com": true, "googlemail.com": true, "outlook.com": true, "hotmail.com": true,
-				"yahoo.com": true, "icloud.com": true, "proton.me": true, "protonmail.com": true,
-				"github.com": true, "example.com": true, "example.org": true, "example.net": true,
-			}
-			safeDom := dom
-			if genericDomains[safeDom] {
-				safeDom = ""
-			}
-			_ = s.pool.QueryRow(r.Context(), `
-				SELECT id, name FROM organisations
-				WHERE is_private_record = FALSE AND id <> $3
-				  AND (
-				      normalized_name = $1 OR
-				      ($2 <> '' AND primary_domain = $2 AND (normalized_name LIKE $1 || '%' OR $1 LIKE normalized_name || '%'))
-				  )
-				LIMIT 1
-			`, norm, safeDom, ac.ActiveOrgID).Scan(&existingID, &existingName)
 		}
 
 		if existingID != "" {
 			supplierID = existingID
-			duplicateHint = fmt.Sprintf("Matched existing network organisation '%s'", existingName)
+			duplicateHint = fmt.Sprintf("Matched existing network organisation '%s' (the invite email belongs to one of its verified admins)", existingName)
 		} else {
+			var similarName string
+			_ = s.pool.QueryRow(r.Context(), `
+				SELECT name FROM organisations
+				WHERE is_private_record = FALSE AND id <> $3 AND org_type IN ('supplier', 'both')
+				  AND (normalized_name = $1 OR ($2 <> '' AND primary_domain = $2))
+				LIMIT 1
+			`, norm, dom, ac.ActiveOrgID).Scan(&similarName)
+			if similarName != "" {
+				duplicateHint = fmt.Sprintf("A network organisation named '%s' looks similar. A new record was created; if they are the same company, request a merge once the vendor confirms.", similarName)
+			}
 			slug := fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
 			err := s.pool.QueryRow(r.Context(), `
 				INSERT INTO organisations (name, slug, normalized_name, primary_domain, org_type, is_verified_client, is_private_record)
