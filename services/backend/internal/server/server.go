@@ -301,6 +301,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			return
 		}
 
+		// A session that has not passed the second factor may only read its own
+		// state or complete the MFA challenge.
+		if ac.MFAEnabled && !ac.MFAVerified &&
+			!(r.Method == http.MethodGet && r.URL.Path == "/api/v1/auth/session") &&
+			r.URL.Path != "/api/v1/auth/mfa/challenge" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "multi-factor verification required", "mfa_required": true})
+			return
+		}
+
 		// Auto-heal session if active_org_id was deleted or empty, by falling back to user's first membership
 		if ac.ActiveOrgID == "" {
 			var fallbackOrg, fallbackRole string

@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
 	"chainmark/backend/internal/crypto"
@@ -198,13 +201,20 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mfaVerified := !mfaEnabled
-	if mfaEnabled && totpEnc != nil && req.TOTPCode != "" {
+	// With MFA on, no session exists until the second factor is proven.
+	if mfaEnabled {
+		code := strings.TrimSpace(req.TOTPCode)
+		if code == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "enter the 6-digit code from your authenticator app", "mfa_required": true})
+			return
+		}
+		if totpEnc == nil || *totpEnc == "" {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "MFA is enabled but no authenticator is registered; contact support", "mfa_required": true})
+			return
+		}
 		secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, *totpEnc)
-		if err == nil && totp.Validate(req.TOTPCode, secret) {
-			mfaVerified = true
-		} else {
-			writeError(w, http.StatusUnauthorized, "invalid MFA code")
+		if err != nil || !s.consumeTOTP(r.Context(), userID, secret, code) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid or already used MFA code", "mfa_required": true})
 			return
 		}
 	}
@@ -216,8 +226,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	expires := time.Now().UTC().Add(7 * 24 * time.Hour)
 	_, err = s.pool.Exec(r.Context(), `
 		INSERT INTO sessions (user_id, active_org_id, token_hash, mfa_verified, ip_address, user_agent, expires_at)
-		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7)
-	`, userID, activeOrgID, crypto.SHA256Hex(rawToken), mfaVerified, r.RemoteAddr, r.UserAgent(), expires)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, TRUE, $4, $5, $6)
+	`, userID, activeOrgID, crypto.SHA256Hex(rawToken), r.RemoteAddr, r.UserAgent(), expires)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -226,7 +236,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	setSessionCookie(w, r, rawToken, expires)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":          map[string]any{"id": userID, "email": req.Email, "full_name": fullName, "mfa_enabled": mfaEnabled},
-		"mfa_required":  mfaEnabled && !mfaVerified,
+		"mfa_required":  false,
 		"active_org_id": activeOrgID,
 	})
 }
@@ -324,8 +334,63 @@ func (s *Server) handleSwitchOrg(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"active_org_id": req.OrgID})
 }
 
+// consumeTOTP accepts a 6-digit code for the current 30-second step or one step
+// either side, and records the step so the same code cannot be replayed.
+func (s *Server) consumeTOTP(ctx context.Context, userID, secret, code string) bool {
+	return s.consumeTOTPStep(ctx, userID, secret, code, true)
+}
+
+// consumeTOTPStep checks a code. With strict, the step must be newer than the
+// last accepted one; without it (activating a brand-new secret) the same step is
+// allowed, so the user can confirm right after entering a code from the old app.
+func (s *Server) consumeTOTPStep(ctx context.Context, userID, secret, code string, strict bool) bool {
+	code = strings.TrimSpace(code)
+	if len(code) != 6 || secret == "" {
+		return false
+	}
+	opts := totp.ValidateOpts{Period: 30, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1}
+	now := time.Now().UTC()
+	for _, skew := range []int64{0, -1, 1} {
+		t := now.Add(time.Duration(skew*30) * time.Second)
+		expected, err := totp.GenerateCodeCustom(secret, t, opts)
+		if err != nil {
+			return false
+		}
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(code)) == 1 {
+			step := t.Unix() / 30
+			query := `UPDATE users SET totp_last_step = $1 WHERE id = $2 AND totp_last_step < $1`
+			if !strict {
+				query = `UPDATE users SET totp_last_step = $1 WHERE id = $2 AND totp_last_step <= $1`
+			}
+			tag, err := s.pool.Exec(ctx, query, step, userID)
+			return err == nil && tag.RowsAffected() == 1
+		}
+	}
+	return false
+}
+
+// handleMFASetup creates a new authenticator secret. It stays pending, and the
+// active secret (if any) keeps working, until handleMFAVerify proves the user
+// holds the new one. Replacing an active authenticator needs a current code.
 func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	var req struct {
+		CurrentCode string `json:"current_code"`
+	}
+	_ = decodeJSON(r, &req)
+	if !s.checkRateLimit("mfa-setup:"+ac.UserID, 10, time.Hour) {
+		writeError(w, http.StatusTooManyRequests, "too many MFA setup attempts; please try again later")
+		return
+	}
+	if ac.MFAEnabled {
+		var activeEnc string
+		_ = s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&activeEnc)
+		secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, activeEnc)
+		if req.CurrentCode == "" || err != nil || !s.consumeTOTP(r.Context(), ac.UserID, secret, req.CurrentCode) {
+			writeError(w, http.StatusForbidden, "enter a current code from your existing authenticator to replace it")
+			return
+		}
+	}
 	key, err := totp.Generate(totp.GenerateOpts{
 		Issuer:      "Chainmark",
 		AccountName: ac.Email,
@@ -339,7 +404,7 @@ func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
-	_, err = s.pool.Exec(r.Context(), `UPDATE users SET totp_secret_enc = $1 WHERE id = $2`, enc, ac.UserID)
+	_, err = s.pool.Exec(r.Context(), `UPDATE users SET totp_pending_secret_enc = $1 WHERE id = $2`, enc, ac.UserID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
@@ -350,6 +415,8 @@ func (s *Server) handleMFASetup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleMFAVerify activates the pending authenticator, signs out every other
+// session of the user, and marks this session as verified.
 func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
@@ -359,24 +426,83 @@ func (s *Server) handleMFAVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	var enc string
-	if err := s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&enc); err != nil || enc == "" {
+	if !s.checkRateLimit("mfa-verify:"+ac.UserID, 10, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "too many MFA attempts; please wait 15 minutes")
+		return
+	}
+	var pending string
+	if err := s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_pending_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&pending); err != nil || pending == "" {
 		writeError(w, http.StatusBadRequest, "MFA setup not initiated")
 		return
 	}
-	secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, enc)
-	if err != nil || !totp.Validate(req.Code, secret) {
+	secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, pending)
+	if err != nil || !s.consumeTOTPStep(r.Context(), ac.UserID, secret, req.Code, false) {
 		writeError(w, http.StatusUnauthorized, "invalid 6-digit TOTP code")
 		return
 	}
-	_, _ = s.pool.Exec(r.Context(), `UPDATE users SET mfa_enabled = TRUE WHERE id = $1`, ac.UserID)
-	_, _ = s.pool.Exec(r.Context(), `UPDATE sessions SET mfa_verified = TRUE WHERE id = $1`, ac.SessionID)
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	tag, err := tx.Exec(r.Context(), `
+		UPDATE users SET totp_secret_enc = totp_pending_secret_enc, totp_pending_secret_enc = NULL, mfa_enabled = TRUE, updated_at = NOW()
+		WHERE id = $1 AND totp_pending_secret_enc = $2
+	`, ac.UserID, pending)
+	if err != nil || tag.RowsAffected() != 1 {
+		writeError(w, http.StatusConflict, "MFA setup changed; start again")
+		return
+	}
+	if _, err := tx.Exec(r.Context(), `UPDATE sessions SET mfa_verified = TRUE WHERE id = $1`, ac.SessionID); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	// Any other session predates the second factor, so end it.
+	if _, err := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id = $1 AND id <> $2`, ac.UserID, ac.SessionID); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
 	s.auditLog(r, "auth.mfa_enabled", "user", ac.UserID, map[string]bool{"mfa_enabled": true})
 	writeJSON(w, http.StatusOK, map[string]bool{"mfa_enabled": true})
 }
 
+// handleMFAChallenge completes the second factor for a session that was created
+// before MFA was enforced at login.
 func (s *Server) handleMFAChallenge(w http.ResponseWriter, r *http.Request) {
-	s.handleMFAVerify(w, r)
+	ac := getAuth(r)
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if !ac.MFAEnabled {
+		writeError(w, http.StatusBadRequest, "MFA is not enabled for this account")
+		return
+	}
+	if !s.checkRateLimit("mfa-challenge:"+ac.UserID, 10, 15*time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "too many MFA attempts; please wait 15 minutes")
+		return
+	}
+	var enc string
+	_ = s.pool.QueryRow(r.Context(), `SELECT COALESCE(totp_secret_enc, '') FROM users WHERE id = $1`, ac.UserID).Scan(&enc)
+	secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, enc)
+	if enc == "" || err != nil || !s.consumeTOTP(r.Context(), ac.UserID, secret, req.Code) {
+		writeError(w, http.StatusUnauthorized, "invalid 6-digit TOTP code")
+		return
+	}
+	if _, err := s.pool.Exec(r.Context(), `UPDATE sessions SET mfa_verified = TRUE WHERE id = $1`, ac.SessionID); err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	s.auditLog(r, "auth.mfa_challenge_passed", "user", ac.UserID, nil)
+	writeJSON(w, http.StatusOK, map[string]bool{"mfa_verified": true})
 }
 
 func (s *Server) handleGetSSOConfig(w http.ResponseWriter, r *http.Request) {

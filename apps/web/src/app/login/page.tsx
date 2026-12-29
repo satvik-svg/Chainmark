@@ -21,6 +21,7 @@ function LoginForm() {
   const [orgName, setOrgName] = useState("");
   const [domain, setDomain] = useState("");
   const [totpCode, setTotpCode] = useState("");
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -49,11 +50,17 @@ function LoginForm() {
       } else {
         await apiFetch("/api/v1/auth/login", {
           method: "POST",
-          body: JSON.stringify({ email, password, totp_code: totpCode || undefined }),
+          body: JSON.stringify({ email, password, totp_code: totpCode.trim() || undefined }),
         });
       }
       router.push("/dashboard");
     } catch (err: any) {
+      // The server answers 401 with mfa_required when the account has MFA on
+      // and the code is missing or wrong: reveal the code step.
+      if (mode === "login" && err?.data?.mfa_required) {
+        setMfaRequired(true);
+        setTotpCode("");
+      }
       setError(err.message || "Authentication failed");
     } finally {
       setLoading(false);
@@ -97,7 +104,7 @@ function LoginForm() {
           <div className="mt-6 grid grid-cols-2 gap-1 rounded-[10px] border border-[#172235]/10 bg-[#FFFFFF] p-1">
             <button
               type="button"
-              onClick={() => { setMode("login"); setError(""); }}
+              onClick={() => { setMode("login"); setError(""); setMfaRequired(false); }}
               className={`h-9 rounded-[6px] text-[13px] font-medium transition-colors duration-150 ${
                 mode === "login"
                   ? "bg-[#DFE8F6] text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
@@ -108,7 +115,7 @@ function LoginForm() {
             </button>
             <button
               type="button"
-              onClick={() => { setMode("register"); setError(""); }}
+              onClick={() => { setMode("register"); setError(""); setMfaRequired(false); }}
               className={`h-9 rounded-[6px] text-[13px] font-medium transition-colors duration-150 ${
                 mode === "register"
                   ? "bg-[#DFE8F6] text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
@@ -149,7 +156,7 @@ function LoginForm() {
 
             <div>
               <label className="block text-[13px] text-[#39475C]" htmlFor="email">Work email</label>
-              <input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@company.com" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+              <input id="email" type="email" required value={email} onChange={(e) => { setEmail(e.target.value); setMfaRequired(false); }} placeholder="name@company.com" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
             </div>
 
             <div>
@@ -157,12 +164,12 @@ function LoginForm() {
               <input id="password" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Minimum 8 characters" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
             </div>
 
-            {mode === "login" && (
+            {mode === "login" && mfaRequired && (
               <div>
-                <label className="block text-[13px] text-[#39475C]">
-                  Authenticator code <span className="text-[#546174]">(optional)</span>
+                <label className="block text-[13px] text-[#39475C]" htmlFor="totp">
+                  Authenticator code
                 </label>
-                <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="6-digit code" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 font-mono text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+                <input id="totp" autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))} placeholder="6-digit code" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 font-mono text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
               </div>
             )}
 
