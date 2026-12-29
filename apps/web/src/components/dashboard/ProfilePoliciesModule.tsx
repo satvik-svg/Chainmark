@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { CardsGridSkeleton, ProfileSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
@@ -191,7 +192,13 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
     }
   }
 
-  if (!fw) return <div className="py-10 text-[14px] text-[#546174]">{profileError || "Loading security profile"}</div>;
+  if (!fw) {
+    return profileError ? (
+      <div className="py-10 text-[14px] text-[#546174]">{profileError}</div>
+    ) : (
+      <ProfileSkeleton />
+    );
+  }
 
   const activeScopingCount = (fw.scoping_questions || []).filter((sq: any) => (scoping[sq.code] ?? true) === true).length;
   const groupsToRender =
@@ -280,14 +287,26 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       </div>
 
       {!answerSetId && !readOnly ? (
-        <div role={profileError ? "alert" : "status"} className="flex flex-wrap items-center gap-3 py-4 text-[14px] text-[#546174]">
-          <span>{profileError || "Loading profile…"}</span>
-          {profileError && (
+        profileError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-3 py-4 text-[14px] text-[#546174]">
+            <span>{profileError}</span>
             <button type="button" onClick={() => setReloadTick((n) => n + 1)} className={BTN_PRIMARY}>
               Retry
             </button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div role="status" className="space-y-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="flex items-center justify-between gap-4 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-4 w-56 max-w-[75%]" />
+                  <Skeleton className="h-3.5 w-80 max-w-full" />
+                </div>
+                <Skeleton className="h-9 w-28 rounded-[8px]" />
+              </div>
+            ))}
+          </div>
+        )
       ) : (
         <fieldset disabled={saving || readOnly} className="space-y-6">
           {/* Collapsible Smart Scoping Panel */}
@@ -553,6 +572,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
 export function PoliciesModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [policies, setPolicies] = useState<any[]>([]);
   const [controls, setControls] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [optional,setOptional]=useState<string[]>([]);
@@ -560,9 +580,13 @@ export function PoliciesModule({ onNotify }: { onNotify: (m: string) => void }) 
   const [rtoHours, setRtoHours] = useState(12);
 
   async function load() {
-    const [pRes, fRes] = await Promise.all([apiFetch("/api/v1/policies"), apiFetch("/api/v1/framework/active")]);
-    setPolicies(pRes.policies || []);
-    setControls(fRes.controls || []);
+    try {
+      const [pRes, fRes] = await Promise.all([apiFetch("/api/v1/policies"), apiFetch("/api/v1/framework/active")]);
+      setPolicies(pRes.policies || []);
+      setControls(fRes.controls || []);
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { load().catch(() => {}); }, []);
 
@@ -618,21 +642,25 @@ export function PoliciesModule({ onNotify }: { onNotify: (m: string) => void }) 
 <button type="submit" disabled={optional.length===controls.length} className={BTN_PRIMARY}>Create policy</button>
       </form>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        {policies.map((p) => (
-          <div key={p.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-[15px] font-medium text-[#172235]">{p.name}</span>
-              {p.is_default && <span className="font-mono text-[12px] text-[#2456A2]">Default</span>}
+      {loading ? (
+        <CardsGridSkeleton count={4} cols="md:grid-cols-2" />
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2">
+          {policies.map((p) => (
+            <div key={p.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+              <div className="flex items-center justify-between">
+                <span className="text-[15px] font-medium text-[#172235]">{p.name}</span>
+                {p.is_default && <span className="font-mono text-[12px] text-[#2456A2]">Default</span>}
+              </div>
+              <p className="mt-1 text-[13px] text-[#39475C]">{p.description}</p>
+              <div className="mt-4 flex gap-5 font-mono text-[12px] text-[#546174]">
+                <span>{p.rule_count} rules</span>
+                <span>{p.vendor_count} vendors</span>
+              </div>
             </div>
-            <p className="mt-1 text-[13px] text-[#39475C]">{p.description}</p>
-            <div className="mt-4 flex gap-5 font-mono text-[12px] text-[#546174]">
-              <span>{p.rule_count} rules</span>
-              <span>{p.vendor_count} vendors</span>
-            </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

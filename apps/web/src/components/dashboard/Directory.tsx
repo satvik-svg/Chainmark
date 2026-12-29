@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { VendorFields } from "./VendorFields";
 import { Save, LockKeyhole, Globe, Building2, Mail, Handshake } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { DirectorySkeleton } from "@/components/ui/Skeleton";
 
 type Match = {
   Score: number;
@@ -123,7 +124,7 @@ export function Directory({
       setBusy(false);
     }
   }
-  if (!data) return <p role="status">{error || "Loading network…"}</p>;
+  if (!data) return error ? <p role="status">{error}</p> : <DirectorySkeleton />;
   const vendors = data.vendors || [];
   const listing = data.listing;
   const access = (visibilityChoice || listing?.visibility || "private") as keyof typeof visibility;

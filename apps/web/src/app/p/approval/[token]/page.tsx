@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { Check, X, AlertTriangle } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
+import { Skeleton } from "@/components/ui/Skeleton";
 
 export default function PublicBossApprovalPage() {
   const { token } = useParams<{ token: string }>();
@@ -54,6 +55,29 @@ export default function PublicBossApprovalPage() {
           <div className="mt-5 flex items-center gap-2 rounded-[8px] border border-[#B32837]/35 bg-[#B32837]/12 p-3 text-[13px] text-[#9E2230]">
             <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.5} />
             <span>{error}</span>
+          </div>
+        )}
+
+        {!data && !error && (
+          <div className="mt-6 space-y-5">
+            <div className="space-y-2">
+              <Skeleton className="h-3.5 w-20" />
+              <Skeleton className="h-7 w-52" />
+              <Skeleton className="h-3.5 w-40" />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div key={i} className="rounded-[12px] border border-[#172235]/8 bg-[#FFFFFF] p-4 space-y-2">
+                  <Skeleton className="h-3.5 w-20" />
+                  <Skeleton className="h-7 w-14" />
+                </div>
+              ))}
+            </div>
+            <Skeleton className="h-20 w-full" />
+            <div className="grid grid-cols-2 gap-3">
+              <Skeleton className="h-11 w-full" />
+              <Skeleton className="h-11 w-full" />
+            </div>
           </div>
         )}
 

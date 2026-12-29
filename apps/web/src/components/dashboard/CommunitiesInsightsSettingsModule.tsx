@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Search, Download, ShieldCheck, Cable, Webhook, KeyRound, MessageSquareText, GitMerge, Users } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
+import { CardsGridSkeleton, SettingsSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
@@ -16,6 +17,7 @@ const BTN_SECONDARY =
 
 export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [communities, setCommunities] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
   const [activeComm, setActiveComm] = useState<string | null>(null);
   const [posts, setPosts] = useState<any[]>([]);
   const [postForm, setPostForm] = useState({ title: "", body: "" });
@@ -24,17 +26,21 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
   const [commForm, setCommForm] = useState({ title: "", body: "" });
 
   async function load() {
-    const [cRes, fRes] = await Promise.all([apiFetch("/api/v1/communities"), apiFetch("/api/v1/federated/overview")]);
-    const list = cRes.communities || [];
-    setCommunities(list);
-    setFed(fRes);
-    // Automatically keep the first joined community open across page reloads so posts stay visible
-    if (!activeComm) {
-      const joined = list.find((c: any) => c.is_member);
-      if (joined) {
-        setActiveComm(joined.id);
-        apiFetch(`/api/v1/communities/${joined.id}/posts`).then((r) => setPosts(r.posts || [])).catch(() => {});
+    try {
+      const [cRes, fRes] = await Promise.all([apiFetch("/api/v1/communities"), apiFetch("/api/v1/federated/overview")]);
+      const list = cRes.communities || [];
+      setCommunities(list);
+      setFed(fRes);
+      // Automatically keep the first joined community open across page reloads so posts stay visible
+      if (!activeComm) {
+        const joined = list.find((c: any) => c.is_member);
+        if (joined) {
+          setActiveComm(joined.id);
+          apiFetch(`/api/v1/communities/${joined.id}/posts`).then((r) => setPosts(r.posts || [])).catch(() => {});
+        }
       }
+    } finally {
+      setLoading(false);
     }
   }
   useEffect(() => { load().catch(() => {}); }, []);
@@ -55,6 +61,9 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
           </p>
         </div>
 
+        {loading ? (
+          <CardsGridSkeleton count={5} />
+        ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {communities.map((c) => (
             <div key={c.id} className="flex flex-col justify-between rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
@@ -87,6 +96,7 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
             </div>
           ))}
         </div>
+        )}
 
         {activeComm && (
           <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
@@ -192,18 +202,29 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
   const [criticality, setCriticality] = useState("");
   const [results, setResults] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [queryLoading, setQueryLoading] = useState(true);
+  const [auditLoading, setAuditLoading] = useState(true);
 
   async function runQuery() {
-    const res = await apiFetch("/api/v1/insights/query", {
-      method: "POST",
-      body: JSON.stringify({ control_code: controlCode, criticality }),
-    });
-    setResults(res.results || []);
+    setQueryLoading(true);
+    try {
+      const res = await apiFetch("/api/v1/insights/query", {
+        method: "POST",
+        body: JSON.stringify({ control_code: controlCode, criticality }),
+      });
+      setResults(res.results || []);
+    } finally {
+      setQueryLoading(false);
+    }
   }
 
   async function loadAudit() {
-    const res = await apiFetch("/api/v1/audit-logs");
-    setAuditLogs(res.audit_logs || []);
+    try {
+      const res = await apiFetch("/api/v1/audit-logs");
+      setAuditLogs(res.audit_logs || []);
+    } finally {
+      setAuditLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -254,10 +275,22 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
               </tr>
             </thead>
             <tbody className="divide-y divide-[#172235]/6 text-[13px]">
-              {results.length === 0 && (
+              {queryLoading && (
+                <>
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <tr key={i}>
+                      <td className="px-5 py-3"><Skeleton className="h-4 w-36" /></td>
+                      <td className="px-5 py-3"><Skeleton className="h-4 w-48" /></td>
+                      <td className="px-5 py-3"><Skeleton className="h-4 w-20" /></td>
+                      <td className="px-5 py-3"><Skeleton className="h-4 w-24" /></td>
+                    </tr>
+                  ))}
+                </>
+              )}
+              {!queryLoading && results.length === 0 && (
                 <tr><td colSpan={4} className="px-5 py-8 text-center text-[#546174]">No matching records for this filter</td></tr>
               )}
-              {results.map((r, i) => (
+              {!queryLoading && results.map((r, i) => (
                 <tr key={i}>
                   <td className="px-5 py-3 font-medium text-[#172235]">{r.supplier_name}</td>
                   <td className="px-5 py-3"><span className="font-mono text-[#2456A2]">{r.control_code}</span> · {r.control_title}</td>
@@ -306,7 +339,19 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
               </tr>
             </thead>
             <tbody className="divide-y divide-[#172235]/6 text-[13px]">
-              {auditLogs.slice(0, 25).map((al) => (
+              {auditLoading && (
+                <>
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <tr key={i}>
+                      <td className="px-5 py-2.5"><Skeleton className="h-4 w-40" /></td>
+                      <td className="px-5 py-2.5"><Skeleton className="h-4 w-32" /></td>
+                      <td className="px-5 py-2.5"><Skeleton className="h-4 w-28" /></td>
+                      <td className="px-5 py-2.5"><Skeleton className="h-4 w-24" /></td>
+                    </tr>
+                  ))}
+                </>
+              )}
+              {!auditLoading && auditLogs.slice(0, 25).map((al) => (
                 <tr key={al.id}>
                   <td className="px-5 py-2.5 font-mono text-[12px] tabular-nums text-[#546174]">{new Date(al.created_at).toISOString()}</td>
                   <td className="px-5 py-2.5 text-[#172235]">{al.actor_label}</td>
@@ -324,6 +369,7 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
 
 export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [org, setOrg] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
   const [mfaSetup, setMfaSetup] = useState<any>(null);
   const [mfaCode, setMfaCode] = useState("");
   const [mfaCurrentCode, setMfaCurrentCode] = useState("");
@@ -371,8 +417,9 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
     if (ssoRes?.configured) {
       setSso((prev) => ({ ...prev, ...ssoRes, client_secret: "" }));
     }
+    setLoading(false);
   }
-  useEffect(() => { load().catch(() => {}); }, []);
+  useEffect(() => { load().catch(() => setLoading(false)); }, []);
 
   /** Runs a settings action, reporting failures (403s for non-admins included) instead of throwing. */
   async function run(action: () => Promise<void>) {
@@ -389,6 +436,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
   const slackIntegration = integrations.find((i) => i.provider === "slack");
   const jiraIntegration = integrations.find((i) => i.provider === "jira");
   const keyRoles = ["viewer", "analyst", "admin"].filter((r) => ({ viewer: 0, analyst: 1, admin: 2 } as any)[r] <= ({ viewer: 0, analyst: 1, admin: 2, owner: 2 } as any)[myRole || "viewer"]);
+
+  if (loading) return <SettingsSkeleton />;
 
   return (
     <div className="settings-panel space-y-6">

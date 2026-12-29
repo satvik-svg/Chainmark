@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
+import { CardsGridSkeleton, Skeleton, TableRowsSkeleton, WorkspaceShellSkeleton } from "@/components/ui/Skeleton";
 import { Directory } from "@/components/dashboard/Directory";
 import { VendorsModule } from "@/components/dashboard/VendorsModule";
 import { MyProfileModule, PoliciesModule } from "@/components/dashboard/ProfilePoliciesModule";
@@ -84,7 +85,9 @@ export default function DashboardPage() {
   }
 
   const [loadError, setLoadError] = useState("");
+  const [coreLoading, setCoreLoading] = useState(true);
   async function loadCore() {
+    setCoreLoading(true);
     try {
       setLoadError("");
       const sRes = await apiFetch("/api/v1/auth/session");
@@ -119,6 +122,8 @@ export default function DashboardPage() {
     } catch (err: any) {
       if (err.status === 401) router.push("/login");
       else setLoadError("Workspace unavailable. Please reload to retry.");
+    } finally {
+      setCoreLoading(false);
     }
   }
 
@@ -231,11 +236,14 @@ export default function DashboardPage() {
   }
 
   if (!session) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-[14px] text-[#546174]">
-        {loadError || "Loading workspace"}
-      </div>
-    );
+    if (loadError) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-[14px] text-[#546174]">
+          {loadError}
+        </div>
+      );
+    }
+    return <WorkspaceShellSkeleton />;
   }
 
   if (!session.active_org?.id) {
@@ -684,6 +692,21 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               </div>
 
               {/* 4 Pure Stat Cards */}
+              {coreLoading && !reporting ? (
+                <div className="space-y-6">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <div key={i} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3">
+                        <Skeleton className="h-3.5 w-24" />
+                        <Skeleton className="h-8 w-16" />
+                        <Skeleton className="h-3 w-32" />
+                      </div>
+                    ))}
+                  </div>
+                  <TableRowsSkeleton rows={4} />
+                </div>
+              ) : (
+                <>
               <div className="readings grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {[
                   {
@@ -836,6 +859,8 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                   </div>
                 </div>
               )}
+                </>
+              )}
             </div>
           )}
 
@@ -845,6 +870,9 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                 <h1 className="text-[26px] font-medium tracking-[-0.02em] text-[#172235] sm:text-[30px]">Action centre</h1>
                 <p className="mt-1 text-[14px] text-[#39475C]">Items awaiting your team across all vendors</p>
               </div>
+              {coreLoading && !actionCentre ? (
+                <CardsGridSkeleton count={2} cols="lg:grid-cols-2" />
+              ) : (
               <div className="grid gap-6 lg:grid-cols-2">
                 <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
                   <div className="flex items-center justify-between">
@@ -913,6 +941,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                   </div>
                 </div>
               </div>
+              )}
             </div>
           )}
 

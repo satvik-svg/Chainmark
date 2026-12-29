@@ -6,6 +6,7 @@ import Link from "next/link";
 import { AlertTriangle, ArrowRight, CheckCircle2 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { BrandMark } from "@/components/ui/BrandMark";
+import { AuthPageSkeleton } from "@/components/ui/Skeleton";
 
 function VerifyEmail() {
   const params = useSearchParams();
@@ -63,7 +64,7 @@ function VerifyEmail() {
 
 export default function VerifyEmailPage() {
   return (
-    <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-[14px] text-[#546174]">Loading</div>}>
+    <Suspense fallback={<AuthPageSkeleton />}>
       <VerifyEmail />
     </Suspense>
   );

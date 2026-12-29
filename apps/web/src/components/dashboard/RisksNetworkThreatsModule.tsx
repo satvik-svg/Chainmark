@@ -5,6 +5,7 @@ import { ReactFlow, Background, Controls, Node, Edge } from "@xyflow/react";
 import { Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
+import { Skeleton, SupplyMapSkeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
@@ -15,12 +16,17 @@ const BTN_PRIMARY =
 export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [risks, setRisks] = useState<any[]>([]);
   const [connections, setConnections] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({ name: "", description: "", connection_id: "", risk_type: "Cybersecurity", likelihood: 4, impact: 4 });
 
   async function load() {
-    const [rRes, cRes] = await Promise.all([apiFetch("/api/v1/risks"), apiFetch("/api/v1/connections")]);
-    setRisks(rRes.risks || []);
-    setConnections(cRes.connections || []);
+    try {
+      const [rRes, cRes] = await Promise.all([apiFetch("/api/v1/risks"), apiFetch("/api/v1/connections")]);
+      setRisks(rRes.risks || []);
+      setConnections(cRes.connections || []);
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { load().catch(() => {}); }, []);
 
@@ -113,7 +119,23 @@ export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void
             </tr>
           </thead>
           <tbody className="divide-y divide-[#172235]/6 text-[13px]">
-            {risks.length === 0 && (
+            {loading && risks.length === 0 && (
+              <>
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <tr key={i}>
+                    <td className="px-5 py-3.5"><Skeleton className="h-4 w-12" /></td>
+                    <td className="px-5 py-3.5">
+                      <Skeleton className="h-4 w-52" />
+                      <Skeleton className="mt-1.5 h-3 w-36" />
+                    </td>
+                    <td className="px-5 py-3.5"><Skeleton className="h-4 w-20" /></td>
+                    <td className="px-5 py-3.5"><Skeleton className="h-5 w-16" /></td>
+                    <td className="px-5 py-3.5 text-right"><Skeleton className="ml-auto h-8 w-16 rounded-[6px]" /></td>
+                  </tr>
+                ))}
+              </>
+            )}
+            {!loading && risks.length === 0 && (
               <tr><td colSpan={5} className="px-5 py-10 text-center text-[#546174]">No risks logged yet</td></tr>
             )}
             {risks.map((rk) => (
@@ -152,11 +174,16 @@ export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void
 
 export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [graph, setGraph] = useState<any>({ nodes: [], edges: [], concentration_risks: [] });
+  const [loading, setLoading] = useState(true);
   const [subForm, setSubForm] = useState({ supplier_name: "", supplier_domain: "", service_description: "Core Cloud Infrastructure", criticality: "critical" });
 
   async function load() {
-    const res = await apiFetch("/api/v1/network/graph?depth=5");
-    setGraph(res);
+    try {
+      const res = await apiFetch("/api/v1/network/graph?depth=5");
+      setGraph(res);
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { load().catch(() => {}); }, []);
 
@@ -211,6 +238,8 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
     labelBgStyle: { fill: "var(--bg-canvas)", fillOpacity: 0.92 },
   }));
 
+  if (loading) return <SupplyMapSkeleton />;
+
   return (
     <div className="space-y-6">
       <div>
@@ -263,13 +292,18 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
 
 export function EmergingThreatsModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [threats, setThreats] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<any>(null);
   const [form, setForm] = useState({ title: "", cve: "", severity: "critical", description: "" });
 
   async function load() {
-    const res = await apiFetch("/api/v1/threats");
-    setThreats(res.threats || []);
+    try {
+      const res = await apiFetch("/api/v1/threats");
+      setThreats(res.threats || []);
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(()=>{
 const update=()=>{if(document.hidden)return;load().catch(e=>onNotify(e.message));if(selected)loadMetrics(selected).catch(e=>onNotify(e.message))}
@@ -328,6 +362,22 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
       </form>
 
       <div className="space-y-4">
+        {loading && threats.length === 0 && (
+          <>
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 flex-1">
+                    <Skeleton className="h-5 w-16" />
+                    <Skeleton className="h-5 w-60 max-w-[70%]" />
+                  </div>
+                  <Skeleton className="h-8 w-28 rounded-[8px]" />
+                </div>
+                <Skeleton className="h-3.5 w-full max-w-[85%]" />
+              </div>
+            ))}
+          </>
+        )}
         {threats.map((t) => (
           <div key={t.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">

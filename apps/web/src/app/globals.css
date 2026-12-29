@@ -54,6 +54,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Theme-aware shimmer skeleton */
+.cm-skeleton {
+  background: linear-gradient(90deg, #e5ebf4 0%, #f1f5fc 50%, #e5ebf4 100%);
+  background-size: 200% 100%;
+  animation: cm-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes cm-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 /* React Flow controls styling */
 .react-flow__controls {
   background: #F1F4F8 !important;
@@ -744,4 +755,8 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   .react-flow__controls { background: #141D2E !important; border-color: rgba(226, 234, 248, 0.14) !important; }
   .react-flow__controls-button { background: #141D2E !important; border-bottom-color: rgba(226, 234, 248, 0.10) !important; fill: #B8C4D8 !important; }
   .react-flow__controls-button:hover { background: #1E2C45 !important; fill: #F1F5FB !important; }
+  .cm-skeleton {
+    background: linear-gradient(90deg, #162033 0%, #1f2d46 50%, #162033 100%);
+    background-size: 200% 100%;
+  }
 }

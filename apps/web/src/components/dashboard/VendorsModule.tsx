@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Plus, Send, RefreshCw, ExternalLink, ArrowLeft, X } from "lucide-react";
 import { apiFetch, gradeTextClass, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
+import { Skeleton, VendorDetailSkeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
@@ -283,11 +284,20 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
           </thead>
           <tbody className="divide-y divide-[#172235]/6 text-[14px]">
             {listLoading && connections.length === 0 && (
-              <tr>
-                <td colSpan={5} className="px-5 py-10 text-center text-[13px] text-[#546174]">
-                  Loading vendor connections...
-                </td>
-              </tr>
+              <>
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <tr key={i}>
+                    <td className="px-5 py-3.5">
+                      <Skeleton className="h-4 w-40" />
+                      <Skeleton className="mt-1.5 h-3 w-28" />
+                    </td>
+                    <td className="px-5 py-3.5"><Skeleton className="h-5 w-24" /></td>
+                    <td className="px-5 py-3.5"><Skeleton className="h-5 w-16" /></td>
+                    <td className="px-5 py-3.5"><Skeleton className="h-4 w-28" /></td>
+                    <td className="px-5 py-3.5 text-right"><Skeleton className="ml-auto h-8 w-16 rounded-[8px]" /></td>
+                  </tr>
+                ))}
+              </>
             )}
             {!listLoading && connections.length === 0 && (
               <tr>
@@ -533,7 +543,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
   }
 
   if (!conn || (perspective==="client"&&!report)) {
-    return <div className="py-12 text-[14px] text-[#546174]">Loading supplier workspace</div>;
+    return <VendorDetailSkeleton />;
   }
 
   return (

@@ -7,6 +7,7 @@ import { ArrowRight, AlertTriangle } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { VendorFields } from "@/components/dashboard/VendorFields";
 import { BrandMark } from "@/components/ui/BrandMark";
+import { AuthPageSkeleton } from "@/components/ui/Skeleton";
 
 function LoginForm() {
   const router = useRouter();
@@ -210,7 +211,7 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-[14px] text-[#546174]">Loading</div>}>
+    <Suspense fallback={<AuthPageSkeleton />}>
       <LoginForm />
     </Suspense>
   );
