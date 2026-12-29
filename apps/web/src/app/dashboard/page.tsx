@@ -12,6 +12,8 @@ import {
   Network,
   Flame,
   Users,
+  Compass,
+  BarChart3,
   Search,
   Settings,
   LogOut,
@@ -274,36 +276,32 @@ const supplier=org.org_type==="supplier" || (org.org_type==="both"&&selling);
 const viewer=org.role==="viewer";
 const navGroups: { label: string; items: { key: NavKey; label: string; icon: any; count?: number }[] }[] = [
     {
-      label: "Operations",
+      label: "Workspace",
       items: [
-        { key: "overview", label: supplier?"My listing":"Overview", icon: LayoutDashboard },
- ...(!supplier?[{ key:"directory" as const, label:"Discover vendors", icon: Search }]:[]),
+        { key: "overview", label: supplier ? "My listing" : "Overview", icon: LayoutDashboard },
         { key: "action_centre", label: "Action centre", icon: Inbox, count: inboxCount },
-        { key: "vendors", label: supplier?"Clients":"Vendors", icon: Building2, count: supplier?undefined:reporting?.total_vendors },
-        { key: "threats", label: "Emerging threats", icon: Flame },
+        { key: "vendors", label: supplier ? "Clients" : "Vendors", icon: Building2, count: supplier ? undefined : reporting?.total_vendors },
+        ...(!supplier ? [{ key: "directory" as const, label: "Discover", icon: Compass }] : []),
+        { key: "threats", label: "Threats", icon: Flame },
       ],
     },
     {
       label: "Assurance",
       items: [
         { key: "profile", label: "Security profile", icon: ClipboardCheck },
-        { key: "policies", label: "Client policies", icon: Sliders },
-        { key: "risks", label: "Risk register", icon: AlertTriangle, count: reporting?.open_risks },
-        { key: "network", label: "Supply chain map", icon: Network },
-      ],
-    },
-    {
-      label: "Ecosystem",
-      items: [
+        { key: "policies", label: "Policies", icon: Sliders },
+        { key: "risks", label: "Risks", icon: AlertTriangle, count: reporting?.open_risks },
+        { key: "network", label: "Supply map", icon: Network },
         { key: "communities", label: "Communities", icon: Users },
-        { key: "insights", label: "Insights & audit", icon: Search },
-        { key: "settings", label: "Settings", icon: Settings },
+        { key: "insights", label: "Insights & audit", icon: BarChart3 },
       ],
     },
   ];
 
   const activeTitle =
-    navGroups.flatMap((g) => g.items).find((i) => i.key === nav)?.label || "Overview";
+    nav === "settings"
+      ? "Settings"
+      : navGroups.flatMap((g) => g.items).find((i) => i.key === nav)?.label || "Overview";
 
   // Live criticality breakdown bars for real populated data
   const critCounts = {
@@ -529,8 +527,23 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           ))}
         </nav>
 
-        {/* Clean User Profile Footer */}
-        <div className={`border-t border-[#172235]/8 ${collapsed ? "p-2.5" : "p-3"}`}>
+        {/* Pinned Settings + Clean User Profile Footer */}
+        <div className={`border-t border-[#172235]/8 ${collapsed ? "p-2.5" : "p-3"} space-y-2`}>
+          <button
+            title={collapsed ? "Settings" : undefined}
+            aria-current={nav === "settings" ? "page" : undefined}
+            onClick={() => { setNav("settings"); setMobileMenuOpen(false); }}
+            className={`flex h-9 w-full items-center rounded-[8px] text-[14px] transition-colors duration-150 ${
+              collapsed ? "justify-center px-0" : "gap-2.5 px-2.5"
+            } ${
+              nav === "settings"
+                ? "bg-[#DFE8F6] font-medium text-[#172235]"
+                : "text-[#39475C] hover:bg-[#F1F4F8] hover:text-[#172235]"
+            }`}
+          >
+            <Settings className={`h-4 w-4 ${nav === "settings" ? "text-[#2456A2]" : "text-[#546174]"}`} strokeWidth={1.6} />
+            {!collapsed && <span>Settings</span>}
+          </button>
           {collapsed ? (
             <div className="flex flex-col items-center gap-2">
               <span
