@@ -32,8 +32,13 @@ func (s *Server) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var validOrgTypes = map[string]bool{"client": true, "supplier": true, "both": true, "federated_parent": true}
+
 func (s *Server) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "change organisation settings") {
+		return
+	}
 	var req struct {
 		Name             *string `json:"name"`
 		PrimaryDomain    *string `json:"primary_domain"`
@@ -46,6 +51,21 @@ func (s *Server) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return
+	}
+	if req.OrgType != nil && !validOrgTypes[*req.OrgType] {
+		writeError(w, http.StatusBadRequest, "org_type must be client, supplier, both, or federated_parent")
+		return
+	}
+	if req.Name != nil && (strings.TrimSpace(*req.Name) == "" || len(*req.Name) > 120) {
+		writeError(w, http.StatusBadRequest, "name must be 1-120 characters")
+		return
+	}
+	if req.TrustCentreURL != nil && strings.TrimSpace(*req.TrustCentreURL) != "" {
+		u := strings.ToLower(strings.TrimSpace(*req.TrustCentreURL))
+		if len(u) > 500 || strings.ContainsAny(u, " <>\"'") || (strings.Contains(u, "://") && !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://")) {
+			writeError(w, http.StatusBadRequest, "trust_centre_url must be an http(s) URL")
+			return
+		}
 	}
 	_, err := s.pool.Exec(r.Context(), `
 		UPDATE organisations SET
@@ -75,12 +95,16 @@ func (s *Server) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		OrgType  string `json:"org_type"`
 		Industry string `json:"industry"`
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" {
-		writeError(w, http.StatusBadRequest, "name is required")
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Name) == "" || len(req.Name) > 120 {
+		writeError(w, http.StatusBadRequest, "name (1-120 characters) is required")
 		return
 	}
 	if req.OrgType == "" {
 		req.OrgType = "both"
+	}
+	if !validOrgTypes[req.OrgType] {
+		writeError(w, http.StatusBadRequest, "org_type must be client, supplier, both, or federated_parent")
+		return
 	}
 	norm := normalizeOrgName(req.Name)
 	slug := fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
@@ -1122,12 +1146,15 @@ func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleCreateFederatedComm(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "send federated communications") {
+		return
+	}
 	var req struct {
 		Title string `json:"title"`
 		Body  string `json:"body"`
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
-		writeError(w, http.StatusBadRequest, "title and body are required")
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" || len(req.Title) > 200 || len(req.Body) > 10000 {
+		writeError(w, http.StatusBadRequest, "title (1-200 characters) and body (up to 10,000) are required")
 		return
 	}
 	var id string

@@ -562,6 +562,9 @@ func (s *Server) handleGetSSOConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpsertSSOConfig(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "change single sign-on settings") {
+		return
+	}
 	var req struct {
 		Provider         string   `json:"provider"`
 		Enforced         bool     `json:"enforced"`
