@@ -185,9 +185,9 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
         position: { x: tier * 270 + 36, y: idx * 108 + 36 },
         data: { label: `${n.name}\n${n.role}${isBottleneck ? ` · ${n.dependent_count} deps` : ""}` },
         style: {
-          background: tier === 0 ? "#E1E9F7" : isBottleneck ? "#FFF1F2" : "#F1F4F8",
-          color: "#172235",
-          border: tier === 0 ? "1px solid #2456A2" : isBottleneck ? "1px solid #B32837" : "1px solid #ccd5e1",
+          background: tier === 0 ? "var(--bg-raised)" : isBottleneck ? "rgba(179, 40, 55, 0.14)" : "var(--bg-card)",
+          color: "var(--text-primary)",
+          border: tier === 0 ? "1px solid var(--accent)" : isBottleneck ? "1px solid var(--negative)" : "1px solid var(--border-hairline)",
           borderRadius: 10,
           fontSize: 12,
           fontWeight: 500,
@@ -207,8 +207,8 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
     label: e.label,
     animated: e.criticality === "critical",
     style: { stroke: e.criticality === "critical" ? "#2456A2" : "#4A5264", strokeWidth: 1.5 },
-    labelStyle: { fontSize: 10, fill: "#39475C", fontFamily: "var(--font-plex-mono)" },
-    labelBgStyle: { fill: "#FFFFFF", fillOpacity: 0.9 },
+    labelStyle: { fontSize: 10, fill: "var(--text-secondary)", fontFamily: "var(--font-plex-mono)" },
+    labelBgStyle: { fill: "var(--bg-canvas)", fillOpacity: 0.92 },
   }));
 
   return (
@@ -243,7 +243,7 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
           </div>
         ) : (
           <ReactFlow nodes={rfNodes} edges={rfEdges} fitView>
-            <Background color="#ccd5e1" gap={24} />
+            <Background color="rgba(148, 163, 184, 0.24)" gap={24} />
             <Controls />
           </ReactFlow>
         )}
