@@ -973,10 +973,13 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 // INTEGRATIONS (SLACK/TEAMS/JIRA/LINEAR), OUTBOUND WEBHOOKS & IMMUTABLE AUDIT
 // ============================================================================
 
+// handleListIntegrations never returns credentials. Chat webhook URLs are
+// secrets (anyone holding one can post into the channel), so they are masked.
 func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT provider, config_json, enabled, updated_at FROM integration_connections WHERE org_id = $1
+		SELECT provider, config_json, enabled, updated_at, credentials_enc <> '', inbound_secret_hash IS NOT NULL
+		FROM integration_connections WHERE org_id = $1
 	`, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
@@ -987,19 +990,45 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) 
 	for rows.Next() {
 		var prov string
 		var raw []byte
-		var enabled bool
+		var enabled, hasCreds, hasInbound bool
 		var ts time.Time
-		if rows.Scan(&prov, &raw, &enabled, &ts) == nil {
-			var cfg map[string]any
+		if rows.Scan(&prov, &raw, &enabled, &ts, &hasCreds, &hasInbound) == nil {
+			cfg := map[string]any{}
 			_ = json.Unmarshal(raw, &cfg)
-			out = append(out, map[string]any{"provider": prov, "config": cfg, "enabled": enabled, "updated_at": ts})
+			if u, ok := cfg["webhook_url"].(string); ok && u != "" {
+				cfg["webhook_url"] = maskSecretURL(u)
+				hasCreds = true
+			}
+			if (prov == "slack" || prov == "teams") && hasCreds {
+				cfg["webhook_url_set"] = true
+			}
+			out = append(out, map[string]any{
+				"provider": prov, "config": cfg, "enabled": enabled, "updated_at": ts,
+				"credentials_set": hasCreds, "inbound_secret_set": hasInbound,
+			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"integrations": out})
 }
 
+// maskSecretURL keeps only the scheme and host of a secret-bearing URL.
+func maskSecretURL(raw string) string {
+	rest := raw
+	scheme := ""
+	if i := strings.Index(rest, "://"); i >= 0 {
+		scheme, rest = rest[:i+3], rest[i+3:]
+	}
+	if i := strings.Index(rest, "/"); i >= 0 {
+		rest = rest[:i]
+	}
+	return scheme + rest + "/…"
+}
+
 func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "change integrations") {
+		return
+	}
 	provider := chi.URLParam(r, "provider")
 	var req struct {
 		Config      map[string]any `json:"config"`
@@ -1029,7 +1058,25 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	if req.Config == nil {
+		req.Config = map[string]any{}
+	}
+	// A chat webhook URL is a credential: store it encrypted, never in config_json.
+	if provider == "slack" || provider == "teams" {
+		if u, ok := req.Config["webhook_url"].(string); ok && strings.TrimSpace(u) != "" {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://") {
+				writeError(w, http.StatusBadRequest, "webhook_url must be an https URL")
+				return
+			}
+			req.Credentials = strings.TrimSpace(u)
+		}
+		delete(req.Config, "webhook_url")
+	}
 	cb, _ := json.Marshal(req.Config)
+	if len(cb) > 4096 || len(req.Credentials) > 2048 {
+		writeError(w, http.StatusBadRequest, "integration config is too large")
+		return
+	}
 	enc := ""
 	if req.Credentials != "" {
 		enc, _ = crypto.EncryptAESGCM(s.cfg.EncryptionKey, req.Credentials)
@@ -1050,18 +1097,62 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// Inbound Jira 2-way webhook: requires verified secret header (rejects unsigned calls with 401).
+// handleRotateJiraInboundSecret issues a new per-organisation secret for the
+// inbound Jira webhook and returns it once. Only its hash is stored.
+func (s *Server) handleRotateJiraInboundSecret(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if !requireAdmin(w, ac, "manage the Jira webhook secret") {
+		return
+	}
+	raw, err := crypto.RandomToken(32)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	secret := "cmjira_" + raw
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE integration_connections SET inbound_secret_hash = $1, updated_at = NOW()
+		WHERE org_id = $2 AND provider = 'jira'
+	`, crypto.SHA256Hex(secret), ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusBadRequest, "save the Jira integration first")
+		return
+	}
+	s.auditLog(r, "integration.jira_inbound_secret_rotated", "integration", "jira", nil)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"secret":      secret,
+		"webhook_url": s.cfg.AppURL + "/api/v1/integrations/jira/webhook",
+		"header":      "X-Chainmark-Jira-Secret",
+	})
+}
+
+// handleJiraInboundWebhook syncs Jira "done" transitions back into Chainmark.
+// The secret identifies one organisation, and only that organisation's
+// remediations and risks can change. A remediation moves to verified only from
+// submitted, the same rule the UI enforces.
 func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request) {
 	providedSecret := strings.TrimSpace(r.Header.Get("X-Chainmark-Jira-Secret"))
 	if providedSecret == "" {
+		// Native Jira webhooks cannot send custom headers, so the secret may
+		// also arrive as ?secret=.
 		providedSecret = strings.TrimSpace(r.URL.Query().Get("secret"))
 	}
 	if providedSecret == "" {
 		writeError(w, http.StatusUnauthorized, "missing X-Chainmark-Jira-Secret header")
 		return
 	}
-	expected := crypto.SHA256Hex(s.cfg.SessionSecret + ":jira-webhook")
-	if providedSecret != expected && providedSecret != s.cfg.SessionSecret {
+	if !s.checkRateLimit("jira-webhook:"+clientIP(r), 120, time.Minute) {
+		writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+	var orgID string
+	if err := s.pool.QueryRow(r.Context(), `
+		SELECT org_id FROM integration_connections WHERE provider = 'jira' AND enabled = TRUE AND inbound_secret_hash = $1
+	`, crypto.SHA256Hex(providedSecret)).Scan(&orgID); err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid Jira webhook secret")
 		return
 	}
@@ -1075,16 +1166,28 @@ func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request
 			} `json:"fields"`
 		} `json:"issue"`
 	}
-	if err := decodeJSON(r, &payload); err != nil || payload.Issue.Key == "" {
+	if err := decodeJSON(r, &payload); err != nil || payload.Issue.Key == "" || len(payload.Issue.Key) > 64 {
 		writeError(w, http.StatusBadRequest, "invalid Jira webhook payload")
 		return
 	}
 	st := strings.ToLower(payload.Issue.Fields.Status.Name)
+	var remediations, risks int64
 	if st == "done" || st == "closed" || st == "resolved" {
-		_, _ = s.pool.Exec(r.Context(), `UPDATE remediation_requests SET status = 'verified', updated_at = NOW() WHERE jira_issue_key = $1`, payload.Issue.Key)
-		_, _ = s.pool.Exec(r.Context(), `UPDATE risks SET status = 'mitigated', updated_at = NOW() WHERE jira_issue_key = $1`, payload.Issue.Key)
+		if tag, err := s.pool.Exec(r.Context(), `
+			UPDATE remediation_requests rr SET status = 'verified', updated_at = NOW()
+			FROM connections c
+			WHERE rr.jira_issue_key = $1 AND rr.status = 'submitted' AND c.id = rr.connection_id AND c.client_org_id = $2
+		`, payload.Issue.Key, orgID); err == nil {
+			remediations = tag.RowsAffected()
+		}
+		if tag, err := s.pool.Exec(r.Context(), `
+			UPDATE risks SET status = 'mitigated', updated_at = NOW()
+			WHERE jira_issue_key = $1 AND client_org_id = $2 AND status = 'open'
+		`, payload.Issue.Key, orgID); err == nil {
+			risks = tag.RowsAffected()
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"synced": true, "issue_key": payload.Issue.Key})
+	writeJSON(w, http.StatusOK, map[string]any{"synced": true, "issue_key": payload.Issue.Key, "remediations_updated": remediations, "risks_updated": risks})
 }
 
 func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
@@ -1118,6 +1221,9 @@ func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "create webhooks") {
+		return
+	}
 	var req struct {
 		Name      string   `json:"name"`
 		TargetURL string   `json:"target_url"`
@@ -1130,6 +1236,10 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 	// SSRF protection: block localhost, 127.0.0.1, metadata IPs, and private RFC1918 ranges
 	if _, _, err := scanner.ValidatePublicHost(r.Context(), req.TargetURL); err != nil {
 		writeError(w, http.StatusBadRequest, "blocked target_url: webhooks must point to a valid public host")
+		return
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.TargetURL)), "https://") || len(req.TargetURL) > 500 || len(req.Name) > 80 || len(req.Events) > 20 {
+		writeError(w, http.StatusBadRequest, "target_url must be an https URL (<=500 chars), name <=80 chars, at most 20 events")
 		return
 	}
 	if req.Name == "" {
@@ -1157,8 +1267,24 @@ func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "delete webhooks") {
+		return
+	}
 	id := chi.URLParam(r, "id")
-	_, _ = s.pool.Exec(r.Context(), `DELETE FROM outbound_webhooks WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid webhook id")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `DELETE FROM outbound_webhooks WHERE id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "webhook not found")
+		return
+	}
+	s.auditLog(r, "webhook.deleted", "outbound_webhook", id, nil)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 

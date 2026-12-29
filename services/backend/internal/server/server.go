@@ -231,6 +231,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/reporting/executive", s.handleExecutiveReporting)
 			r.Get("/integrations", s.handleListIntegrations)
 			r.Put("/integrations/{provider}", s.handleUpsertIntegration)
+			r.Post("/integrations/jira/inbound-secret", s.handleRotateJiraInboundSecret)
 			r.Get("/webhooks", s.handleListWebhooks)
 			r.Post("/webhooks", s.handleCreateWebhook)
 			r.Delete("/webhooks/{id}", s.handleDeleteWebhook)
