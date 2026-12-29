@@ -575,7 +575,7 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
     mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 78%, transparent 100%);
     -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 78%, transparent 100%);
   }
-  .flight { top: -8%; }
+  .flight { top: -8%; mix-blend-mode: screen; }
   .flight svg { stroke: #6CA6FF; }
 
   /* Scanner band */
