@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -535,7 +536,7 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 		_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskSendEmail, "critical", integrations.EmailPayload{
 			To:      req.InviteEmail,
 			Subject: fmt.Sprintf("%s requested your Chainmark security profile", clientName),
-			HTML:    fmt.Sprintf("<p><strong>%s</strong> has invited your organisation to share your standardized security profile on Chainmark. <a href='%s/dashboard'>Review & Approve Request</a></p>", clientName, s.cfg.AppURL),
+			HTML:    fmt.Sprintf("<p><strong>%s</strong> has invited your organisation to share your standardized security profile on Chainmark. <a href='%s/dashboard'>Review & Approve Request</a></p>", html.EscapeString(clientName), s.cfg.AppURL),
 		})
 	}
 

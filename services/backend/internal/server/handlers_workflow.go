@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"strings"
 	"time"
@@ -797,7 +798,7 @@ func (s *Server) handleCreateBusinessApproval(w http.ResponseWriter, r *http.Req
 	_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskSendEmail, "critical", integrations.EmailPayload{
 		To:      req.ApproverEmail,
 		Subject: fmt.Sprintf("[Executive Sign-Off Requested] Vendor: %s", report.SupplierName),
-		HTML:    fmt.Sprintf("<p>Hi %s, Security requests your business risk decision for <strong>%s</strong> (Score: %.1f%%, Open Risks: %d). <a href='%s%s'>Open Decision Page (No Login Needed)</a></p>", req.ApproverName, report.SupplierName, report.ComplianceScore, openRisks, s.cfg.AppURL, publicPath),
+		HTML:    fmt.Sprintf("<p>Hi %s, Security requests your business risk decision for <strong>%s</strong> (Score: %.1f%%, Open Risks: %d). <a href='%s%s'>Open Decision Page (No Login Needed)</a></p>", html.EscapeString(req.ApproverName), html.EscapeString(report.SupplierName), report.ComplianceScore, openRisks, s.cfg.AppURL, publicPath),
 	})
 
 	s.auditLog(r, "business_approval.requested", "connection", connID, map[string]string{"approver_email": req.ApproverEmail})

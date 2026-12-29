@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log/slog"
 	"sync"
 	"time"
@@ -197,7 +198,7 @@ func RunDailyReminders(ctx context.Context, cfg *config.Config, pool *pgxpool.Po
 		_ = integrations.SendEmail(ctx, cfg, integrations.EmailPayload{
 			To:      email,
 			Subject: fmt.Sprintf("[Chainmark] Document expiring soon: %s", fileName),
-			HTML:    fmt.Sprintf("<p>Your uploaded evidence <strong>%s</strong> expires on <strong>%s</strong>. Please upload a renewed document.</p>", fileName, exp.Format("2006-01-02")),
+			HTML:    fmt.Sprintf("<p>Your uploaded evidence <strong>%s</strong> expires on <strong>%s</strong>. Please upload a renewed document.</p>", html.EscapeString(fileName), exp.Format("2006-01-02")),
 		})
 		integrations.DispatchOrgEvent(ctx, cfg, pool, orgID, "cert.expired", map[string]any{
 			"document_id": docID,
