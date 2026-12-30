@@ -295,8 +295,10 @@ export function Directory({
             ] as [string, string | number, MetricIconKind][])
         ).map(([name, value, iconKind]) => (
           <div key={name}>
-            <MetricIcon kind={iconKind} />
-            <small>{name}</small>
+            <div className="cm-kpi-head">
+              <small>{name}</small>
+              <MetricIcon kind={iconKind} />
+            </div>
             <strong>{value}</strong>
           </div>
         ))}

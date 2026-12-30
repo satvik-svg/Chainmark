@@ -1086,9 +1086,11 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                   },
                 ]).map((kpi) => (
                   <div key={kpi.label} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
-                    <MetricIcon kind={kpi.icon} />
-                    <div className="text-[13px] text-[#39475C]">{kpi.label}</div>
-                    <div className={`mt-2.5 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2456A2]" : "text-[#172235]"}`}>
+                    <div className="cm-kpi-head">
+                      <span className="text-[13px] text-[#39475C]">{kpi.label}</span>
+                      <MetricIcon kind={kpi.icon} />
+                    </div>
+                    <div className={`mt-3 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2456A2]" : "text-[#172235]"}`}>
                       {reporting ? kpi.value : "—"}
                     </div>
                     <div className="mt-3 text-[13px] text-[#546174]">{reporting && kpi.meta}</div>
