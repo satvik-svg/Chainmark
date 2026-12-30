@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"chainmark/backend/internal/crypto"
 	"chainmark/backend/internal/jobs"
 	"chainmark/backend/internal/scanner"
+	"chainmark/backend/internal/scoring"
 )
 
 // ============================================================================
@@ -289,17 +291,32 @@ func (s *Server) handleGetNetworkGraph(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListExternalAssets(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	supplierID := r.URL.Query().Get("supplier_org_id")
-	if supplierID == "" {
-		supplierID = ac.ActiveOrgID
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if supplierID != "" {
+		if !s.supplierAccess(r.Context(), ac.ActiveOrgID, supplierID, true) {
+			writeError(w, http.StatusForbidden, "you can only list assets of your own organisation, your private vendor records, or suppliers you are connected to")
+			return
+		}
+		rows, err = s.pool.Query(r.Context(), `
+			SELECT a.id, a.supplier_org_id, o.name, a.asset_type, a.value, a.status, a.discovery_status, a.created_at
+			FROM external_assets a
+			JOIN organisations o ON o.id = a.supplier_org_id
+			WHERE a.supplier_org_id = $1
+			ORDER BY a.created_at DESC
+		`, supplierID)
+	} else {
+		rows, err = s.pool.Query(r.Context(), `
+			SELECT DISTINCT ON (a.id) a.id, a.supplier_org_id, o.name, a.asset_type, a.value, a.status, a.discovery_status, a.created_at
+			FROM external_assets a
+			JOIN organisations o ON o.id = a.supplier_org_id
+			LEFT JOIN connections c ON c.supplier_org_id = a.supplier_org_id AND c.client_org_id = $1
+			WHERE a.supplier_org_id = $1 OR c.id IS NOT NULL
+			ORDER BY a.id, a.created_at DESC
+		`, ac.ActiveOrgID)
 	}
-	if !s.supplierAccess(r.Context(), ac.ActiveOrgID, supplierID, true) {
-		writeError(w, http.StatusForbidden, "you can only list assets of your own organisation, your private vendor records, or suppliers you are connected to")
-		return
-	}
-	rows, err := s.pool.Query(r.Context(), `
-		SELECT id, asset_type, value, status, discovery_status, created_at
-		FROM external_assets WHERE supplier_org_id = $1 ORDER BY created_at DESC
-	`, supplierID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
@@ -307,10 +324,13 @@ func (s *Server) handleListExternalAssets(w http.ResponseWriter, r *http.Request
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, atype, val, st, disc string
+		var id, supID, supName, atype, val, st, disc string
 		var ts time.Time
-		if rows.Scan(&id, &atype, &val, &st, &disc, &ts) == nil {
-			out = append(out, map[string]any{"id": id, "asset_type": atype, "value": val, "status": st, "discovery_status": disc, "created_at": ts})
+		if rows.Scan(&id, &supID, &supName, &atype, &val, &st, &disc, &ts) == nil {
+			out = append(out, map[string]any{
+				"id": id, "supplier_org_id": supID, "supplier_name": supName,
+				"asset_type": atype, "value": val, "status": st, "discovery_status": disc, "created_at": ts,
+			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"assets": out})
@@ -585,6 +605,20 @@ func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetThreatMetrics(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	threatID := chi.URLParam(r, "id")
+	if !isValidUUID(threatID) {
+		writeError(w, http.StatusBadRequest, "invalid threat id")
+		return
+	}
+	var allowed bool
+	if err := s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(
+			SELECT 1 FROM emerging_threats
+			WHERE id = $1 AND (created_by_org_id = $2 OR created_by_org_id IS NULL)
+		)
+	`, threatID, ac.ActiveOrgID).Scan(&allowed); err != nil || !allowed {
+		writeError(w, http.StatusNotFound, "threat not found")
+		return
+	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT DISTINCT ON (so.id) c.id, so.id, so.name, c.criticality, COALESCE(tr.status, 'unanswered'), COALESCE(tr.notes, ''), tr.updated_at
 		FROM connections c
@@ -1043,6 +1077,29 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 		&openRemediations, &expiringDocs, &totalScans, &avgScore); err != nil {
 		writeServerError(w, err, "reporting is temporarily unavailable")
 		return
+	}
+
+	if avgScore == 0 && totalVendors > 0 {
+		cRows, err := s.pool.Query(ctx, `SELECT id FROM connections WHERE client_org_id = $1 LIMIT 50`, ac.ActiveOrgID)
+		if err == nil {
+			defer cRows.Close()
+			var sum float64
+			var scoredCount int
+			for cRows.Next() {
+				var cid string
+				if cRows.Scan(&cid) == nil {
+					if rep, err := scoring.EvaluateConnection(ctx, s.pool, cid); err == nil && rep != nil {
+						if rep.CompliantCount > 0 || rep.NonCompliantCount > 0 {
+							sum += rep.ComplianceScore
+							scoredCount++
+						}
+					}
+				}
+			}
+			if scoredCount > 0 {
+				avgScore = sum / float64(scoredCount)
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

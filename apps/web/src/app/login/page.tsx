@@ -50,10 +50,14 @@ function LoginForm() {
           }),
         });
       } else {
-        await apiFetch("/api/v1/auth/login", {
+        const res = await apiFetch("/api/v1/auth/login", {
           method: "POST",
           body: JSON.stringify({ email, password, totp_code: totpCode.trim() || undefined }),
         });
+        if (res?.user?.is_platform_admin && !res?.active_org_id) {
+          router.push("/admin");
+          return;
+        }
       }
       router.push("/dashboard");
     } catch (err: any) {

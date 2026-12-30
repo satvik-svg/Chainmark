@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -228,8 +230,20 @@ func (s *Server) handleAdminDeleteThreat(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) primaryAdminID(ctx context.Context) string {
+	var id string
+	_ = s.pool.QueryRow(ctx, `
+		SELECT id FROM users
+		WHERE is_platform_admin = TRUE OR lower(email) = ANY($1)
+		ORDER BY CASE WHEN lower(email) = 'admin@chainmark.io' THEN 0 ELSE 1 END, created_at ASC
+		LIMIT 1
+	`, s.cfg.PlatformAdminEmails).Scan(&id)
+	return id
+}
+
 func (s *Server) handleAdminListAdmins(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	primaryID := s.primaryAdminID(r.Context())
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT id, email, full_name, mfa_enabled, is_platform_admin, created_at
 		FROM users
@@ -250,14 +264,15 @@ func (s *Server) handleAdminListAdmins(w http.ResponseWriter, r *http.Request) {
 		if rows.Scan(&id, &email, &fullName, &mfa, &dbAdmin, &createdAt) == nil {
 			envAdmin := s.cfg.IsPlatformAdmin(email)
 			admins = append(admins, map[string]any{
-				"id":         id,
-				"email":      email,
-				"full_name":  fullName,
+				"id":          id,
+				"email":       email,
+				"full_name":   fullName,
 				"mfa_enabled": mfa,
-				"via_env":    envAdmin,
-				"via_db":     dbAdmin,
-				"is_self":    id == ac.UserID,
-				"created_at": createdAt,
+				"via_env":     envAdmin,
+				"via_db":      dbAdmin,
+				"is_primary":  id == primaryID,
+				"is_self":     id == ac.UserID,
+				"created_at":  createdAt,
 			})
 		}
 	}
@@ -332,12 +347,21 @@ func (s *Server) handleAdminRevokeAdmin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var targetEmail string
-	if err := s.pool.QueryRow(r.Context(), `SELECT email FROM users WHERE id = $1`, targetID).Scan(&targetEmail); err != nil {
+	var isCurrentlyAdmin bool
+	if err := s.pool.QueryRow(r.Context(), `SELECT email, is_platform_admin FROM users WHERE id = $1`, targetID).Scan(&targetEmail, &isCurrentlyAdmin); err != nil {
 		writeError(w, http.StatusNotFound, "user not found")
 		return
 	}
 	if s.cfg.IsPlatformAdmin(targetEmail) {
 		writeError(w, http.StatusBadRequest, "this admin is configured via PLATFORM_ADMIN_EMAILS environment variable")
+		return
+	}
+	if targetID == s.primaryAdminID(r.Context()) || strings.EqualFold(targetEmail, "admin@chainmark.io") {
+		writeError(w, http.StatusForbidden, "the primary platform admin cannot be revoked")
+		return
+	}
+	if !isCurrentlyAdmin {
+		writeError(w, http.StatusNotFound, "user is not a platform admin")
 		return
 	}
 	if _, err := s.pool.Exec(r.Context(), `UPDATE users SET is_platform_admin = FALSE, updated_at = NOW() WHERE id = $1`, targetID); err != nil {
@@ -351,7 +375,8 @@ func (s *Server) handleAdminRevokeAdmin(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT a.id, COALESCE(o.name, 'Platform'), COALESCE(a.actor_label, ''), a.action,
-		       COALESCE(a.resource_type, ''), COALESCE(a.resource_id::text, ''), a.created_at
+		       COALESCE(a.resource_type, ''), COALESCE(a.resource_id::text, ''),
+		       COALESCE(a.metadata_json::text, '{}'), a.created_at
 		FROM audit_logs a
 		LEFT JOIN organisations o ON o.id = a.org_id
 		ORDER BY a.created_at DESC
@@ -365,9 +390,29 @@ func (s *Server) handleAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 	logs := []map[string]any{}
 	for rows.Next() {
-		var id, orgName, actor, action, resType, resID string
+		var id, orgName, actor, action, resType, resID, metaRaw string
 		var ts time.Time
-		if rows.Scan(&id, &orgName, &actor, &action, &resType, &resID, &ts) == nil {
+		if rows.Scan(&id, &orgName, &actor, &action, &resType, &resID, &metaRaw, &ts) == nil {
+			detail := resType
+			if resID != "" {
+				if len(resID) > 8 {
+					detail = resType + " " + resID[:8]
+				} else {
+					detail = resType + " " + resID
+				}
+			}
+			var meta map[string]any
+			if json.Unmarshal([]byte(metaRaw), &meta) == nil && len(meta) > 0 {
+				if title, ok := meta["title"].(string); ok && title != "" {
+					detail = title
+				} else if email, ok := meta["email"].(string); ok && email != "" {
+					detail = email
+				} else if name, ok := meta["supplier_name"].(string); ok && name != "" {
+					detail = name
+				} else if name, ok := meta["name"].(string); ok && name != "" {
+					detail = name
+				}
+			}
 			logs = append(logs, map[string]any{
 				"id":            id,
 				"org_name":      orgName,
@@ -375,6 +420,7 @@ func (s *Server) handleAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 				"action":        action,
 				"resource_type": resType,
 				"resource_id":   resID,
+				"detail":        detail,
 				"created_at":    ts,
 			})
 		}

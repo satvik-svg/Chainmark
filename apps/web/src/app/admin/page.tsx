@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   XCircle,
   Lock,
+  Menu,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
@@ -57,11 +58,32 @@ export default function PlatformAdminPage() {
   const [tabLoading, setTabLoading] = useState(false);
 
   // Forms / modals
-  const [threatForm, setThreatForm] = useState({ title: "", cve: "", severity: "critical", description: "" });
+  const [threatForm, setThreatForm] = useState({ title: "", cve: "", severity: "high", description: "" });
   const [publishing, setPublishing] = useState(false);
   const [addAdminOpen, setAddAdminOpen] = useState(false);
   const [adminForm, setAdminForm] = useState({ email: "", full_name: "", password: "" });
   const [savingAdmin, setSavingAdmin] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    danger?: boolean;
+    run: () => Promise<void>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!addAdminOpen && !confirmAction && !mobileNavOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (confirmAction && !confirmBusy) setConfirmAction(null);
+      else if (addAdminOpen) setAddAdminOpen(false);
+      else if (mobileNavOpen) setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [addAdminOpen, confirmAction, confirmBusy, mobileNavOpen]);
 
   function notify(msg: string) {
     setToast(msg);
@@ -162,8 +184,7 @@ export default function PlatformAdminPage() {
     setMfaRequired(false);
   }
 
-  async function publishGlobalThreat(e: React.FormEvent) {
-    e.preventDefault();
+  async function executePublishGlobalThreat() {
     setPublishing(true);
     try {
       const cves = threatForm.cve
@@ -179,7 +200,7 @@ export default function PlatformAdminPage() {
           description: threatForm.description,
         }),
       });
-      setThreatForm({ title: "", cve: "", severity: "critical", description: "" });
+      setThreatForm({ title: "", cve: "", severity: "high", description: "" });
       notify("Global network advisory published");
       await loadTab("threats");
     } catch (err: any) {
@@ -189,27 +210,61 @@ export default function PlatformAdminPage() {
     }
   }
 
-  async function deleteThreat(id: string) {
-    try {
-      await apiFetch(`/api/v1/admin/threats/${id}`, { method: "DELETE" });
-      notify("Threat advisory removed");
-      await loadTab("threats");
-    } catch (err: any) {
-      notify(err.message || "Could not remove advisory");
-    }
+  function publishGlobalThreat(e: React.FormEvent) {
+    e.preventDefault();
+    if (!threatForm.title.trim() || !threatForm.description.trim()) return;
+    setConfirmAction({
+      title: "Broadcast global advisory?",
+      body: `This will publish "${threatForm.title.trim()}" (${threatForm.severity.toUpperCase()}) to every organisation on the network and trigger alerts.`,
+      confirmLabel: "Publish to network",
+      danger: threatForm.severity === "critical",
+      run: executePublishGlobalThreat,
+    });
   }
 
-  async function toggleOrgFlag(orgId: string, field: "is_verified_client" | "ai_enabled", nextVal: boolean) {
-    try {
-      await apiFetch(`/api/v1/admin/orgs/${orgId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ [field]: nextVal }),
-      });
-      setOrgs((prev) => prev.map((o) => (o.id === orgId ? { ...o, [field]: nextVal } : o)));
-      notify("Organisation updated");
-    } catch (err: any) {
-      notify(err.message || "Could not update organisation");
-    }
+  function deleteThreat(id: string, title: string) {
+    setConfirmAction({
+      title: "Remove threat advisory?",
+      body: `Remove "${title}" from the network? Vendors and clients will no longer see this advisory.`,
+      confirmLabel: "Remove advisory",
+      danger: true,
+      run: async () => {
+        try {
+          await apiFetch(`/api/v1/admin/threats/${id}`, { method: "DELETE" });
+          notify("Threat advisory removed");
+          await loadTab("threats");
+        } catch (err: any) {
+          notify(err.message || "Could not remove advisory");
+        }
+      },
+    });
+  }
+
+  function toggleOrgFlag(org: any, field: "is_verified_client" | "ai_enabled", nextVal: boolean) {
+    const label = field === "is_verified_client"
+      ? (nextVal ? "Verify organisation" : "Unverify organisation")
+      : (nextVal ? "Enable AI features" : "Disable AI features");
+    setConfirmAction({
+      title: `${label}?`,
+      body:
+        field === "is_verified_client"
+          ? `${nextVal ? "Allow" : "Block"} ${org.name} ${nextVal ? "to send" : "from sending"} vendor network invites.`
+          : `${nextVal ? "Turn on" : "Turn off"} AI document mapping and review features for ${org.name}.`,
+      confirmLabel: label,
+      danger: !nextVal,
+      run: async () => {
+        try {
+          await apiFetch(`/api/v1/admin/orgs/${org.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({ [field]: nextVal }),
+          });
+          setOrgs((prev) => prev.map((o) => (o.id === org.id ? { ...o, [field]: nextVal } : o)));
+          notify("Organisation updated");
+        } catch (err: any) {
+          notify(err.message || "Could not update organisation");
+        }
+      },
+    });
   }
 
   async function addAdmin(e: React.FormEvent) {
@@ -231,14 +286,22 @@ export default function PlatformAdminPage() {
     }
   }
 
-  async function revokeAdmin(id: string, targetEmail: string) {
-    try {
-      await apiFetch(`/api/v1/admin/admins/${id}`, { method: "DELETE" });
-      notify(`Revoked platform admin access for ${targetEmail}`);
-      await loadTab("admins");
-    } catch (err: any) {
-      notify(err.message || "Could not revoke admin");
-    }
+  function revokeAdmin(id: string, targetEmail: string) {
+    setConfirmAction({
+      title: "Revoke platform admin access?",
+      body: `${targetEmail} will immediately lose access to the Platform Admin console.`,
+      confirmLabel: "Revoke access",
+      danger: true,
+      run: async () => {
+        try {
+          await apiFetch(`/api/v1/admin/admins/${id}`, { method: "DELETE" });
+          notify(`Revoked platform admin access for ${targetEmail}`);
+          await loadTab("admins");
+        } catch (err: any) {
+          notify(err.message || "Could not revoke admin");
+        }
+      },
+    });
   }
 
   if (checking) return <AuthPageSkeleton />;
@@ -372,10 +435,22 @@ export default function PlatformAdminPage() {
     .map((p: string) => p[0]?.toUpperCase() || "")
     .join("");
 
+  const hasWorkspaceOrg = Boolean(session.active_org?.id || (session.organisations || []).length > 0);
+
   return (
     <div className="workspace flex h-screen overflow-hidden bg-[#F8F9FB] text-[#172235]">
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/45 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
       {/* Left Rail */}
-      <aside className="workspace-sidebar flex w-[240px] shrink-0 flex-col border-r border-[#172235]/8 bg-white">
+      <aside
+        className={`workspace-sidebar fixed inset-y-0 left-0 z-40 flex w-[240px] shrink-0 flex-col border-r border-[#172235]/8 bg-white transition-transform duration-200 lg:static lg:translate-x-0 ${
+          mobileNavOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
         <div className="flex h-16 shrink-0 items-center justify-between border-b border-[#172235]/8 px-4">
           <div className="flex items-center gap-2.5">
             <BrandMark size={22} />
@@ -398,7 +473,10 @@ export default function PlatformAdminPage() {
                 key={item.id}
                 type="button"
                 aria-current={active ? "page" : undefined}
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  setTab(item.id);
+                  setMobileNavOpen(false);
+                }}
                 className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-[13.5px] transition-colors ${
                   active
                     ? "bg-[#DFE8F6] font-medium text-[#172235]"
@@ -413,13 +491,15 @@ export default function PlatformAdminPage() {
         </nav>
 
         <div className="border-t border-[#172235]/8 p-3 space-y-2">
-          <Link
-            href="/dashboard"
-            className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-[13px] text-[#39475C] transition-colors hover:bg-[#F1F4F8] hover:text-[#172235]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.6} />
-            <span>Back to workspace</span>
-          </Link>
+          {hasWorkspaceOrg && (
+            <Link
+              href="/dashboard"
+              className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-[13px] text-[#39475C] transition-colors hover:bg-[#F1F4F8] hover:text-[#172235]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.6} />
+              <span>Back to workspace</span>
+            </Link>
+          )}
           <div className="workspace-user-card flex items-center justify-between gap-2 rounded-[10px] border border-[#172235]/8 bg-[#F8F9FB] px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#2456A2]/14 font-mono text-[11px] font-semibold text-[#2456A2]">
@@ -445,11 +525,19 @@ export default function PlatformAdminPage() {
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center justify-between border-b border-[#172235]/8 bg-[#FFFFFF]/95 px-6 lg:px-10">
+        <header className="flex h-16 shrink-0 items-center justify-between border-b border-[#172235]/8 bg-[#FFFFFF]/95 px-4 sm:px-6 lg:px-10">
           <div className="flex items-center gap-2.5 text-[13px]">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open menu"
+              className="flex h-8 w-8 items-center justify-center rounded-[8px] text-[#39475C] hover:bg-[#F1F4F8] lg:hidden"
+            >
+              <Menu className="h-4 w-4" strokeWidth={1.7} />
+            </button>
             <span className="font-medium text-[#172235]">{navItems.find((n) => n.id === tab)?.label}</span>
-            <span className="text-[#546174]">·</span>
-            <span className="text-[#546174]">Chainmark Platform Admin</span>
+            <span className="hidden text-[#546174] sm:inline">·</span>
+            <span className="hidden text-[#546174] sm:inline">Chainmark Platform Admin</span>
           </div>
           {tab === "admins" && (
             <button type="button" onClick={() => setAddAdminOpen(true)} className={BTN_PRIMARY}>
@@ -491,7 +579,7 @@ export default function PlatformAdminPage() {
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     {[
                       { label: "Network organisations", value: overview?.network_orgs ?? 0, sub: `${overview?.private_orgs ?? 0} private records` },
-                      { label: "Registered users", value: overview?.total_users ?? 0, sub: `${overview?.platform_admins ?? 0} platform admins` },
+                      { label: "Registered users", value: overview?.total_users ?? 0, sub: `${overview?.platform_admins ?? 0} platform ${(overview?.platform_admins ?? 0) === 1 ? "admin" : "admins"}` },
                       { label: "Active connections", value: overview?.active_connections ?? 0, sub: `${overview?.open_risks ?? 0} open risks` },
                       { label: "Global advisories", value: overview?.global_threats ?? 0, sub: "Network-wide alerts" },
                     ].map((card) => (
@@ -636,7 +724,7 @@ export default function PlatformAdminPage() {
                           </div>
                           <button
                             type="button"
-                            onClick={() => deleteThreat(t.id)}
+                            onClick={() => deleteThreat(t.id, t.title)}
                             className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[#B32837]/30 bg-[#B32837]/10 px-3 text-[12px] font-medium text-[#9E2230] hover:bg-[#B32837]/20"
                           >
                             <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} />
@@ -706,14 +794,14 @@ export default function PlatformAdminPage() {
                               <div className="font-medium text-[#172235]">{o.name}</div>
                               <div className="font-mono text-[12px] text-[#546174]">{o.primary_domain || "No domain"}</div>
                             </td>
-                            <td className="px-5 py-3.5 capitalize text-[#39475C]">{o.org_type}</td>
+                            <td className="px-5 py-3.5 capitalize text-[#39475C]">{String(o.org_type || "").replace(/_/g, " ")}</td>
                             <td className="px-5 py-3.5 font-mono text-[12px] text-[#546174]">
-                              {o.member_count} users · {o.connection_count} links
+                              {o.member_count} {o.member_count === 1 ? "user" : "users"} · {o.connection_count} {o.connection_count === 1 ? "link" : "links"}
                             </td>
                             <td className="px-5 py-3.5">
                               <button
                                 type="button"
-                                onClick={() => toggleOrgFlag(o.id, "is_verified_client", !o.is_verified_client)}
+                                onClick={() => toggleOrgFlag(o, "is_verified_client", !o.is_verified_client)}
                                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium ${
                                   o.is_verified_client
                                     ? "bg-[#15604D]/14 text-[#15604D]"
@@ -727,7 +815,7 @@ export default function PlatformAdminPage() {
                             <td className="px-5 py-3.5">
                               <button
                                 type="button"
-                                onClick={() => toggleOrgFlag(o.id, "ai_enabled", !o.ai_enabled)}
+                                onClick={() => toggleOrgFlag(o, "ai_enabled", !o.ai_enabled)}
                                 className={`rounded-full px-3 py-1 font-mono text-[12px] font-medium ${
                                   o.ai_enabled
                                     ? "bg-[#2456A2]/14 text-[#2456A2]"
@@ -749,15 +837,9 @@ export default function PlatformAdminPage() {
             {/* PLATFORM ADMINS */}
             {tab === "admins" && (
               <div className="space-y-6">
-                <div className="flex flex-wrap items-end justify-between gap-4">
-                  <div>
-                    <h1 className="text-[28px] font-semibold tracking-[-0.02em] text-[#172235]">Platform admins</h1>
-                    <p className="mt-1 text-[14px] text-[#546174]">Manage operator accounts with access to this console.</p>
-                  </div>
-                  <button type="button" onClick={() => setAddAdminOpen(true)} className={BTN_PRIMARY}>
-                    <Plus className="h-3.5 w-3.5" strokeWidth={1.6} />
-                    Add platform admin
-                  </button>
+                <div>
+                  <h1 className="text-[28px] font-semibold tracking-[-0.02em] text-[#172235]">Platform admins</h1>
+                  <p className="mt-1 text-[14px] text-[#546174]">Manage operator accounts with access to this console.</p>
                 </div>
 
                 {tabLoading && admins.length === 0 ? (
@@ -789,7 +871,7 @@ export default function PlatformAdminPage() {
                               {a.via_env ? "Env config" : "Database"}
                             </td>
                             <td className="px-5 py-3.5 text-right">
-                              {!a.is_self && !a.via_env ? (
+                              {!a.is_self && !a.via_env && !a.is_primary ? (
                                 <button
                                   type="button"
                                   onClick={() => revokeAdmin(a.id, a.email)}
@@ -798,7 +880,7 @@ export default function PlatformAdminPage() {
                                   Revoke
                                 </button>
                               ) : (
-                                <span className="text-[12px] text-[#546174]">Protected</span>
+                                <span className="text-[12px] text-[#546174]">{a.is_primary ? "Primary" : "Protected"}</span>
                               )}
                             </td>
                           </tr>
@@ -829,6 +911,7 @@ export default function PlatformAdminPage() {
                           <th className="px-5 py-3 font-normal">Organisation</th>
                           <th className="px-5 py-3 font-normal">Actor</th>
                           <th className="px-5 py-3 font-normal">Action</th>
+                          <th className="px-5 py-3 font-normal">Target</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#172235]/6 text-[13px]">
@@ -840,6 +923,7 @@ export default function PlatformAdminPage() {
                             <td className="px-5 py-2.5 text-[#39475C]">{al.org_name}</td>
                             <td className="px-5 py-2.5 text-[#172235]">{al.actor_label}</td>
                             <td className="px-5 py-2.5 font-mono text-[12px] text-[#2456A2]">{al.action}</td>
+                            <td className="px-5 py-2.5 text-[#546174]">{al.detail || "—"}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -851,6 +935,51 @@ export default function PlatformAdminPage() {
           </main>
         </div>
       </div>
+
+      {/* Confirm Dangerous Action Modal */}
+      {confirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => !confirmBusy && setConfirmAction(null)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="vendor-modal relative z-10 w-full max-w-[440px] rounded-[16px] border border-[#172235]/12 bg-[#FFFFFF] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.45)]"
+          >
+            <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-[#172235]">{confirmAction.title}</h2>
+            <p className="mt-2 text-[13.5px] leading-[1.55] text-[#39475C]">{confirmAction.body}</p>
+            <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setConfirmAction(null)}
+                className={BTN_SECONDARY}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={async () => {
+                  setConfirmBusy(true);
+                  try {
+                    await confirmAction.run();
+                  } finally {
+                    setConfirmBusy(false);
+                    setConfirmAction(null);
+                  }
+                }}
+                className={
+                  confirmAction.danger
+                    ? "inline-flex min-h-9 items-center justify-center rounded-[8px] bg-[#B32837] px-4 text-[13px] font-medium text-white hover:bg-[#9E2230] disabled:opacity-50"
+                    : BTN_PRIMARY
+                }
+              >
+                {confirmBusy ? "Working…" : confirmAction.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Platform Admin Modal */}
       {addAdminOpen && (

@@ -186,8 +186,19 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "HTML and SVG files are not accepted as compliance evidence; upload PDF, TXT, or Markdown")
 		return
 	}
+	docCategory = strings.ToLower(strings.TrimSpace(docCategory))
 	if docCategory == "" {
 		docCategory = "other"
+	}
+	if docCategory == "questionnaire" {
+		docCategory = "other"
+	}
+	validCategories := map[string]bool{
+		"soc2": true, "iso27001": true, "pentest": true, "policy": true, "dpa": true, "insurance": true, "other": true,
+	}
+	if !validCategories[docCategory] {
+		writeError(w, http.StatusBadRequest, "doc_category must be soc2, iso27001, pentest, policy, dpa, insurance, questionnaire, or other")
+		return
 	}
 
 	// Verify connection ownership if uploading privately to a connection
@@ -283,6 +294,9 @@ func (s *Server) handleDownloadDocument(w http.ResponseWriter, r *http.Request) 
 	}
 	if r.URL.Query().Get("raw") == "1" {
 		safeName := strings.ReplaceAll(fileName, `"`, "")
+		if strings.HasSuffix(strings.ToLower(safeName), ".pdf") {
+			safeName = safeName[:len(safeName)-4] + "-extracted.txt"
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 		w.WriteHeader(http.StatusOK)

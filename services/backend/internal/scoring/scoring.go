@@ -382,6 +382,15 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 			}
 		}
 
+		// Re-check live scanner contradiction when analyst marks a control Compliant
+		if scannerKey != nil && *scannerKey != "" && !ev.ContradictionDetected {
+			if scanOK, scanned := scanSignals[*scannerKey]; scanned && ev.Status == "Compliant" && !scanOK {
+				ev.ContradictionDetected = true
+				ev.ContradictionDetail = scanDetails[*scannerKey]
+				report.ContradictionCount++
+			}
+		}
+
 		// 6. Tally counts
 		switch ev.Status {
 		case "Compliant":

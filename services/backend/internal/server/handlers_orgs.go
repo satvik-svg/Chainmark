@@ -68,6 +68,13 @@ func (s *Server) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.AIEnabled != nil && *req.AIEnabled && !ac.IsPlatformAdmin {
+		var currentAI bool
+		if err := s.pool.QueryRow(r.Context(), `SELECT ai_enabled FROM organisations WHERE id = $1`, ac.ActiveOrgID).Scan(&currentAI); err == nil && !currentAI {
+			writeError(w, http.StatusForbidden, "AI features are disabled by platform administration; contact your platform admin to re-enable")
+			return
+		}
+	}
 	_, err := s.pool.Exec(r.Context(), `
 		UPDATE organisations SET
 			name = COALESCE($1, name),
@@ -285,6 +292,18 @@ func (s *Server) handleCreatePrivateVendor(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	norm := normalizeOrgName(req.Name)
+	var dupExists bool
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(
+			SELECT 1 FROM connections c
+			JOIN organisations o ON o.id = c.supplier_org_id
+			WHERE c.client_org_id = $1 AND o.normalized_name = $2
+		)
+	`, ac.ActiveOrgID, norm).Scan(&dupExists)
+	if dupExists {
+		writeError(w, http.StatusConflict, "a vendor with this name already exists in your portfolio")
+		return
+	}
 	slug := fmt.Sprintf("priv-%s-%d", norm, time.Now().UnixNano()%1000000)
 
 	var supplierID string

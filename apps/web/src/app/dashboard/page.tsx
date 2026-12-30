@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -560,10 +561,25 @@ export default function DashboardPage() {
             <BrandMark size={20} />
             <span className="text-[16px] font-medium">Chainmark</span>
           </div>
-          <h1 className="mt-6 text-[22px] font-medium tracking-[-0.02em]">Create an organisation</h1>
+          <h1 className="mt-6 text-[22px] font-medium tracking-[-0.02em]">
+            {session.user?.is_platform_admin ? "Platform operator account" : "Create an organisation"}
+          </h1>
           <p className="mt-2 text-[14px] leading-[1.6] text-[#39475C]">
-            Signed in as <span className="text-[#172235]">{session.user?.email}</span>. You do not belong to any active organisation yet—create one below to open your workspace.
+            Signed in as <span className="text-[#172235]">{session.user?.email}</span>.{" "}
+            {session.user?.is_platform_admin
+              ? "Open the Platform Admin console below, or create a workspace organisation if you also need tenant access."
+              : "You do not belong to any active organisation yet—create one below to open your workspace."}
           </p>
+          {session.user?.is_platform_admin && (
+            <div className="mt-5">
+              <Link
+                href="/admin"
+                className="inline-flex h-10 w-full items-center justify-center rounded-[8px] bg-[#2456A2] px-4 text-[14px] font-medium text-white hover:bg-[#183F80]"
+              >
+                Open Admin Console
+              </Link>
+            </div>
+          )}
           <form onSubmit={createOrg} className="mt-6 space-y-4">
             <input
               required

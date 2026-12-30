@@ -103,6 +103,10 @@ func (s *Server) updateDirectory(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 403, "only an administrator can publish")
 			return
 		}
+		if d.Visibility != "private" && d.Visibility != "limited" && d.Visibility != "listed" && d.Visibility != "unlisted" {
+			writeError(w, 400, "visibility must be private, limited, listed, or unlisted")
+			return
+		}
 		if d.Visibility != "private" && (strings.TrimSpace(d.Description) == "" || strings.TrimSpace(d.Category) == "") {
 			writeError(w, 400, "enter a description and category")
 			return
