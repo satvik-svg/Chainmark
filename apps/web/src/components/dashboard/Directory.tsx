@@ -276,15 +276,15 @@ export function Directory({
     <section className="directory">
       <div className="directory-title">
         <div><h1>{supplier ? org.name : "Discover vendors"}</h1>
-        <p>{supplier ? "Manage your listing and respond to clients." : "Compare suppliers against your security requirements."}</p></div>
+        <p>{supplier ? "Edit what potential clients see in the directory and reply to incoming buyer requests." : "Compare suppliers against your security requirements."}</p></div>
         <i aria-hidden="true" className={supplier ? "etch step-01" : "etch step-02"} />
       </div>
       <div className="metrics">
         {(supplier
           ? ([
-              ["Listing", listing?.visibility || "private", listing?.visibility && listing.visibility !== "private" ? "globe" : "lock"],
-              ["Client organisations reached", listing?.views || 0, "vendors"],
-              ["Pending enquiries", pending.length, "inbox"],
+              ["Directory status", listing?.visibility || "private", listing?.visibility && listing.visibility !== "private" ? "globe" : "lock"],
+              ["Buyers reached", listing?.views || 0, "vendors"],
+              ["Pending buyer requests", pending.length, "inbox"],
               ["Connected clients", listing?.clients || 0, "clients"],
             ] as [string, string | number, MetricIconKind][])
           : ([
@@ -305,19 +305,29 @@ export function Directory({
         {(supplier
           ? ["Listing", "Enquiries"]
           : ["Directory", "Recommended", "Shortlist", "Compare", "Enquiries"]
-        ).map((t) => (
-          <button
-            key={t}
-            aria-pressed={tab === t}
-            onClick={() => {
-              setTab(t);
-              setPage(0);
-            }}
-          >
-            {t}
-            {t === "Compare" ? " (" + compared.length + ")" : ""}
-          </button>
-        ))}
+        ).map((t) => {
+          const displayLabel = supplier
+            ? t === "Listing"
+              ? "Public profile"
+              : pending.length > 0
+              ? `Buyer requests (${pending.length})`
+              : "Buyer requests"
+            : t === "Compare"
+            ? `Compare (${compared.length})`
+            : t;
+          return (
+            <button
+              key={t}
+              aria-pressed={tab === t}
+              onClick={() => {
+                setTab(t);
+                setPage(0);
+              }}
+            >
+              {displayLabel}
+            </button>
+          );
+        })}
       </div>
       {tab === "Listing" && (
         <form
@@ -325,12 +335,12 @@ export function Directory({
           onSubmit={(e) => {
             e.preventDefault();
             const d = Object.fromEntries(new FormData(e.currentTarget));
-            save("listing", { ...d, visibility: access, size: d.size_band }, "Listing saved");
+            save("listing", { ...d, visibility: access, size: d.size_band }, "Public profile saved");
           }}
         >
           <div className="border-b border-[#172235]/8 pb-3">
-            <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Directory listing</h2>
-            <p className="mt-0.5 text-[13px] text-[#546174]">What buyers see when they find your company in Discover.</p>
+            <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Public company profile</h2>
+            <p className="mt-0.5 text-[13px] text-[#546174]">Shown to buyers browsing Chainmark&apos;s vendor directory so they can evaluate your services before connecting.</p>
           </div>
 
           <fieldset disabled={busy || !["owner", "admin"].includes(org.role)} className="space-y-6">

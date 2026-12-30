@@ -587,7 +587,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
     {
       label: "Workspace",
       items: [
-        { key: "overview", label: supplier ? "My listing" : "Overview", icon: LayoutDashboard },
+        { key: "overview", label: supplier ? "Public profile" : "Overview", icon: LayoutDashboard },
         { key: "action_centre", label: "Action centre", icon: Inbox, count: inboxCount },
         { key: "vendors", label: supplier ? "Clients" : "Vendors", icon: Building2, count: supplier ? undefined : reporting?.total_vendors },
         ...(!supplier ? [{ key: "directory" as const, label: "Discover", icon: Compass }] : []),
