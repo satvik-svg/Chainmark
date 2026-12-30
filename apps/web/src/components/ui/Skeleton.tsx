@@ -196,20 +196,14 @@ export function VendorDetailSkeleton() {
 export function DirectorySkeleton() {
   return (
     <div className="space-y-6">
-      <div className="rounded-[16px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-2">
-        <Skeleton className="h-7 w-52" />
+      <div className="space-y-2">
+        <Skeleton className="h-8 w-56" />
         <Skeleton className="h-4 w-96 max-w-full" />
       </div>
-      <div className="grid gap-4 sm:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-2">
-            <Skeleton className="h-3.5 w-24" />
-            <Skeleton className="h-7 w-16" />
-          </div>
-        ))}
-      </div>
-      <Skeleton className="h-12 w-full rounded-[10px]" />
-      <CardsGridSkeleton count={4} cols="md:grid-cols-2" />
+      <Skeleton className="h-20 w-full rounded-[10px]" />
+      <Skeleton className="h-9 w-80 max-w-full" />
+      <Skeleton className="h-9 w-full" />
+      <TableRowsSkeleton rows={6} cols={3} />
     </div>
   );
 }

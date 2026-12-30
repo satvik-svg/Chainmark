@@ -245,9 +245,7 @@ export default function DashboardPage() {
         setVendorTarget({ connectionId: undefined, nonce: Date.now() });
       }
     }
-    if (opts?.dirTab) {
-      setDirTargetTab({ tab: opts.dirTab, nonce: Date.now() });
-    }
+    setDirTargetTab(opts?.dirTab ? { tab: opts.dirTab, nonce: Date.now() } : null);
     pushUrlState(nextNav, resolvedSelling, opts?.conn, opts?.tab, Boolean(opts?.replace));
   }
 

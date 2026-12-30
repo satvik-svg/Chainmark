@@ -29,6 +29,23 @@ export function PageHeader({ title, description, children }: { title: string; de
   );
 }
 
+/** How the page works, in three short steps. */
+export function Steps({ items }: { items: [title: string, text: string][] }) {
+  return (
+    <ol className="grid gap-x-8 gap-y-4 border-y border-[#172235]/8 py-4 text-[13px] leading-[1.45] text-[#546174] sm:grid-cols-3">
+      {items.map(([title, text], i) => (
+        <li key={title} className="flex gap-3">
+          <span aria-hidden="true" className="text-[20px] font-medium leading-none tabular-nums text-[#2456A2]">{i + 1}</span>
+          <span>
+            <span className="block font-medium text-[#172235]">{title}</span>
+            {text}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function Field({
   label,
   hint,

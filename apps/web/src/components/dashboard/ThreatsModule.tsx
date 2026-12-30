@@ -5,7 +5,7 @@ import { ChevronDown, Plus } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 import { InfoTip } from "@/components/ui/InfoTip";
-import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, Field, INPUT_CLS, LoadError, PageHeader, Segmented } from "@/components/ui/Controls";
+import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, Field, INPUT_CLS, LoadError, PageHeader, Segmented, Steps } from "@/components/ui/Controls";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 type Answer = "not_affected" | "investigating" | "affected" | "fixed";
@@ -173,21 +173,13 @@ export function EmergingThreatsModule({
       </PageHeader>
 
       {!supplier && (
-        <ol className="grid gap-x-8 gap-y-4 border-y border-[#172235]/8 py-4 text-[13px] leading-[1.45] text-[#546174] sm:grid-cols-3">
-          {[
+        <Steps
+          items={[
             ["You send an alert", "Describe the problem once. Every connected vendor gets it."],
             ["Vendors answer", "Affected, investigating, fixed or not affected."],
             ["You follow up", "See who is affected and who has not replied."],
-          ].map(([title, text], i) => (
-            <li key={title} className="flex gap-3">
-              <span aria-hidden="true" className="text-[20px] font-medium leading-none tabular-nums text-[#2456A2]">{i + 1}</span>
-              <span>
-                <span className="block font-medium text-[#172235]">{title}</span>
-                {text}
-              </span>
-            </li>
-          ))}
-        </ol>
+          ]}
+        />
       )}
 
       {composing && (
