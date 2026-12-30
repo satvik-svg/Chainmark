@@ -1015,32 +1015,63 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       </div>)}
 
       {/* Sub-Navigation */}
-      <div className="flex flex-wrap gap-1 border-b border-[#172235]/8 pb-3">
-        {[
-          ["compliance", "Report card"],
-          ["docs", `Documents & AI (${docs.length})`],
-          ["scanner", `Outside-in scan (${scans.length})`],
-          ["remediations", `Fixes & chat (${rems.length})`],
-          ["custom", `Custom questions (${customAnswers.length})`],
-          ["approval", `Boss approval (${approvals.length})`],
-          ["subsuppliers", "4th-party vendors"],
-        ].filter(([k])=>perspective==="client"||["remediations","custom"].includes(k)).map(([k, label]) => (
-          <button
-            key={k}
-            onClick={() => {
-              const nextTab = k as VendorDetailTab;
-              setTab(nextTab);
-              onTabChange?.(nextTab);
-            }}
-            className={`h-8 rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-150 ${
-              tab === k
-                ? "bg-[#E1E9F7] text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                : "text-[#546174] hover:text-[#172235]"
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+      <div className="space-y-3 border-b border-[#172235]/8 pb-3">
+        <div className="flex flex-wrap gap-1">
+          {[
+            ["compliance", "Report card"],
+            ["docs", `Documents & AI (${docs.length})`],
+            ["scanner", `Outside-in scan (${scans.length})`],
+            ["remediations", `Fixes & chat (${rems.length})`],
+            ["custom", `Custom questions (${customAnswers.length})`],
+            ["approval", `Boss approval (${approvals.length})`],
+            ["subsuppliers", "4th-party vendors"],
+          ].filter(([k])=>perspective==="client"||["remediations","custom"].includes(k)).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => {
+                const nextTab = k as VendorDetailTab;
+                setTab(nextTab);
+                onTabChange?.(nextTab);
+              }}
+              className={`h-8 rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-150 ${
+                tab === k
+                  ? "bg-[#E1E9F7] text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                  : "text-[#546174] hover:text-[#172235]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 text-[12.5px] text-[#546174]">
+          <InfoTip
+            align="left"
+            text={
+              tab === "compliance"
+                ? "All 34 standard security controls evaluated against your assigned policy. For private vendors you can mark Pass or Fail directly."
+                : tab === "docs"
+                ? "Store SOC 2, ISO 27001, or pen test PDFs for this vendor. Network vendors' own uploaded proofs appear here automatically."
+                : tab === "scanner"
+                ? "Non-intrusive external checks on public domains (TLS grade, HTTP headers, SPF/DMARC, exposed ports). Discrepancies trigger Contradictions."
+                : tab === "remediations"
+                ? "Assign security fixes with priority and due dates, push them to Jira, and chat with the vendor in one audit-logged thread."
+                : tab === "custom"
+                ? "Private questions you created under Settings → Your own questions. Other clients never see these questions or answers."
+                : tab === "approval"
+                ? "Send a one-time signed link to a VP, CFO, or risk owner so they can approve or reject onboarding risk without logging in."
+                : "Sub-processors (like AWS, Cloudflare, or Stripe) that this vendor depends on. These edges automatically appear on your Supply map."
+            }
+          />
+          <span>
+            {tab === "compliance" && "Review security controls against your policy and record Pass or Fail decisions."}
+            {tab === "docs" && "Upload vendor certificates or import a Trust Centre URL to keep evidence in one place."}
+            {tab === "scanner" && "Run live outside-in domain checks (TLS, security headers, email SPF/DMARC, exposed ports)."}
+            {tab === "remediations" && "Assign remediation tasks with due dates and discuss open items with the vendor."}
+            {tab === "custom" && "Answer extra questions unique to your organisation (created under Settings → Your own questions)."}
+            {tab === "approval" && "Generate a no-login sign-off link so an executive can formally approve or reject this vendor."}
+            {tab === "subsuppliers" && "Track critical fourth-party sub-processors this vendor relies on for your supply map."}
+          </span>
+        </div>
       </div>
 
       {/* TAB 1: COMPLIANCE REPORT CARD */}
@@ -1318,7 +1349,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       {/* TAB 2: DOCS, TRUST CENTRE & AI */}
       {tab === "docs" && (
         <div className="grid gap-6 lg:grid-cols-12">
-          <div className="space-y-6 lg:col-span-6">
+          <div className="min-w-0 space-y-6 lg:col-span-6">
             {!viewer && (
             <form onSubmit={uploadEvidence} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
               <div>
@@ -1375,9 +1406,9 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
             </form>
           </div>
 
-          <div className="space-y-6 lg:col-span-6">
+          <div className="min-w-0 space-y-6 lg:col-span-6">
             <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[15px] font-medium text-[#172235]">AI mapping & review agent</span>
                 <span className="font-mono text-[12px] text-[#546174]">
                   Status: {!aiEnabled ? "disabled" : aiRun?.status || "ready"}
@@ -1733,9 +1764,22 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       {/* TAB 5: CUSTOM PRIVATE QUESTIONS */}
       {tab === "custom" && (
         <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-          <div className="text-[15px] font-medium text-[#172235]">Custom private questions</div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#172235]/8 pb-3">
+            <div>
+              <div className="flex items-center gap-2 text-[15px] font-semibold text-[#172235]">
+                <span>Custom private questions</span>
+                <InfoTip align="left" text="These are extra Yes/No questions specific to your company (e.g. UK data residency or industry rules) beyond the 34 standard controls." />
+              </div>
+              <p className="mt-0.5 text-[13px] text-[#546174]">
+                Private to your organisation and this vendor. Manage the question list in Settings → Your own questions.
+              </p>
+            </div>
+            <span className="font-mono text-[12px] text-[#546174]">{customAnswers.length} {customAnswers.length === 1 ? "question" : "questions"}</span>
+          </div>
           {customAnswers.length === 0 ? (
-            <p className="text-[13px] text-[#546174]">Create private questions under Settings to attach them here.</p>
+            <div className="rounded-[10px] border border-dashed border-[#172235]/12 bg-[#FFFFFF] px-5 py-8 text-center text-[13px] text-[#546174]">
+              No custom questions yet. Add them under <strong className="text-[#172235]">Settings → Your own questions</strong> (or import a CSV) and they will appear here for every vendor.
+            </div>
           ) : (
             <div className="divide-y divide-[#172235]/6">
               {customAnswers.map((q) => (
