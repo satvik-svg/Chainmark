@@ -200,9 +200,8 @@ export function DirectorySkeleton() {
         <Skeleton className="h-8 w-56" />
         <Skeleton className="h-4 w-96 max-w-full" />
       </div>
-      <Skeleton className="h-20 w-full rounded-[10px]" />
-      <Skeleton className="h-9 w-80 max-w-full" />
-      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-16 w-full rounded-[14px]" />
+      <Skeleton className="h-44 w-full rounded-[18px]" />
       <TableRowsSkeleton rows={6} cols={3} />
     </div>
   );
