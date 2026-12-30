@@ -26,9 +26,21 @@ type Config struct {
 	R2BucketName      string
 	AllowedOrigins      []string
 	PlatformAdminEmails []string
+	SlackClientID       string
+	SlackClientSecret   string
+	JiraClientID        string
+	JiraClientSecret    string
 	// CronSecret authenticates /api/v1/internal/cron/* calls (for example from Vercel Cron).
 	// When empty those endpoints are disabled.
 	CronSecret string
+}
+
+func (c *Config) SlackOAuthEnabled() bool {
+	return c.SlackClientID != "" && c.SlackClientSecret != ""
+}
+
+func (c *Config) JiraOAuthEnabled() bool {
+	return c.JiraClientID != "" && c.JiraClientSecret != ""
 }
 
 // IsPlatformAdmin reports whether email is listed in PLATFORM_ADMIN_EMAILS.
@@ -97,6 +109,10 @@ func Load() *Config {
 		R2BucketName:        getenv("R2_BUCKET_NAME", "chainmark-docs"),
 		AllowedOrigins:      origins,
 		PlatformAdminEmails: platformAdmins,
+		SlackClientID:       strings.TrimSpace(os.Getenv("SLACK_CLIENT_ID")),
+		SlackClientSecret:   strings.TrimSpace(os.Getenv("SLACK_CLIENT_SECRET")),
+		JiraClientID:        strings.TrimSpace(os.Getenv("JIRA_CLIENT_ID")),
+		JiraClientSecret:    strings.TrimSpace(os.Getenv("JIRA_CLIENT_SECRET")),
 		CronSecret:          os.Getenv("CRON_SECRET"),
 	}
 }

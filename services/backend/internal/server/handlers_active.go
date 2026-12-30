@@ -1097,7 +1097,13 @@ func (s *Server) handleListIntegrations(w http.ResponseWriter, r *http.Request) 
 			})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"integrations": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"integrations": out,
+		"oauth_enabled": map[string]bool{
+			"slack": s.cfg.SlackOAuthEnabled(),
+			"jira":  s.cfg.JiraOAuthEnabled(),
+		},
+	})
 }
 
 // maskSecretURL keeps only the scheme and host of a secret-bearing URL.

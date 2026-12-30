@@ -166,13 +166,13 @@ export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean;
       <Group title="Connected tools">
         {row(
           "slack", Bell, "Slack or Teams alerts", "Post Chainmark alerts in a channel",
-          when("integrations", slack?.enabled && slack.credentials_set ? { label: "Connected", tone: "on" } : { label: "Not set up", tone: "off" }),
-          <SlackPanel saved={!!slack?.credentials_set} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+          when("integrations", slack?.enabled && slack.credentials_set ? { label: slack?.config?.channel ? `Connected · ${slack.config.channel}` : "Connected", tone: "on" } : { label: "Not set up", tone: "off" }),
+          <SlackPanel slack={slack} oauthReady={!!data.integrations?.oauth_enabled?.slack} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
         )}
         {row(
           "jira", Ticket, "Jira", "Turn fixes you ask vendors for into Jira tickets",
-          when("integrations", jira?.enabled && jira.credentials_set ? { label: "Connected", tone: "on" } : { label: "Not set up", tone: "off" }),
-          <JiraPanel jira={jira} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+          when("integrations", jira?.enabled && jira.credentials_set ? { label: jira?.config?.project_key ? `Connected · ${jira.config.project_key}` : "Connected", tone: "on" } : { label: "Not set up", tone: "off" }),
+          <JiraPanel jira={jira} oauthReady={!!data.integrations?.oauth_enabled?.jira} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
         )}
         {row(
           "webhooks", Webhook, "Webhooks", "Tell your own systems when something changes",
@@ -533,39 +533,96 @@ function AiRow({ org, isAdmin, onNotify, reload }: PanelProps & { org: any | nul
   );
 }
 
-function SlackPanel({ saved, isAdmin, onNotify, reload }: PanelProps & { saved: boolean; isAdmin: boolean }) {
+function SlackPanel({ slack, oauthReady, isAdmin, onNotify, reload }: PanelProps & { slack: any; oauthReady: boolean; isAdmin: boolean }) {
   const [url, setUrl] = useState("");
   const { busy, error, run } = useAction();
+  const saved = !!slack?.credentials_set;
+
+  const startSlackOAuth = () =>
+    run(async () => {
+      const res = await apiFetch("/api/v1/integrations/slack/oauth/start");
+      if (res?.authorize_url) window.location.href = res.authorize_url;
+    });
+
+  const disconnect = () =>
+    run(async () => {
+      await apiFetch("/api/v1/integrations/slack", { method: "DELETE" });
+      onNotify("Slack disconnected");
+      await reload("integrations");
+    });
+
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        run(async () => {
-          await apiFetch("/api/v1/integrations/slack", { method: "PUT", body: JSON.stringify({ config: { webhook_url: url }, enabled: true }) });
-          setUrl("");
-          onNotify("Alerts connected");
-          await reload("integrations");
-        });
-      }}
-      className="space-y-4"
-    >
-      <p>You get a message when a vendor is approved or rejected, a risk opens, a certificate expires, or a vendor says a threat affects them.</p>
-      <fieldset disabled={!isAdmin}>
-        <Field
-          label={saved ? "Replace the webhook address" : "Webhook address"}
-          hint={saved ? "One is saved. It stays hidden because anyone who has it can post in your channel." : "In Slack or Teams, add an incoming webhook to the channel and copy its address"}
+    <div className="space-y-4">
+      <p>Get instant channel alerts when a vendor is approved, a risk opens, a certificate expires, or a threat affects a supplier.</p>
+
+      {saved && slack?.config?.team_name && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#15604D]/25 bg-[#15604D]/8 px-3.5 py-2.5 text-[13px] text-[#172235]">
+          <span>
+            Connected to <strong>{slack.config.team_name}</strong>
+            {slack.config.channel ? ` · ${slack.config.channel}` : ""}
+          </span>
+          {isAdmin && (
+            <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
+              Disconnect
+            </button>
+          )}
+        </div>
+      )}
+
+      {isAdmin && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button type="button" disabled={busy} onClick={startSlackOAuth} className={BTN_PRIMARY}>
+            {saved ? "Reconnect with Slack" : "Connect with Slack"}
+          </button>
+          {!oauthReady && (
+            <InfoTip
+              align="left"
+              text="One-click Slack OAuth opens Slack's Allow screen once SLACK_CLIENT_ID and SLACK_CLIENT_SECRET are set on the backend server."
+            />
+          )}
+          {saved && !slack?.config?.team_name && (
+            <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
+              Disconnect
+            </button>
+          )}
+        </div>
+      )}
+
+      <details className="rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB] px-3.5 py-2.5">
+        <summary className="cursor-pointer text-[12px] font-medium text-[#39475C]">
+          Or connect manually with a Slack / Teams webhook URL
+        </summary>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              await apiFetch("/api/v1/integrations/slack", { method: "PUT", body: JSON.stringify({ config: { webhook_url: url }, enabled: true }) });
+              setUrl("");
+              onNotify("Alerts connected");
+              await reload("integrations");
+            });
+          }}
+          className="mt-3 space-y-3"
         >
-          <input required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.slack.com/services/…" className={INPUT_CLS} />
-        </Field>
-      </fieldset>
+          <fieldset disabled={!isAdmin}>
+            <Field
+              label={saved ? "Replace webhook address" : "Webhook address"}
+              hint={saved ? "One is saved and hidden for security." : "Paste an incoming webhook URL from Slack or Microsoft Teams"}
+            >
+              <input required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.slack.com/services/…" className={INPUT_CLS} />
+            </Field>
+          </fieldset>
+          {isAdmin && <button type="submit" disabled={busy} className={BTN_SECONDARY}>{saved ? "Replace webhook" : "Save webhook"}</button>}
+        </form>
+      </details>
+
       <ActionError message={error} />
-      {isAdmin && <button type="submit" disabled={busy} className={BTN_PRIMARY}>{saved ? "Replace" : "Connect"}</button>}
       <AdminOnly show={!isAdmin} />
-    </form>
+    </div>
   );
 }
 
-function JiraPanel({ jira, isAdmin, onNotify, reload }: PanelProps & { jira: any; isAdmin: boolean }) {
+function JiraPanel({ jira, oauthReady, isAdmin, onNotify, reload }: PanelProps & { jira: any; oauthReady: boolean; isAdmin: boolean }) {
   const [form, setForm] = useState({
     base_url: jira?.config?.base_url || "",
     project_key: jira?.config?.project_key || "",
@@ -574,41 +631,134 @@ function JiraPanel({ jira, isAdmin, onNotify, reload }: PanelProps & { jira: any
   });
   const [inbound, setInbound] = useState<any>(null);
   const { busy, error, run } = useAction();
+  const isOAuth = jira?.config?.auth_method === "oauth";
+  const projects: { key: string; name: string }[] = Array.isArray(jira?.config?.projects) ? jira.config.projects : [];
+
+  const startJiraOAuth = () =>
+    run(async () => {
+      const res = await apiFetch("/api/v1/integrations/jira/oauth/start");
+      if (res?.authorize_url) window.location.href = res.authorize_url;
+    });
+
+  const disconnect = () =>
+    run(async () => {
+      await apiFetch("/api/v1/integrations/jira", { method: "DELETE" });
+      onNotify("Jira disconnected");
+      await reload("integrations");
+    });
+
   const createInboundSecret = () => run(async () => {
     setInbound(await apiFetch("/api/v1/integrations/jira/inbound-secret", { method: "POST" }));
     await reload("integrations");
   });
+
   return (
-    <>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          run(async () => {
-            const { api_token, ...config } = form;
-            await apiFetch("/api/v1/integrations/jira", { method: "PUT", body: JSON.stringify({ config, credentials: api_token, enabled: true }) });
-            setForm({ ...form, api_token: "" });
-            onNotify("Jira connected");
-            await reload("integrations");
-          });
-        }}
-        className="space-y-4"
-      >
-        <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
-          <Field label="Jira address">
-            <input required type="url" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://company.atlassian.net" className={INPUT_CLS} />
-          </Field>
-          <Field label="Project key">
-            <input required value={form.project_key} onChange={(e) => setForm({ ...form, project_key: e.target.value })} placeholder="SEC" className={INPUT_CLS} />
-          </Field>
-          <Field label="Jira account email">
-            <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="name@company.com" className={INPUT_CLS} />
-          </Field>
-          <Field label="API token" hint={jira?.credentials_set ? "One is saved. Leave empty to keep it." : "Create one in your Atlassian account under Security"}>
-            <input required={!jira?.credentials_set} type="password" autoComplete="off" value={form.api_token} onChange={(e) => setForm({ ...form, api_token: e.target.value })} className={INPUT_CLS} />
-          </Field>
-        </fieldset>
-        {isAdmin && <button type="submit" disabled={busy} className={BTN_PRIMARY}>{jira ? "Save changes" : "Connect"}</button>}
-      </form>
+    <div className="space-y-4">
+      <p>Connect your Jira Cloud workspace in one click to turn vendor remediation requests into tracked Jira tickets.</p>
+
+      {isOAuth && jira?.config?.site_name && (
+        <div className="space-y-3 rounded-[10px] border border-[#15604D]/25 bg-[#15604D]/8 p-3.5 text-[13px] text-[#172235]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Connected to <strong>{jira.config.site_name}</strong> ({jira.config.base_url})
+            </span>
+            {isAdmin && (
+              <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
+                Disconnect
+              </button>
+            )}
+          </div>
+          {isAdmin && projects.length > 0 && (
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Default Jira project">
+                <select
+                  value={form.project_key}
+                  onChange={(e) => setForm({ ...form, project_key: e.target.value })}
+                  className={INPUT_CLS}
+                >
+                  {projects.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.key} · {p.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    await apiFetch("/api/v1/integrations/jira", {
+                      method: "PUT",
+                      body: JSON.stringify({ config: { ...jira.config, project_key: form.project_key }, enabled: true }),
+                    });
+                    onNotify(`Jira project set to ${form.project_key}`);
+                    await reload("integrations");
+                  })
+                }
+                className={BTN_SECONDARY}
+              >
+                Save project
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {isAdmin && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button type="button" disabled={busy} onClick={startJiraOAuth} className={BTN_PRIMARY}>
+            {jira?.credentials_set ? "Reconnect with Jira" : "Connect with Jira"}
+          </button>
+          {!oauthReady && (
+            <InfoTip
+              align="left"
+              text="One-click Jira OAuth opens Atlassian's Accept screen once JIRA_CLIENT_ID and JIRA_CLIENT_SECRET are set on the backend server."
+            />
+          )}
+          {jira?.credentials_set && !isOAuth && (
+            <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
+              Disconnect
+            </button>
+          )}
+        </div>
+      )}
+
+      <details className="rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB] px-3.5 py-2.5">
+        <summary className="cursor-pointer text-[12px] font-medium text-[#39475C]">
+          Or connect manually with a Jira API token
+        </summary>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              const { api_token, ...config } = form;
+              await apiFetch("/api/v1/integrations/jira", { method: "PUT", body: JSON.stringify({ config, credentials: api_token, enabled: true }) });
+              setForm({ ...form, api_token: "" });
+              onNotify("Jira connected");
+              await reload("integrations");
+            });
+          }}
+          className="mt-3 space-y-4"
+        >
+          <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
+            <Field label="Jira address">
+              <input required type="url" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://company.atlassian.net" className={INPUT_CLS} />
+            </Field>
+            <Field label="Project key">
+              <input required value={form.project_key} onChange={(e) => setForm({ ...form, project_key: e.target.value })} placeholder="SEC" className={INPUT_CLS} />
+            </Field>
+            <Field label="Jira account email">
+              <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="name@company.com" className={INPUT_CLS} />
+            </Field>
+            <Field label="API token" hint={jira?.credentials_set ? "One is saved. Leave empty to keep it." : "Create one in your Atlassian account under Security"}>
+              <input required={!jira?.credentials_set} type="password" autoComplete="off" value={form.api_token} onChange={(e) => setForm({ ...form, api_token: e.target.value })} className={INPUT_CLS} />
+            </Field>
+          </fieldset>
+          {isAdmin && <button type="submit" disabled={busy} className={BTN_SECONDARY}>{jira ? "Save changes" : "Save manual connection"}</button>}
+        </form>
+      </details>
+
       {jira && (
         <div className="space-y-3 border-t border-[#172235]/8 pt-4">
           <div>
@@ -630,7 +780,7 @@ function JiraPanel({ jira, isAdmin, onNotify, reload }: PanelProps & { jira: any
       )}
       <ActionError message={error} />
       <AdminOnly show={!isAdmin} />
-    </>
+    </div>
   );
 }
 
