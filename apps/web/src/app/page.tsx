@@ -2,9 +2,20 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Radar, Search, ArrowRight, AlertTriangle, Check, Shield, Globe, Lock, Bell } from "lucide-react";
+import { Moon, Sun, Radar, Search, ArrowRight, AlertTriangle, Check, Shield, Globe, Lock, Bell } from "lucide-react";
 import { apiFetch, gradeTextClass } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
+
+function toggleTheme() {
+  const root = document.documentElement;
+  const theme = root.dataset.theme === "dark" ? "light" : "dark";
+  root.dataset.theme = theme;
+  try {
+    localStorage.setItem("chainmark-theme", theme);
+  } catch {
+    // The theme still works in this tab when storage is unavailable.
+  }
+}
 
 const PREVIEW_VENDORS = [
   { name: "Northstar Payroll", mode: "network_connected", dmarc: "A", score: "94%", finding: "Email authentication passed. The next review is due when the supplier’s certificate expires." },
@@ -73,6 +84,16 @@ export default function HomePage() {
               <a href="#workflow">How it works</a>
               <a href="#ledger">Verification</a>
               <a href="#privacy">Privacy</a>
+              <button className="theme-toggle" type="button" onClick={toggleTheme}>
+                <span title="Switch to dark mode">
+                  <Moon size={18} aria-hidden="true" />
+                  <span className="sr-only">Switch to dark mode</span>
+                </span>
+                <span title="Switch to light mode">
+                  <Sun size={18} aria-hidden="true" />
+                  <span className="sr-only">Switch to light mode</span>
+                </span>
+              </button>
             </nav>
             <div className="account">
               <Link href="/login">Log in</Link>
@@ -176,12 +197,12 @@ export default function HomePage() {
                 { code: "F.3", label: "HTTP headers", desc: "Inspects HSTS, CSP, frame protection, and content-type headers." },
                 { code: "F.4", label: "Exposed ports", desc: "Scans sensitive administrative ports like SSH, RDP, and databases." },
               ].map((item) => (
-                <div key={item.code} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+                <div key={item.code}>
                   <div className="flex items-center justify-between">
                     <span className="text-[14px] font-medium text-[#172235]">{item.label}</span>
-                    <span className="font-mono text-[12px] text-[#546174]">{item.code}</span>
+                    <span className="font-mono text-[12px]">{item.code}</span>
                   </div>
-                  <p className="mt-3 text-[13px] leading-[1.6] text-[#546174]">{item.desc}</p>
+                  <p className="mt-3 text-[13px] leading-[1.6]">{item.desc}</p>
                 </div>
               ))}
             </div>

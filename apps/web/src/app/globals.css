@@ -7,7 +7,7 @@
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: only light;
   --bg-deep: #F8F9FB;
   --bg-canvas: #FFFFFF;
   --bg-card: #F1F4F8;
@@ -126,6 +126,14 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 .topbar { min-height:84px; justify-content:space-between; font-size:15px; font-weight:550; }
 .wordmark { gap:7px; font-size:25px; font-weight:750; letter-spacing:-1px; }
 .topbar nav { gap:clamp(18px,2.6vw,42px); }
+.theme-toggle {
+  display:grid; place-items:center; width:40px; height:40px; flex:none;
+  border-radius:50%; border:1px solid var(--border-hairline);
+  color:var(--text-primary); background:var(--bg-card);
+  transition:background .2s, color .2s;
+}
+.theme-toggle:hover { background:var(--bg-raised); color:var(--accent); }
+.theme-toggle > span:last-child { display:none; }
 .account { gap:26px; }
 .join { padding:12px 19px; background:#172235; color:white; border-radius:9px; font-weight:700; }
 .topbar a,.actions a,.actions svg { transition:color .2s,background .2s,transform .25s; }
@@ -485,28 +493,25 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   .workspace main :is(input,textarea,select):not([type=checkbox],[type=radio]),.access form :is(input,select,textarea) { font-size:16px; }
 }
 
-/* ============================================================================
-   NATIVE DARK MODE (prefers-color-scheme: dark)
-   Prevents browser force-dark artifacts (white boxes on etchings, unreadable
-   text over harbour sky, invisible dark-ink illustrations) across the entire app.
-   ============================================================================ */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg-deep: #0B101B;
-    --bg-canvas: #101724;
-    --bg-card: #141D2E;
-    --bg-raised: #1B273D;
-    --border-hairline: rgba(226, 234, 248, 0.10);
-    --text-primary: #F1F5FB;
-    --text-secondary: #B8C4D8;
-    --text-muted: #8696B0;
-    --accent: #6CA6FF;
-    --positive: #4CC38A;
-    --warning: #E5B85C;
-    --negative: #F38B8E;
-  }
+/* Dark mode is opt-in, independent of device preferences. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  .theme-toggle > span:first-child { display:none; }
+  .theme-toggle > span:last-child { display:block; }
+  --bg-deep: #0B101B;
+  --bg-canvas: #101724;
+  --bg-card: #141D2E;
+  --bg-raised: #1B273D;
+  --border-hairline: rgba(226, 234, 248, 0.10);
+  --text-primary: #F1F5FB;
+  --text-secondary: #B8C4D8;
+  --text-muted: #8696B0;
+  --accent: #6CA6FF;
+  --positive: #4CC38A;
+  --warning: #E5B85C;
+  --negative: #F38B8E;
 
-  html,
+  &,
   body {
     background-color: #0B101B !important;
     color: #F1F5FB !important;
@@ -579,6 +584,8 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   .topbar a:not(.join) { color: #C4D0E3; }
   .topbar a:not(.join):hover { color: #F1F5FB; }
   .wordmark { color: #F1F5FB !important; }
+  .brand-mark path:first-child { stroke: var(--accent); }
+  .brand-mark path:last-child { stroke: var(--text-primary); }
   .join,
   .actions a:first-child {
     background: #F1F5FB !important;
@@ -602,18 +609,21 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   }
   .actions a + a:hover { background: #1D2B44; }
 
-  /* Harbour panorama: keep clean spacing below hero copy so text never overlaps bright sky,
-     and apply a calm night-harbour tone + edge fade into #0B101B */
+  /* Blend the paper into the night sky while retaining blue and orange ink. */
   .harbour {
-    margin-top: 8px;
-    background: #0B101B;
+    margin-top: clamp(-130px, -7vw, -40px);
+    background: radial-gradient(ellipse at 50% 70%, #152d48, transparent 72%);
   }
   .port {
-    filter: brightness(0.76) contrast(1.06) saturate(0.92);
-    mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 78%, transparent 100%);
-    -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 78%, transparent 100%);
+    filter: invert(1) hue-rotate(180deg) saturate(0.9) brightness(0.9);
+    mix-blend-mode: screen;
+    mask-image: linear-gradient(transparent, #000 19%, #000 76%, transparent);
   }
-  .flight { top: -8%; mix-blend-mode: screen; }
+  .flight { top: -6%; mix-blend-mode: screen; }
+  @media (max-width: 760px) {
+    .harbour { margin-top: 0; padding-top: 4vw; }
+    .flight { top: 2%; }
+  }
   .flight svg { stroke: #6CA6FF; }
 
   /* Scanner band */
@@ -638,9 +648,14 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   }
   #scanner form button:hover { background: #DCE6F7 !important; }
   #scanner form ~ div:has(.grid) { background: #141E30; color: #F1F5FB; }
-  #scanner form ~ div.grid > div { border-top-color: rgba(226, 234, 248, 0.12); }
+  #scanner form ~ div.grid > div {
+    background: #162033;
+    padding: 20px;
+    border: 1px solid var(--border-hairline);
+    border-radius: 12px;
+  }
   #scanner form ~ div.grid span:first-child { color: #F1F5FB; }
-  #scanner form ~ div.grid :is(span:last-child, p) { color: #A8B7CE; }
+  #scanner form ~ div.grid :is(span:last-child, p) { color: #B8C4D8; }
   #scanner form ~ div:has(>svg) { color: #F38B8E; }
 
   /* Workflow band */
@@ -650,6 +665,12 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
     border-top: 1px dashed rgba(108, 166, 255, 0.35);
     border-radius: 12px;
     padding: 24px;
+  }
+  @media (max-width: 760px) {
+    #workflow .grid > div { padding: 40px 18px 22px 100px; }
+    #workflow .grid span { top: 18px; }
+    #workflow .etch { left: 12px; width: 74px; }
+    #workflow .grid { gap: 16px; }
   }
   #workflow .grid > div:hover { border-color: #6CA6FF; }
   #workflow .grid span { color: #6CA6FF; }

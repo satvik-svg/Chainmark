@@ -9,7 +9,7 @@ export function BrandMark({ size = 22 }: { size?: number }) {
       viewBox="0 0 32 32"
       fill="none"
       aria-hidden="true"
-      className="shrink-0"
+      className="brand-mark shrink-0"
     >
       <g strokeWidth="4.5" strokeLinecap="round">
         <path stroke="#154fc1" d="M17 9 14 6A7 7 0 0 0 4 16l5 5a7 7 0 0 0 10-1"/>
