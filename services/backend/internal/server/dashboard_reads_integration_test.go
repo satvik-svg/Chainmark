@@ -143,3 +143,69 @@ func TestPolicyListCarriesEachPolicysOwnRules(t *testing.T) {
 		t.Errorf("optional rule = %v", r)
 	}
 }
+
+func TestThreatListCountsOneReplyPerVendorByStatus(t *testing.T) {
+	env := setupTestEnv(t)
+	code, res := env.doJSON(http.MethodPost, "/api/v1/threats", env.buyerTok, map[string]any{"title": "Library flaw", "severity": "high", "description": "Are you affected?"})
+	if code != http.StatusCreated {
+		t.Fatalf("publish: %d %v", code, res)
+	}
+	threat := res["id"].(string)
+
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := env.pool.Exec(env.ctx, sql, args...); err != nil {
+			t.Fatalf("seed: %v\n%s", err, sql)
+		}
+	}
+	for name, status := range map[string]string{
+		"Threat A": "affected", "Threat B": "investigating", "Threat C": "fixed", "Threat D": "not_affected", "Threat E": "not_affected", "Threat F": "",
+	} {
+		_, supplier := env.createPrivateVendor(env.buyerTok, name)
+		if status != "" {
+			exec(`INSERT INTO emerging_threat_responses (threat_id, supplier_org_id, status) VALUES ($1, $2, $3)`, threat, supplier, status)
+		}
+		if status == "affected" {
+			// A second connection to the same vendor must not count its reply twice.
+			exec(`INSERT INTO products (supplier_org_id, name) VALUES ($1, 'Second product')`, supplier)
+			exec(`INSERT INTO connections (client_org_id, supplier_org_id, product_id, mode)
+			      SELECT $1, $2, id, 'private_only' FROM products WHERE supplier_org_id = $2`, env.buyerOrg, supplier)
+		}
+	}
+	// A reply from a vendor this client is not connected to must not be counted.
+	_, _, otherTok := env.newOrg("Other Threat Client", "client")
+	_, stranger := env.createPrivateVendor(otherTok, "Threat Stranger")
+	exec(`INSERT INTO emerging_threat_responses (threat_id, supplier_org_id, status) VALUES ($1, $2, 'affected')`, threat, stranger)
+
+	code, res = env.doJSON(http.MethodGet, "/api/v1/threats", env.buyerTok, nil)
+	if code != http.StatusOK {
+		t.Fatalf("list: %d %v", code, res)
+	}
+	var got map[string]any
+	for _, x := range res["threats"].([]any) {
+		if row := x.(map[string]any); row["id"] == threat {
+			got = row
+		}
+	}
+	for field, want := range map[string]float64{
+		"affected_count": 1, "investigating_count": 1, "fixed_count": 1, "not_affected_count": 2,
+		"responded_count": 5, "total_vendors": 6, "unanswered_count": 1,
+	} {
+		if got[field] != want {
+			t.Errorf("%s = %v, want %v", field, got[field], want)
+		}
+	}
+	// The list and the detail panel must agree.
+	code, res = env.doJSON(http.MethodGet, "/api/v1/threats/"+threat+"/metrics", env.buyerTok, nil)
+	if code != http.StatusOK {
+		t.Fatalf("metrics: %d %v", code, res)
+	}
+	counts := res["counts"].(map[string]any)
+	for status, field := range map[string]string{
+		"affected": "affected_count", "investigating": "investigating_count", "fixed": "fixed_count", "not_affected": "not_affected_count", "unanswered": "unanswered_count",
+	} {
+		if counts[status] != got[field] {
+			t.Errorf("metrics %s = %v, list says %v", status, counts[status], got[field])
+		}
+	}
+}

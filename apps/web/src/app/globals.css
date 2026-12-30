@@ -20,6 +20,7 @@
   --positive: #15604D;
   --warning: #8B5100;
   --negative: #B32837;
+  --reply-none: #D5DEEB;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -510,6 +511,7 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   --positive: #4CC38A;
   --warning: #E5B85C;
   --negative: #F38B8E;
+  --reply-none: #33425E;
 
   &,
   body {

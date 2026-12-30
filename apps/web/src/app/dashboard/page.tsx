@@ -51,6 +51,7 @@ const loadVendors = () => import("@/components/dashboard/VendorsModule");
 const loadProfile = () => import("@/components/dashboard/ProfilePoliciesModule");
 const loadPolicies = () => import("@/components/dashboard/PoliciesModule");
 const loadRisks = () => import("@/components/dashboard/RisksNetworkThreatsModule");
+const loadThreats = () => import("@/components/dashboard/ThreatsModule");
 const loadCommunities = () => import("@/components/dashboard/CommunitiesInsightsSettingsModule");
 
 const Directory = dynamic(() => loadDirectory().then((m) => m.Directory), { loading: () => <DirectorySkeleton /> });
@@ -59,14 +60,14 @@ const MyProfileModule = dynamic(() => loadProfile().then((m) => m.MyProfileModul
 const PoliciesModule = dynamic(() => loadPolicies().then((m) => m.PoliciesModule), { loading: () => <TableRowsSkeleton rows={4} cols={3} /> });
 const RiskRegisterModule = dynamic(() => loadRisks().then((m) => m.RiskRegisterModule), { loading: () => <TableRowsSkeleton /> });
 const SupplyChainMapModule = dynamic(() => loadRisks().then((m) => m.SupplyChainMapModule), { loading: () => <SupplyMapSkeleton /> });
-const EmergingThreatsModule = dynamic(() => loadRisks().then((m) => m.EmergingThreatsModule), { loading: () => <CardsGridSkeleton /> });
+const EmergingThreatsModule = dynamic(() => loadThreats().then((m) => m.EmergingThreatsModule), { loading: () => <CardsGridSkeleton /> });
 const CommunitiesFederatedModule = dynamic(() => loadCommunities().then((m) => m.CommunitiesFederatedModule), { loading: () => <CardsGridSkeleton /> });
 const InsightsAuditModule = dynamic(() => loadCommunities().then((m) => m.InsightsAuditModule), { loading: () => <TableRowsSkeleton /> });
 const SettingsIntegrationsModule = dynamic(() => loadCommunities().then((m) => m.SettingsIntegrationsModule), { loading: () => <SettingsSkeleton /> });
 
 function preloadSections() {
   // A failed preload is retried when the section is opened.
-  for (const load of [loadVendors, loadDirectory, loadProfile, loadPolicies, loadRisks, loadCommunities]) load().catch(() => {});
+  for (const load of [loadVendors, loadDirectory, loadProfile, loadPolicies, loadRisks, loadThreats, loadCommunities]) load().catch(() => {});
 }
 
 type OrgNode = { org: any; children: OrgNode[] };

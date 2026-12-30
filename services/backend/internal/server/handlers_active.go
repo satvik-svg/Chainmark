@@ -451,14 +451,25 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		SELECT t.id, t.title, t.cve_ids, t.severity, t.description, t.published_at,
 		       (t.created_by_org_id IS NULL) AS is_global,
 		       COALESCE(po.name, 'Chainmark Security') AS publisher_name,
-		       COALESCE(t.created_by_org_id::text, '') = $1 AS is_publisher,
+		       COALESCE(t.created_by_org_id = $1, FALSE) AS is_publisher,
 		       COALESCE(mr.status, 'unanswered') AS my_status,
-		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.mode IN ('network_connected','private_only') AND c.client_org_id = $1 AND r2.status = 'affected') AS affected_count,
-		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.mode IN ('network_connected','private_only') AND c.client_org_id = $1) AS responded_count,
+		       replies.affected, replies.investigating, replies.fixed, replies.not_affected,
 		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1 AND c.mode IN ('network_connected','private_only')) AS total_vendors
 		FROM emerging_threats t
 		LEFT JOIN organisations po ON po.id = t.created_by_org_id
 		LEFT JOIN emerging_threat_responses mr ON mr.threat_id = t.id AND mr.supplier_org_id = $1
+		-- One reply per vendor, however many connections this client has to it.
+		CROSS JOIN LATERAL (
+		    SELECT count(*) FILTER (WHERE r2.status = 'affected') AS affected,
+		           count(*) FILTER (WHERE r2.status = 'investigating') AS investigating,
+		           count(*) FILTER (WHERE r2.status = 'fixed') AS fixed,
+		           count(*) FILTER (WHERE r2.status = 'not_affected') AS not_affected
+		    FROM emerging_threat_responses r2
+		    WHERE r2.threat_id = t.id AND EXISTS (
+		        SELECT 1 FROM connections c
+		        WHERE c.supplier_org_id = r2.supplier_org_id AND c.client_org_id = $1 AND c.mode IN ('network_connected','private_only')
+		    )
+		) replies
 		WHERE t.created_by_org_id IS NULL
 		   OR t.created_by_org_id = $1
 		   OR EXISTS (
@@ -482,8 +493,9 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		var cves []string
 		var ts time.Time
 		var isGlobal, isPublisher bool
-		var aff, resp, tot int
-		if rows.Scan(&id, &title, &cves, &sev, &desc, &ts, &isGlobal, &publisherName, &isPublisher, &mySt, &aff, &resp, &tot) == nil {
+		var affected, investigating, fixed, notAffected, tot int
+		if rows.Scan(&id, &title, &cves, &sev, &desc, &ts, &isGlobal, &publisherName, &isPublisher, &mySt, &affected, &investigating, &fixed, &notAffected, &tot) == nil {
+			resp := affected + investigating + fixed + notAffected
 			scope := "private"
 			if isGlobal {
 				scope = "global"
@@ -491,7 +503,8 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 			out = append(out, map[string]any{
 				"id": id, "title": title, "cve_ids": cves, "severity": sev, "description": desc,
 				"published_at": ts, "is_global": isGlobal, "scope": scope, "publisher_name": publisherName,
-				"is_publisher": isPublisher, "my_status": mySt, "affected_count": aff,
+				"is_publisher": isPublisher, "my_status": mySt, "affected_count": affected,
+				"investigating_count": investigating, "fixed_count": fixed, "not_affected_count": notAffected,
 				"responded_count": resp, "total_vendors": tot, "unanswered_count": max(0, tot-resp),
 			})
 		}
