@@ -427,6 +427,32 @@ func (s *Server) handlePostDiscussionMessage(w http.ResponseWriter, r *http.Requ
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
+	// Notify the counterparty org via Slack/webhooks when a message is posted
+	var clientOrgID, supplierOrgID, senderOrgName string
+	if s.pool.QueryRow(r.Context(), `
+		SELECT c.client_org_id, c.supplier_org_id, COALESCE((SELECT name FROM organisations WHERE id = $2), 'Partner')
+		FROM connections c WHERE c.id = $1
+	`, connID, ac.ActiveOrgID).Scan(&clientOrgID, &supplierOrgID, &senderOrgName) == nil {
+		recipientOrg := clientOrgID
+		if ac.ActiveOrgID == clientOrgID {
+			recipientOrg = supplierOrgID
+		}
+		if recipientOrg != "" && recipientOrg != ac.ActiveOrgID {
+			preview := strings.TrimSpace(req.Body)
+			if len(preview) > 120 {
+				preview = preview[:120] + "…"
+			}
+			_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "default", map[string]any{
+				"org_id":     recipientOrg,
+				"event_type": "discussion.replied",
+				"data": map[string]any{
+					"connection_id": connID,
+					"message_id":    msgID,
+					"summary":       fmt.Sprintf("%s replied in discussion: %s", senderOrgName, preview),
+				},
+			})
+		}
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": msgID, "discussion_id": discID})
 }
 
@@ -568,6 +594,21 @@ func (s *Server) handleUpdateRemediationStatus(w http.ResponseWriter, r *http.Re
 		return
 	}
 	s.auditLog(r, "remediation.status_changed", "remediation", id, req)
+	if req.Status == "submitted" || req.Status == "verified" {
+		var title string
+		_ = s.pool.QueryRow(r.Context(), `SELECT title FROM remediation_requests WHERE id = $1`, id).Scan(&title)
+		notifyOrg := clientOrgID
+		summary := fmt.Sprintf("Vendor submitted fix for verification: %s", title)
+		if req.Status == "verified" {
+			notifyOrg = supplierOrgID
+			summary = fmt.Sprintf("Client verified remediation fix: %s", title)
+		}
+		_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "default", map[string]any{
+			"org_id":     notifyOrg,
+			"event_type": "remediation." + req.Status,
+			"data":       map[string]any{"remediation_id": id, "status": req.Status, "summary": summary},
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Status})
 }
 
@@ -579,16 +620,23 @@ func (s *Server) handlePushRemediationToJira(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	// Only the client that raised the remediation may push it into its Jira.
-	var title, desc string
+	var title, desc, existingKey, supplierName, priority, dueDate string
 	if err := s.pool.QueryRow(r.Context(), `
-		SELECT rr.title, rr.description FROM remediation_requests rr
+		SELECT rr.title, rr.description, COALESCE(rr.jira_issue_key, ''), so.name, rr.priority, COALESCE(rr.due_date::text, '')
+		FROM remediation_requests rr
 		JOIN connections c ON c.id = rr.connection_id
+		JOIN organisations so ON so.id = c.supplier_org_id
 		WHERE rr.id = $1 AND c.client_org_id = $2
-	`, id, ac.ActiveOrgID).Scan(&title, &desc); err != nil {
+	`, id, ac.ActiveOrgID).Scan(&title, &desc, &existingKey, &supplierName, &priority, &dueDate); err != nil {
 		writeError(w, http.StatusNotFound, "remediation not found")
 		return
 	}
-	key, err := integrations.CreateJiraIssue(r.Context(), s.cfg, s.pool, ac.ActiveOrgID, title, desc)
+	if existingKey != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"jira_issue_key": existingKey, "already_linked": true})
+		return
+	}
+	richDesc := fmt.Sprintf("Vendor: %s\nPriority: %s\nDue date: %s\nLink: %s/dashboard\n\n%s", supplierName, priority, dueDate, s.cfg.AppURL, desc)
+	key, err := integrations.CreateJiraIssue(r.Context(), s.cfg, s.pool, ac.ActiveOrgID, title, richDesc)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

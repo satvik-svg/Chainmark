@@ -77,18 +77,31 @@ func DispatchOrgEvent(ctx context.Context, cfg *config.Config, pool *pgxpool.Poo
 			if err != nil {
 				continue
 			}
-			ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
-			sig := crypto.SignHMACSHA256(secret, ts, rawPayload)
-
-			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(rawPayload))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-Chainmark-Event", eventType)
-			req.Header.Set("X-Chainmark-Signature", fmt.Sprintf("t=%s,v1=%s", ts, sig))
-			resp, err := scanner.NewSafeHTTPClient(6*time.Second, 0).Do(req)
-			code := 0
-			if err == nil {
-				code = resp.StatusCode
-				_ = resp.Body.Close()
+			var code int
+			for attempt := 0; attempt < 3; attempt++ {
+				if attempt > 0 {
+					select {
+					case <-ctx.Done():
+						break
+					case <-time.After(time.Duration(attempt) * 600 * time.Millisecond):
+					}
+				}
+				ts := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+				sig := crypto.SignHMACSHA256(secret, ts, rawPayload)
+				req, _ := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(rawPayload))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Chainmark-Event", eventType)
+				req.Header.Set("X-Chainmark-Signature", fmt.Sprintf("t=%s,v1=%s", ts, sig))
+				resp, err := scanner.NewSafeHTTPClient(6*time.Second, 0).Do(req)
+				if err == nil {
+					code = resp.StatusCode
+					_ = resp.Body.Close()
+					if code >= 200 && code < 500 {
+						break
+					}
+				} else {
+					code = 0
+				}
 			}
 			_, _ = pool.Exec(ctx, `UPDATE outbound_webhooks SET last_status_code = $1, last_delivered_at = NOW() WHERE id = $2`, code, wid)
 		}
@@ -117,12 +130,51 @@ func DispatchOrgEvent(ctx context.Context, cfg *config.Config, pool *pgxpool.Poo
 			if webhookURL == "" {
 				continue
 			}
-			msg := fmt.Sprintf("*[Chainmark]* `%s` — %v", eventType, data["summary"])
-			body, _ := json.Marshal(map[string]any{"text": msg})
-			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
-			req.Header.Set("Content-Type", "application/json")
-			if resp, err := scanner.NewSafeHTTPClient(5*time.Second, 0).Do(req); err == nil {
-				_ = resp.Body.Close()
+			summary, _ := data["summary"].(string)
+			if summary == "" {
+				summary = eventType
+			}
+			dashURL := cfg.AppURL + "/dashboard"
+			msg := fmt.Sprintf("*[Chainmark]* %s — <%s|Open in Chainmark>", summary, dashURL)
+			body, _ := json.Marshal(map[string]any{
+				"text": msg,
+				"blocks": []any{
+					map[string]any{
+						"type": "section",
+						"text": map[string]any{
+							"type": "mrkdwn",
+							"text": fmt.Sprintf("*Chainmark Security Alert*\n%s", summary),
+						},
+					},
+					map[string]any{
+						"type": "actions",
+						"elements": []any{
+							map[string]any{
+								"type": "button",
+								"text": map[string]any{"type": "plain_text", "text": "Open Chainmark"},
+								"url":  dashURL,
+							},
+						},
+					},
+				},
+			})
+			for attempt := 0; attempt < 3; attempt++ {
+				if attempt > 0 {
+					select {
+					case <-ctx.Done():
+						break
+					case <-time.After(time.Duration(attempt) * 600 * time.Millisecond):
+					}
+				}
+				req, _ := http.NewRequestWithContext(ctx, http.MethodPost, webhookURL, bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				if resp, err := scanner.NewSafeHTTPClient(5*time.Second, 0).Do(req); err == nil {
+					sc := resp.StatusCode
+					_ = resp.Body.Close()
+					if sc >= 200 && sc < 500 {
+						break
+					}
+				}
 			}
 		}
 	}
@@ -201,5 +253,8 @@ func CreateJiraIssue(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool
 		Key string `json:"key"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if out.Key == "" {
+		return "", fmt.Errorf("Jira did not return an issue key (status %d); check your Jira credentials and project key", resp.StatusCode)
+	}
 	return out.Key, nil
 }

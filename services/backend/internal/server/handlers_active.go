@@ -718,11 +718,40 @@ func (s *Server) handleRespondThreat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Status == "affected" {
-		_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "critical", map[string]any{
-			"org_id":     ac.ActiveOrgID,
-			"event_type": "threat.affected",
-			"data":       map[string]any{"threat_id": threatID, "supplier_org_id": targetOrg, "summary": "Vendor reported AFFECTED by emerging threat"},
-		})
+		var supplierName, threatTitle string
+		_ = s.pool.QueryRow(r.Context(), `SELECT name FROM organisations WHERE id = $1`, targetOrg).Scan(&supplierName)
+		_ = s.pool.QueryRow(r.Context(), `SELECT title FROM emerging_threats WHERE id = $1`, threatID).Scan(&threatTitle)
+		summary := fmt.Sprintf("%s reported AFFECTED by threat: %s", supplierName, threatTitle)
+		if supplierName == "" {
+			summary = "Vendor reported AFFECTED by emerging threat"
+		}
+		// Notify every connected client organisation (not just the vendor's own org)
+		cRows, cErr := s.pool.Query(r.Context(), `
+			SELECT DISTINCT client_org_id FROM connections
+			WHERE supplier_org_id = $1 AND mode IN ('network_connected', 'private_only')
+		`, targetOrg)
+		notifiedAny := false
+		if cErr == nil {
+			defer cRows.Close()
+			for cRows.Next() {
+				var clientOrgID string
+				if cRows.Scan(&clientOrgID) == nil && clientOrgID != "" {
+					notifiedAny = true
+					_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "critical", map[string]any{
+						"org_id":     clientOrgID,
+						"event_type": "threat.affected",
+						"data":       map[string]any{"threat_id": threatID, "supplier_org_id": targetOrg, "supplier_name": supplierName, "threat_title": threatTitle, "summary": summary},
+					})
+				}
+			}
+		}
+		if !notifiedAny {
+			_ = s.dispatcher.EnqueueOrRun(r.Context(), jobs.TaskDispatchEvent, "critical", map[string]any{
+				"org_id":     ac.ActiveOrgID,
+				"event_type": "threat.affected",
+				"data":       map[string]any{"threat_id": threatID, "supplier_org_id": targetOrg, "summary": summary},
+			})
+		}
 	}
 	s.auditLog(r, "threat.responded", "emerging_threat", threatID, map[string]string{"status": req.Status, "supplier_org_id": targetOrg})
 	writeJSON(w, http.StatusOK, map[string]any{"status": req.Status})
@@ -1202,9 +1231,13 @@ func (s *Server) handleUpsertIntegration(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	// SSRF protection on Slack/Teams webhook_url and Jira base_url
+	// SSRF + HTTPS protection on Slack/Teams webhook_url and Jira base_url
 	for _, urlKey := range []string{"webhook_url", "base_url"} {
 		if rawURL, ok := req.Config[urlKey].(string); ok && strings.TrimSpace(rawURL) != "" {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "https://") {
+				writeError(w, http.StatusBadRequest, urlKey+" must be an https URL")
+				return
+			}
 			if _, _, err := scanner.ValidatePublicHost(r.Context(), rawURL); err != nil {
 				writeError(w, http.StatusBadRequest, "blocked URL: integration targets must be public hosts")
 				return
@@ -1323,15 +1356,24 @@ func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "invalid Jira webhook payload")
 		return
 	}
-	st := strings.ToLower(payload.Issue.Fields.Status.Name)
+	st := strings.ToLower(strings.TrimSpace(payload.Issue.Fields.Status.Name))
 	var remediations, risks int64
+	var affectedConnIDs []string
 	if st == "done" || st == "closed" || st == "resolved" {
-		if tag, err := s.pool.Exec(r.Context(), `
+		if rows, err := s.pool.Query(r.Context(), `
 			UPDATE remediation_requests rr SET status = 'verified', updated_at = NOW()
 			FROM connections c
-			WHERE rr.jira_issue_key = $1 AND rr.status = 'submitted' AND c.id = rr.connection_id AND c.client_org_id = $2
+			WHERE rr.jira_issue_key = $1 AND rr.status IN ('submitted', 'in_progress') AND c.id = rr.connection_id AND c.client_org_id = $2
+			RETURNING rr.connection_id
 		`, payload.Issue.Key, orgID); err == nil {
-			remediations = tag.RowsAffected()
+			for rows.Next() {
+				var cid string
+				if rows.Scan(&cid) == nil {
+					remediations++
+					affectedConnIDs = append(affectedConnIDs, cid)
+				}
+			}
+			rows.Close()
 		}
 		if tag, err := s.pool.Exec(r.Context(), `
 			UPDATE risks SET status = 'mitigated', updated_at = NOW()
@@ -1339,8 +1381,46 @@ func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request
 		`, payload.Issue.Key, orgID); err == nil {
 			risks = tag.RowsAffected()
 		}
+	} else if st == "in progress" || st == "in_progress" {
+		if rows, err := s.pool.Query(r.Context(), `
+			UPDATE remediation_requests rr SET status = 'in_progress', updated_at = NOW()
+			FROM connections c
+			WHERE rr.jira_issue_key = $1 AND rr.status = 'open' AND c.id = rr.connection_id AND c.client_org_id = $2
+			RETURNING rr.connection_id
+		`, payload.Issue.Key, orgID); err == nil {
+			for rows.Next() {
+				var cid string
+				if rows.Scan(&cid) == nil {
+					remediations++
+					affectedConnIDs = append(affectedConnIDs, cid)
+				}
+			}
+			rows.Close()
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"synced": true, "issue_key": payload.Issue.Key, "remediations_updated": remediations, "risks_updated": risks})
+
+	// Post discussion note + audit log when inbound Jira webhook updated records
+	for _, cid := range affectedConnIDs {
+		var discID string
+		if err := s.pool.QueryRow(r.Context(), `SELECT id FROM discussions WHERE connection_id = $1 AND control_id IS NULL LIMIT 1`, cid).Scan(&discID); err != nil {
+			_ = s.pool.QueryRow(r.Context(), `INSERT INTO discussions (connection_id) VALUES ($1) RETURNING id`, cid).Scan(&discID)
+		}
+		if discID != "" {
+			note := fmt.Sprintf("Jira issue %s transitioned to %q — remediation status synced automatically.", payload.Issue.Key, payload.Issue.Fields.Status.Name)
+			_, _ = s.pool.Exec(r.Context(), `
+				INSERT INTO discussion_messages (discussion_id, sender_org_id, body)
+				VALUES ($1, $2, $3)
+			`, discID, orgID, note)
+		}
+	}
+	synced := remediations > 0 || risks > 0
+	if synced {
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO audit_logs (org_id, actor_label, action, resource_type, resource_id, metadata_json)
+			VALUES ($1, 'Jira Webhook', 'integration.jira_inbound_synced', 'jira_issue', $2, $3::jsonb)
+		`, orgID, payload.Issue.Key, fmt.Sprintf(`{"status":%q,"remediations_updated":%d,"risks_updated":%d}`, payload.Issue.Fields.Status.Name, remediations, risks))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"synced": synced, "issue_key": payload.Issue.Key, "remediations_updated": remediations, "risks_updated": risks})
 }
 
 func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request) {
