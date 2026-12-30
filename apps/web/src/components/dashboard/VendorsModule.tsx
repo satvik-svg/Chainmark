@@ -359,8 +359,30 @@ export function VendorsModule({
               : "No vendor connections yet. Add a private vendor or send a network invite to begin."}
           </div>
         )}
-        {connections.map((c) => (
-          <div key={c.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 space-y-3">
+        {connections.map((c) => {
+          const canOpen = !(side === "supplier" && c.mode !== "network_connected");
+          const openRow = () => {
+            if (!canOpen) return;
+            const defaultTab = side === "supplier" ? "remediations" : "compliance";
+            setSelectedId(c.id);
+            onSelectConnection?.(c.id, defaultTab);
+          };
+          return (
+          <div
+            key={c.id}
+            role={canOpen ? "button" : undefined}
+            tabIndex={canOpen ? 0 : undefined}
+            onClick={openRow}
+            onKeyDown={(e) => {
+              if (canOpen && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                openRow();
+              }
+            }}
+            className={`rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 space-y-3 transition-colors ${
+              canOpen ? "cursor-pointer hover:border-[#2456A2]/40 hover:bg-[#E1E9F7]/40" : ""
+            }`}
+          >
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="truncate text-[14px] font-medium text-[#172235]">
@@ -368,18 +390,7 @@ export function VendorsModule({
                 </div>
                 <div className="mt-0.5 truncate font-mono text-[12px] text-[#546174]">{c.domain || "No domain set"}</div>
               </div>
-              {side === "supplier" && c.mode !== "network_connected" ? null : (
-                <button
-                  onClick={() => {
-                    const defaultTab = side === "supplier" ? "remediations" : "compliance";
-                    setSelectedId(c.id);
-                    onSelectConnection?.(c.id, defaultTab);
-                  }}
-                  className={BTN_SECONDARY}
-                >
-                  Open
-                </button>
-              )}
+              {canOpen && <span className="shrink-0 text-[12px] font-medium text-[#2456A2]">→</span>}
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px]">
               <StatusIndicator status={c.mode} />
@@ -387,14 +398,15 @@ export function VendorsModule({
               {c.policy_name && <span className="text-[#39475C]">{c.policy_name}</span>}
             </div>
             {side === "supplier" && c.mode === "network_invited" && !viewer && (
-              <div className="flex flex-wrap gap-2 border-t border-[#172235]/8 pt-3">
+              <div onClick={(e) => e.stopPropagation()} className="flex flex-wrap gap-2 border-t border-[#172235]/8 pt-3">
                 <button onClick={() => respondToClient(c.id, "approve")} className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white">Approve</button>
                 <button onClick={() => respondToClient(c.id, "decline")} className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#39475C]">Decline</button>
                 <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Desktop Connections Ledger Table */}
@@ -402,11 +414,13 @@ export function VendorsModule({
         <table className="w-full text-left">
           <thead>
             <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
-              <th className="px-5 py-3.5 font-normal">{side === "client" ? "Supplier" : "Requesting client"}</th>
+              <th className="px-5 py-3.5 font-normal">{side === "client" ? "Supplier" : "Client"}</th>
               <th className="px-5 py-3.5 font-normal">Status</th>
               <th className="px-5 py-3.5 font-normal">Criticality</th>
               <th className="px-5 py-3.5 font-normal">Policy</th>
-              <th className="px-5 py-3.5 text-right font-normal">Action</th>
+              {side === "supplier" && connections.some((c) => c.mode === "network_invited") && !viewer && (
+                <th className="px-5 py-3.5 text-right font-normal">Request</th>
+              )}
             </tr>
           </thead>
           <tbody className="divide-y divide-[#172235]/6 text-[14px]">
@@ -421,7 +435,6 @@ export function VendorsModule({
                     <td className="px-5 py-3.5"><Skeleton className="h-5 w-24" /></td>
                     <td className="px-5 py-3.5"><Skeleton className="h-5 w-16" /></td>
                     <td className="px-5 py-3.5"><Skeleton className="h-4 w-28" /></td>
-                    <td className="px-5 py-3.5 text-right"><Skeleton className="ml-auto h-8 w-16 rounded-[8px]" /></td>
                   </tr>
                 ))}
               </>
@@ -435,11 +448,33 @@ export function VendorsModule({
                 </td>
               </tr>
             )}
-            {connections.map((c) => (
-              <tr key={c.id} className="transition-colors duration-150 hover:bg-[#E1E9F7]/60">
+            {connections.map((c) => {
+              const canOpen = !(side === "supplier" && c.mode !== "network_connected");
+              const showRequestCol = side === "supplier" && connections.some((x) => x.mode === "network_invited") && !viewer;
+              const openRow = () => {
+                if (!canOpen) return;
+                const defaultTab = side === "supplier" ? "remediations" : "compliance";
+                setSelectedId(c.id);
+                onSelectConnection?.(c.id, defaultTab);
+              };
+              return (
+              <tr
+                key={c.id}
+                role={canOpen ? "button" : undefined}
+                tabIndex={canOpen ? 0 : undefined}
+                onClick={openRow}
+                onKeyDown={(e) => {
+                  if (canOpen && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    openRow();
+                  }
+                }}
+                className={`group transition-colors duration-150 ${canOpen ? "cursor-pointer hover:bg-[#E1E9F7]/60" : ""}`}
+              >
                 <td className="px-5 py-3.5">
-                  <div className="font-medium text-[#172235]">
-                    {side === "client" ? c.supplier_name : c.client_name}{c.product_name && " · " + c.product_name}
+                  <div className="flex items-center gap-2 font-medium text-[#172235] group-hover:text-[#2456A2]">
+                    <span>{side === "client" ? c.supplier_name : c.client_name}{c.product_name && " · " + c.product_name}</span>
+                    {canOpen && <span className="text-[12px] opacity-0 transition-opacity group-hover:opacity-100">→</span>}
                   </div>
                   <div className="mt-0.5 font-mono text-[12px] text-[#546174]">{c.domain || "No domain set"}</div>
                 </td>
@@ -450,28 +485,20 @@ export function VendorsModule({
                   <StatusIndicator status={c.criticality} label={formatLabel(c.criticality)} />
                 </td>
                 <td className="px-5 py-3.5 text-[13px] text-[#39475C]">{c.policy_name}</td>
-                <td className="px-5 py-3.5 text-right">
-                  {side === "supplier" && c.mode !== "network_connected" ? viewer||c.mode!=="network_invited"?null: (
-                    <div className="inline-flex gap-2">
-                      <button onClick={() => respondToClient(c.id, "approve")} className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white">Approve</button>
-                      <button onClick={() => respondToClient(c.id, "decline")} className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#39475C]">Decline</button>
-                      <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={() => {
-                        const defaultTab = side === "supplier" ? "remediations" : "compliance";
-                        setSelectedId(c.id);
-                        onSelectConnection?.(c.id, defaultTab);
-                      }}
-                      className={BTN_SECONDARY}
-                    >
-                      Open
-                    </button>
-                  )}
-                </td>
+                {showRequestCol && (
+                  <td onClick={(e) => e.stopPropagation()} className="px-5 py-3.5 text-right">
+                    {c.mode === "network_invited" ? (
+                      <div className="inline-flex gap-2">
+                        <button onClick={() => respondToClient(c.id, "approve")} className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white">Approve</button>
+                        <button onClick={() => respondToClient(c.id, "decline")} className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#39475C]">Decline</button>
+                        <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
+                      </div>
+                    ) : null}
+                  </td>
+                )}
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -1173,35 +1200,95 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
             ))}
           </div>
 
-          <div className="flex flex-col justify-between rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
-            <div>
-              <div className="text-[15px] font-medium text-[#172235]">Discussion thread</div>
-              <div className="mt-4 max-h-80 space-y-2.5 overflow-y-auto">
-                {messages.length === 0 && <div className="text-[13px] text-[#546174]">No messages yet</div>}
-                {messages.map((m) => (
-                  <div key={m.id} className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-3 text-[13px]">
-                    <div className="font-medium text-[#172235]">
-                      {m.sender_name} <span className="font-normal text-[#546174]">· {m.org_name}</span>
-                    </div>
-                    <p className="mt-1 text-[#39475C]">{m.body}</p>
-                  </div>
-                ))}
+          <div className="flex flex-col rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+            <div className="flex items-start justify-between gap-3 border-b border-[#172235]/8 pb-3.5">
+              <div>
+                <div className="text-[15px] font-semibold text-[#172235]">Discussion thread</div>
+                <p className="mt-0.5 text-[12px] text-[#546174]">
+                  {perspective === "supplier"
+                    ? "Clarify remediation requirements or share proof updates with this client."
+                    : "Ask follow-up questions or request extra proof on open fixes."}
+                </p>
               </div>
+              <span className="shrink-0 rounded-full border border-[#172235]/10 bg-[#FFFFFF] px-2.5 py-0.5 font-mono text-[11px] text-[#546174]">
+                {messages.length} {messages.length === 1 ? "msg" : "msgs"}
+              </span>
             </div>
+
+            <div className="mt-4 min-h-[240px] max-h-[420px] flex-1 space-y-3 overflow-y-auto overflow-x-hidden pr-1">
+              {messages.length === 0 ? (
+                <div className="flex h-[220px] flex-col items-center justify-center rounded-[10px] border border-dashed border-[#172235]/12 bg-[#FFFFFF] px-5 text-center">
+                  <div className="text-[13px] font-medium text-[#172235]">No messages yet</div>
+                  <p className="mt-1 max-w-[260px] text-[12px] leading-[1.5] text-[#546174]">
+                    Start a conversation below to ask questions or confirm when a fix is ready for review.
+                  </p>
+                </div>
+              ) : (
+                messages.map((m) => {
+                  const initials = (m.sender_name || "?")
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((p: string) => p[0]?.toUpperCase() || "")
+                    .join("");
+                  const ts = m.created_at
+                    ? new Date(m.created_at).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+                    : "";
+                  return (
+                    <div key={m.id} className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-3.5 text-[13px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#2456A2]/12 font-mono text-[10px] font-semibold text-[#2456A2]">
+                            {initials}
+                          </span>
+                          <span className="truncate font-medium text-[#172235]">{m.sender_name}</span>
+                          {m.org_name && (
+                            <span className="truncate rounded-full bg-[#F1F4F8] px-2 py-0.5 text-[11px] text-[#546174]">
+                              {m.org_name}
+                            </span>
+                          )}
+                        </div>
+                        {ts && <span className="shrink-0 font-mono text-[11px] text-[#546174]">{ts}</span>}
+                      </div>
+                      <p className="mt-2 whitespace-pre-wrap break-words leading-[1.55] text-[#39475C]">{m.body}</p>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
             {!viewer && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!chatMsg.trim()) return;
-                await apiFetch(`/api/v1/connections/${connectionId}/discussions`, { method: "POST", body: JSON.stringify({ body: chatMsg.trim() }) });
-                setChatMsg("");
-                await refreshAll();
-              }}
-              className="mt-4 flex gap-2"
-            >
-              <input value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Write a follow-up question" className={`flex-1 ${INPUT_CLS}`} />
-              <button type="submit" className={BTN_PRIMARY}>Send</button>
-            </form>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!chatMsg.trim()) return;
+                  try {
+                    await apiFetch(`/api/v1/connections/${connectionId}/discussions`, { method: "POST", body: JSON.stringify({ body: chatMsg.trim() }) });
+                    setChatMsg("");
+                    await refreshAll();
+                  } catch (err: any) {
+                    onNotify(err?.message || "Could not send message");
+                  }
+                }}
+                className="mt-4 space-y-2 border-t border-[#172235]/8 pt-4"
+              >
+                <textarea
+                  rows={2}
+                  value={chatMsg}
+                  onChange={(e) => setChatMsg(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      if (chatMsg.trim()) e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                  placeholder="Write a follow-up question or update (Enter to send, Shift+Enter for new line)"
+                  className="w-full resize-none rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] leading-[1.5] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#546174]">Visible to both organisations</span>
+                  <button type="submit" disabled={!chatMsg.trim()} className={BTN_PRIMARY}>Send message</button>
+                </div>
+              </form>
             )}
           </div>
         </div>
