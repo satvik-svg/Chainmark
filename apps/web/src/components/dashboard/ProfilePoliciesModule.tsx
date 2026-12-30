@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X, FileText, Upload, Download } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { controlsInScope, isControlAnswered } from "@/lib/profile";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { ProfileSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
@@ -46,18 +47,6 @@ function formatBytes(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function isControlAnswered(c: any, ans: any): boolean {
-  if (!ans) return false;
-  const v = ans.value || {};
-  if (c.control_type === "at_least" || c.control_type === "at_max") {
-    return v.number !== undefined && v.number !== null && v.number !== "";
-  }
-  if (c.control_type === "multiselect_at_max") {
-    return Array.isArray(v.selected) && v.selected.length > 0;
-  }
-  return typeof v.bool === "boolean";
 }
 
 export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void }) {
@@ -172,12 +161,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
 
   const visibleControls = useMemo(() => {
     if (!fw?.controls) return [];
-    return fw.controls.filter((c: any) => {
-      const reqScope = c.scoping_rule?.requires_scoping;
-      if (reqScope && scoping[reqScope] === false) return false;
-      if (selectedProduct && !c.product_overridable) return false;
-      return true;
-    });
+    return controlsInScope(fw.controls, scoping).filter((c: any) => !selectedProduct || c.product_overridable);
   }, [fw, scoping, selectedProduct]);
 
   const domainGroups = useMemo(() => {

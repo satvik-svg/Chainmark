@@ -61,15 +61,15 @@ function SupplierListing({ org, activityTick = 0, targetTab, onNotify }: Props) 
   return (
     <section className="directory">
       <div className="directory-title">
-        <div><h1>{org.name}</h1>
-        <p>Edit what potential clients see in the directory and reply to incoming buyer requests.</p></div>
+        <div><h1>Public profile</h1>
+        <p>Choose what buyers see about {org.name}, and reply to the ones who contact you.</p></div>
         <i aria-hidden="true" className="etch step-01" />
       </div>
       <div className="metrics">
         {([
-          ["Directory status", listing?.visibility || "private", listing?.visibility && listing.visibility !== "private" ? "globe" : "lock"],
-          ["Buyers reached", listing?.views || 0, "vendors"],
-          ["Pending buyer requests", pending.length, "inbox"],
+          ["Visibility", listing?.visibility || "private", listing?.visibility && listing.visibility !== "private" ? "globe" : "lock"],
+          ["Buyers who looked", listing?.views || 0, "vendors"],
+          ["Requests to answer", pending.length, "inbox"],
           ["Connected clients", listing?.clients || 0, "clients"],
         ] as [string, string | number, MetricIconKind][]).map(([name, value, iconKind]) => (
           <div key={name}>
@@ -84,7 +84,7 @@ function SupplierListing({ org, activityTick = 0, targetTab, onNotify }: Props) 
       <div className="row">
         {["Listing", "Enquiries"].map((t) => (
           <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)}>
-            {t === "Listing" ? "Public profile" : pending.length > 0 ? `Buyer requests (${pending.length})` : "Buyer requests"}
+            {t === "Listing" ? "Your details" : pending.length > 0 ? `Buyer requests (${pending.length})` : "Buyer requests"}
           </button>
         ))}
       </div>
@@ -98,7 +98,7 @@ function SupplierListing({ org, activityTick = 0, targetTab, onNotify }: Props) 
           }}
         >
           <div className="border-b border-[#172235]/8 pb-3">
-            <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Public company profile</h2>
+            <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">What buyers see</h2>
             <p className="mt-0.5 text-[13px] text-[#546174]">Shown to buyers browsing Chainmark&apos;s vendor directory so they can evaluate your services before connecting.</p>
           </div>
 

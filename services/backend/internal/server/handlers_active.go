@@ -1081,7 +1081,7 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	ctx := r.Context()
-	var totalVendors, privateVendors, networkVendors, openRisks, highRisks, openRemediations, expiringDocs, totalScans int
+	var totalVendors, privateVendors, networkVendors, openRisks, highRisks, openRemediations, expiringDocs, totalScans, unreviewed int
 	var avgScore float64
 	// One statement, so the dashboard costs one database round trip, not nine.
 	if err := s.pool.QueryRow(ctx, `
@@ -1096,7 +1096,11 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 		        WHERE c.client_org_id = $1),
 		       (SELECT COALESCE(AVG(cr.compliance_score), 0)
 		        FROM connection_reviews cr JOIN connections c ON c.id = cr.connection_id
-		        WHERE c.client_org_id = $1)
+		        WHERE c.client_org_id = $1),
+		       -- An invited vendor has nothing to review until it accepts.
+		       (SELECT count(*) FROM connections c
+		        WHERE c.client_org_id = $1 AND c.mode IN ('private_only', 'network_connected')
+		          AND NOT EXISTS (SELECT 1 FROM connection_reviews cr WHERE cr.connection_id = c.id))
 		FROM (SELECT count(*) AS total,
 		             count(*) FILTER (WHERE mode = 'private_only') AS private,
 		             count(*) FILTER (WHERE mode = 'network_connected') AS network
@@ -1104,7 +1108,7 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 		     (SELECT count(*) AS open, count(*) FILTER (WHERE risk_score >= 15) AS high
 		      FROM risks WHERE client_org_id = $1 AND status = 'open') k
 	`, ac.ActiveOrgID).Scan(&totalVendors, &privateVendors, &networkVendors, &openRisks, &highRisks,
-		&openRemediations, &expiringDocs, &totalScans, &avgScore); err != nil {
+		&openRemediations, &expiringDocs, &totalScans, &avgScore, &unreviewed); err != nil {
 		writeServerError(w, err, "reporting is temporarily unavailable")
 		return
 	}
@@ -1141,6 +1145,7 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 		"open_remediations":    openRemediations,
 		"expiring_documents":   expiringDocs,
 		"completed_scans":      totalScans,
+		"unreviewed_vendors":   unreviewed,
 		"avg_compliance_score": float64(int(avgScore*10)) / 10.0,
 	})
 }

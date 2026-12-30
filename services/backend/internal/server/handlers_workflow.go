@@ -22,55 +22,41 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	ctx := r.Context()
 
+	// Sent together, so the list costs one database round trip, not six.
+	// The results are read below in the order the queries are queued here.
+	batch := &pgx.Batch{}
+
 	// 1. Open Remediations (Client + Supplier side)
-	remRows, _ := s.pool.Query(ctx, `
+	batch.Queue(`
 		SELECT rr.id, rr.connection_id, CASE WHEN c.client_org_id=$1 THEN so.name ELSE client.name END, rr.title, rr.priority, rr.status, rr.due_date,
 		       CASE WHEN c.client_org_id = $1 THEN 'client' ELSE 'supplier' END AS perspective
 		FROM remediation_requests rr
 		JOIN connections c ON c.id = rr.connection_id
 		JOIN organisations so ON so.id = c.supplier_org_id
- JOIN organisations client ON client.id=c.client_org_id
+		JOIN organisations client ON client.id = c.client_org_id
 		WHERE (c.client_org_id = $1 OR c.supplier_org_id = $1) AND rr.status NOT IN ('closed', 'verified')
-		ORDER BY rr.due_date NULLS LAST, rr.created_at DESC LIMIT 30
+		ORDER BY rr.due_date NULLS LAST, rr.created_at DESC LIMIT 200
 	`, ac.ActiveOrgID)
-	remediations := []map[string]any{}
-	if remRows != nil {
-		defer remRows.Close()
-		for remRows.Next() {
-			var id, cid, sname, title, prio, status, persp string
-			var due *time.Time
-			if remRows.Scan(&id, &cid, &sname, &title, &prio, &status, &due, &persp) == nil {
-				item := map[string]any{"id": id, "connection_id": cid, "supplier_name": sname, "title": title, "priority": prio, "status": status, "perspective": persp}
-				if due != nil {
-					item["due_date"] = due.Format("2006-01-02")
-				}
-				remediations = append(remediations, item)
-			}
-		}
-	}
 
 	// 2. Pending Network Connection Requests for this org (Supplier inbox)
-	invRows, _ := s.pool.Query(ctx, `
+	batch.Queue(`
 		SELECT c.id, co.name, c.criticality, c.invited_at
 		FROM connections c JOIN organisations co ON co.id = c.client_org_id
 		WHERE c.supplier_org_id = $1 AND c.mode = 'network_invited'
 		ORDER BY c.invited_at DESC
 	`, ac.ActiveOrgID)
-	pendingRequests := []map[string]any{}
-	if invRows != nil {
-		defer invRows.Close()
-		for invRows.Next() {
-			var id, cname, crit string
-			var ts *time.Time
-			if invRows.Scan(&id, &cname, &crit, &ts) == nil {
-				pendingRequests = append(pendingRequests, map[string]any{"connection_id": id, "client_name": cname, "criticality": crit, "invited_at": ts})
-			}
-		}
-	}
 
-	// 3. Active Emerging Threats awaiting supplier response (strictly org-scoped!)
-	thRows, _ := s.pool.Query(ctx, `
-		SELECT t.id, t.title, t.severity, t.published_at, COALESCE(r.status, 'unanswered')
+	// 3. Emerging threats this org can see (strictly org-scoped!), its own answer,
+	// and for threats it published, how many of its vendors have not answered.
+	batch.Queue(`
+		SELECT t.id, t.title, t.severity, t.published_at, COALESCE(r.status, 'unanswered'),
+		       COALESCE(t.created_by_org_id = $1, FALSE),
+		       CASE WHEN t.created_by_org_id = $1 THEN (
+		           SELECT count(DISTINCT c.supplier_org_id) FROM connections c
+		           WHERE c.client_org_id = $1 AND c.mode IN ('network_connected', 'private_only')
+		             AND NOT EXISTS (SELECT 1 FROM emerging_threat_responses r2
+		                             WHERE r2.threat_id = t.id AND r2.supplier_org_id = c.supplier_org_id)
+		       ) ELSE 0 END
 		FROM emerging_threats t
 		LEFT JOIN emerging_threat_responses r ON r.threat_id = t.id AND r.supplier_org_id = $1
 		WHERE t.created_by_org_id IS NULL
@@ -85,53 +71,144 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 		   )
 		ORDER BY t.published_at DESC LIMIT 15
 	`, ac.ActiveOrgID)
-	threats := []map[string]any{}
-	if thRows != nil {
-		defer thRows.Close()
-		for thRows.Next() {
-			var id, title, sev, st string
-			var ts time.Time
-			if thRows.Scan(&id, &title, &sev, &ts, &st) == nil {
-				threats = append(threats, map[string]any{"id": id, "title": title, "severity": sev, "published_at": ts, "my_status": st})
-			}
-		}
-	}
 
 	// 4. Pending Merge Requests
-	mrRows, _ := s.pool.Query(ctx, `
-		SELECT mr.id, so.name, to2.name, mr.detection_reason
+	batch.Queue(`
+		SELECT mr.id, so.name, to2.name, mr.detection_reason,
+		       COALESCE(mr.requesting_org_id::text, ''), mr.source_org_id, mr.target_org_id
 		FROM merge_requests mr
 		JOIN organisations so ON so.id = mr.source_org_id
 		JOIN organisations to2 ON to2.id = mr.target_org_id
 		WHERE (mr.source_org_id = $1 OR mr.target_org_id = $1) AND mr.status = 'pending'
 	`, ac.ActiveOrgID)
-	merges := []map[string]any{}
-	if mrRows != nil {
-		defer mrRows.Close()
-		for mrRows.Next() {
-			var id, sn, tn, reason string
-			if mrRows.Scan(&id, &sn, &tn, &reason) == nil {
-				merges = append(merges, map[string]any{"id": id, "source_org_name": sn, "target_org_name": tn, "detection_reason": reason})
+
+	// 5. Expiring documents within 30 days. One that was replaced is done: a later
+	// file with the same name, or a later certificate of a kind you hold once.
+	batch.Queue(`
+		SELECT d.id, d.file_name, d.expires_at, COALESCE(d.connection_id::text, '') FROM documents d
+		WHERE d.owner_org_id = $1 AND d.expires_at IS NOT NULL AND d.expires_at <= CURRENT_DATE + INTERVAL '30 days'
+		  AND NOT EXISTS (
+		      SELECT 1 FROM documents n
+		      WHERE n.owner_org_id = d.owner_org_id AND n.connection_id IS NOT DISTINCT FROM d.connection_id
+		        AND n.created_at > d.created_at AND n.expires_at > CURRENT_DATE + INTERVAL '30 days'
+		        AND (n.file_name = d.file_name
+		             OR n.doc_category = d.doc_category AND d.doc_category IN ('soc2', 'iso27001', 'pentest', 'insurance'))
+		  )
+		ORDER BY d.expires_at LIMIT 15
+	`, ac.ActiveOrgID)
+
+	// 6. Buyer questions and access requests this org has not answered
+	batch.Queue(`
+		SELECT e.id, o.name, e.kind, e.created_at
+		FROM directory_enquiries e JOIN organisations o ON o.id = e.buyer_id
+		WHERE e.supplier_id = $1 AND e.status = 'pending'
+		ORDER BY e.created_at DESC LIMIT 30
+	`, ac.ActiveOrgID)
+
+	results := s.pool.SendBatch(ctx, batch)
+	defer results.Close()
+	var failed error
+	// read passes every row of the next result to scan.
+	read := func(scan func(rows pgx.Rows) error) {
+		if failed != nil {
+			return
+		}
+		rows, err := results.Query()
+		if err != nil {
+			failed = err
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if err := scan(rows); err != nil {
+				failed = err
+				return
 			}
 		}
+		failed = rows.Err()
 	}
 
-	// 5. Expiring documents within 30 days
-	docRows, _ := s.pool.Query(ctx, `
-		SELECT id, file_name, expires_at FROM documents
-		WHERE owner_org_id = $1 AND expires_at IS NOT NULL AND expires_at <= CURRENT_DATE + INTERVAL '30 days'
-		ORDER BY expires_at LIMIT 15
-	`, ac.ActiveOrgID)
-	expiringDocs := []map[string]any{}
-	if docRows != nil {
-		defer docRows.Close()
-		for docRows.Next() {
-			var id, fn string
-			var exp time.Time
-			if docRows.Scan(&id, &fn, &exp) == nil {
-				expiringDocs = append(expiringDocs, map[string]any{"id": id, "file_name": fn, "expires_at": exp.Format("2006-01-02")})
-			}
+	remediations := []map[string]any{}
+	read(func(rows pgx.Rows) error {
+		var id, cid, sname, title, prio, status, persp string
+		var due *time.Time
+		if err := rows.Scan(&id, &cid, &sname, &title, &prio, &status, &due, &persp); err != nil {
+			return err
 		}
+		item := map[string]any{"id": id, "connection_id": cid, "supplier_name": sname, "title": title, "priority": prio, "status": status, "perspective": persp}
+		if due != nil {
+			item["due_date"] = due.Format("2006-01-02")
+		}
+		remediations = append(remediations, item)
+		return nil
+	})
+
+	pendingRequests := []map[string]any{}
+	read(func(rows pgx.Rows) error {
+		var id, cname, crit string
+		var ts *time.Time
+		if err := rows.Scan(&id, &cname, &crit, &ts); err != nil {
+			return err
+		}
+		pendingRequests = append(pendingRequests, map[string]any{"connection_id": id, "client_name": cname, "criticality": crit, "invited_at": ts})
+		return nil
+	})
+
+	threats := []map[string]any{}
+	read(func(rows pgx.Rows) error {
+		var id, title, sev, st string
+		var ts time.Time
+		var isPublisher bool
+		var waiting int
+		if err := rows.Scan(&id, &title, &sev, &ts, &st, &isPublisher, &waiting); err != nil {
+			return err
+		}
+		threats = append(threats, map[string]any{
+			"id": id, "title": title, "severity": sev, "published_at": ts, "my_status": st,
+			"is_publisher": isPublisher, "waiting_vendors": waiting,
+		})
+		return nil
+	})
+
+	merges := []map[string]any{}
+	read(func(rows pgx.Rows) error {
+		var id, sn, tn, reason, rid, sid, tid string
+		if err := rows.Scan(&id, &sn, &tn, &reason, &rid, &sid, &tid); err != nil {
+			return err
+		}
+		merges = append(merges, map[string]any{
+			"id": id, "source_org_name": sn, "target_org_name": tn, "detection_reason": reason,
+			"can_approve": rid != "" && mergeApproverOrg(rid, sid, tid) == ac.ActiveOrgID && isAdminRole(ac.OrgRole),
+		})
+		return nil
+	})
+
+	expiringDocs := []map[string]any{}
+	read(func(rows pgx.Rows) error {
+		var id, fn, cid string
+		var exp time.Time
+		if err := rows.Scan(&id, &fn, &exp, &cid); err != nil {
+			return err
+		}
+		expiringDocs = append(expiringDocs, map[string]any{"id": id, "file_name": fn, "expires_at": exp.Format("2006-01-02"), "connection_id": cid})
+		return nil
+	})
+
+	enquiries := []map[string]any{}
+	read(func(rows pgx.Rows) error {
+		var id, company, kind string
+		var ts time.Time
+		if err := rows.Scan(&id, &company, &kind, &ts); err != nil {
+			return err
+		}
+		enquiries = append(enquiries, map[string]any{"id": id, "company": company, "kind": kind, "created_at": ts})
+		return nil
+	})
+
+	// A missing list must not look like an empty one.
+	if failed != nil {
+		writeServerError(w, failed, "your to-do list is temporarily unavailable")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -140,6 +217,7 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 		"emerging_threats":    threats,
 		"merge_requests":      merges,
 		"expiring_documents":  expiringDocs,
+		"pending_enquiries":   enquiries,
 	})
 }
 

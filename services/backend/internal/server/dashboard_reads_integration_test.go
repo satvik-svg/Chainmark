@@ -52,6 +52,7 @@ func TestExecutiveReportingCountsEachMetric(t *testing.T) {
 		"total_vendors": 4, "private_vendors": 2, "network_vendors": 1,
 		"open_risks": 3, "critical_high_risks": 2, "open_remediations": 2,
 		"expiring_documents": 0, "completed_scans": scans, "avg_compliance_score": 62.7,
+		"unreviewed_vendors": 1,
 	} {
 		if res[field] != want {
 			t.Errorf("%s = %v, want %v", field, res[field], want)
@@ -207,5 +208,107 @@ func TestThreatListCountsOneReplyPerVendorByStatus(t *testing.T) {
 		if counts[status] != got[field] {
 			t.Errorf("metrics %s = %v, list says %v", status, counts[status], got[field])
 		}
+	}
+}
+
+// The home pages and the to-do list are built from this one answer.
+func TestActionCentreListsWhatEachSideHasToDo(t *testing.T) {
+	env := setupTestEnv(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := env.pool.Exec(env.ctx, sql, args...); err != nil {
+			t.Fatalf("seed: %v\n%s", err, sql)
+		}
+	}
+	list := func(token, name string) []map[string]any {
+		t.Helper()
+		code, res := env.doJSON(http.MethodGet, "/api/v1/action-centre", token, nil)
+		if code != http.StatusOK {
+			t.Fatalf("action centre: %d %v", code, res)
+		}
+		out := []map[string]any{}
+		for _, x := range res[name].([]any) {
+			out = append(out, x.(map[string]any))
+		}
+		return out
+	}
+
+	exec(`INSERT INTO connections (client_org_id, supplier_org_id, mode) VALUES ($1, $2, 'network_connected')`, env.buyerOrg, env.supOrg)
+	answered, supplierA := env.createPrivateVendor(env.buyerTok, "Answered")
+	env.createPrivateVendor(env.buyerTok, "Silent")
+	otherOrg, _, otherTok := env.newOrg("Unrelated Client", "client")
+
+	// Fixes: finished ones are left out, and each side sees the other's name.
+	exec(`INSERT INTO remediation_requests (connection_id, title, status, due_date)
+	      SELECT id, t.title, t.status, '2026-02-03' FROM connections,
+	             (VALUES ('open fix', 'open'), ('sent fix', 'submitted'), ('done fix', 'verified')) t(title, status)
+	      WHERE client_org_id = $1 AND supplier_org_id = $2`, env.buyerOrg, env.supOrg)
+	for token, want := range map[string]string{env.buyerTok: "client", env.supTok: "supplier"} {
+		fixes := list(token, "remediations")
+		if len(fixes) != 2 {
+			t.Fatalf("%s sees %d fixes, want 2: %v", want, len(fixes), fixes)
+		}
+		for _, f := range fixes {
+			if f["perspective"] != want || f["due_date"] != "2026-02-03" || f["status"] == "verified" {
+				t.Errorf("fix = %v", f)
+			}
+		}
+	}
+
+	// Threats: the sender sees who has not answered, the receiver does not.
+	code, res := env.doJSON(http.MethodPost, "/api/v1/threats", env.buyerTok, map[string]any{"title": "To-do threat", "severity": "high", "description": "Tell us whether you are affected"})
+	if code != http.StatusCreated {
+		t.Fatalf("publish: %d %v", code, res)
+	}
+	threat := res["id"].(string)
+	exec(`INSERT INTO emerging_threat_responses (threat_id, supplier_org_id, status) VALUES ($1, $2, 'fixed')`, threat, supplierA)
+	find := func(token string) map[string]any {
+		for _, x := range list(token, "emerging_threats") {
+			if x["id"] == threat {
+				return x
+			}
+		}
+		return nil
+	}
+	if got := find(env.buyerTok); got == nil || got["is_publisher"] != true || got["waiting_vendors"] != float64(2) {
+		t.Errorf("sender sees %v, want 2 vendors waiting", got)
+	}
+	if got := find(env.supTok); got == nil || got["is_publisher"] != false || got["waiting_vendors"] != float64(0) || got["my_status"] != "unanswered" {
+		t.Errorf("receiver sees %v", got)
+	}
+	if got := find(otherTok); got != nil {
+		t.Errorf("an unrelated client sees the alert: %v", got)
+	}
+
+	// Buyer questions: only open ones, only for the vendor who has to answer.
+	exec(`INSERT INTO directory_listings (supplier_id, visibility, description, country, category, size_band, regions)
+	      VALUES ($1, 'listed', '', '', '', '', '') ON CONFLICT (supplier_id) DO NOTHING`, env.supOrg)
+	exec(`INSERT INTO directory_enquiries (buyer_id, supplier_id, message, kind, status) VALUES ($1, $2, 'hello', 'contact', 'pending'), ($3, $2, 'old', 'contact', 'declined')`, env.buyerOrg, env.supOrg, otherOrg)
+	if got := list(env.supTok, "pending_enquiries"); len(got) != 1 || got[0]["kind"] != "contact" || got[0]["company"] == "" {
+		t.Errorf("vendor questions = %v, want the open one", got)
+	}
+	if got := list(env.buyerTok, "pending_enquiries"); len(got) != 0 {
+		t.Errorf("the buyer who asked sees it as a question to answer: %v", got)
+	}
+
+	// Documents that run out soon say which vendor they belong to.
+	exec(`INSERT INTO documents (owner_org_id, connection_id, file_name, expires_at) VALUES
+	      ($1, $2, 'soon.pdf', CURRENT_DATE + 5), ($1, $2, 'later.pdf', CURRENT_DATE + 90), ($1, NULL, 'own.pdf', CURRENT_DATE - 1)`, env.buyerOrg, answered)
+	docs := list(env.buyerTok, "expiring_documents")
+	if len(docs) != 2 || docs[0]["file_name"] != "own.pdf" || docs[0]["connection_id"] != "" || docs[1]["connection_id"] != answered {
+		t.Errorf("expiring documents = %v", docs)
+	}
+
+	// A newer certificate replaces the old one. Another policy does not replace a policy.
+	exec(`INSERT INTO documents (owner_org_id, connection_id, file_name, doc_category, expires_at, created_at) VALUES
+	      ($1, $2, 'soc-2025.pdf', 'soc2', CURRENT_DATE - 9, NOW() - INTERVAL '1 year'), ($1, $2, 'soc-2026.pdf', 'soc2', CURRENT_DATE + 300, NOW()),
+	      ($1, $2, 'access.pdf', 'policy', CURRENT_DATE + 3, NOW() - INTERVAL '1 year'), ($1, $2, 'backup.pdf', 'policy', CURRENT_DATE + 300, NOW()),
+	      ($1, $2, 'soon.pdf', 'other', CURRENT_DATE + 400, NOW() + INTERVAL '1 minute')`, env.buyerOrg, answered)
+	names := []any{}
+	for _, d := range list(env.buyerTok, "expiring_documents") {
+		names = append(names, d["file_name"])
+	}
+	if len(names) != 2 || names[0] != "own.pdf" || names[1] != "access.pdf" {
+		t.Errorf("documents still to replace = %v, want own.pdf and access.pdf", names)
 	}
 }

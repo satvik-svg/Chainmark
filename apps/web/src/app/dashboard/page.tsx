@@ -5,8 +5,8 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  LayoutDashboard,
-  Inbox,
+  House,
+  ListTodo,
   Building2,
   ClipboardCheck,
   Sliders,
@@ -15,12 +15,11 @@ import {
   Flame,
   Users,
   Compass,
-  BarChart3,
-  Search,
+  FileClock,
+  Globe,
   Settings,
   LogOut,
   Plus,
-  ArrowUpRight,
   Menu,
   X,
   PanelLeftClose,
@@ -29,20 +28,23 @@ import {
   Check,
   Shield,
 } from "lucide-react";
-import { apiFetch, formatLabel } from "@/lib/api";
-import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
-import { MetricIcon, type MetricIconKind } from "@/components/ui/MetricIcon";
+import { apiFetch } from "@/lib/api";
+import { BrandMark } from "@/components/ui/BrandMark";
 import {
   CardsGridSkeleton,
   DirectorySkeleton,
   ProfileSkeleton,
   SettingsSkeleton,
-  Skeleton,
   SupplyMapSkeleton,
   TableRowsSkeleton,
   WorkspaceShellSkeleton,
 } from "@/components/ui/Skeleton";
 import { Notifications, type Activity } from "@/components/dashboard/Notifications";
+import { BuyerHome } from "@/components/dashboard/home/BuyerHome";
+import { VendorHome } from "@/components/dashboard/home/VendorHome";
+import { TodoPage } from "@/components/dashboard/home/TodoPage";
+import { buildTodo } from "@/components/dashboard/home/todo";
+import type { NavKey, NavOptions } from "@/components/dashboard/nav";
 import type { VendorDetailTab, VendorTarget } from "@/components/dashboard/VendorsModule";
 
 // Each section's code loads on its own, so opening the workspace does not wait
@@ -109,20 +111,6 @@ function initialsOf(name: string) {
     .join("");
 }
 
-type NavKey =
-  | "directory"
-  | "overview"
-  | "action_centre"
-  | "vendors"
-  | "profile"
-  | "policies"
-  | "risks"
-  | "network"
-  | "threats"
-  | "communities"
-  | "insights"
-  | "settings";
-
 const VALID_NAVS = new Set<NavKey>([
   "directory",
   "overview",
@@ -176,7 +164,7 @@ export default function DashboardPage() {
   const [orgs, setOrgs] = useState<any[]>([]);
   const [reporting, setReporting] = useState<any>(null);
   const [actionCentre, setActionCentre] = useState<any>(null);
-  const [connections, setConnections] = useState<any[]>([]);
+  const [connections, setConnections] = useState<any[] | null>(null);
   const [toast, setToast] = useState("");
   const [newOrgOpen, setNewOrgOpen] = useState(false);
   const [newOrgName, setNewOrgName] = useState("");
@@ -214,18 +202,7 @@ export default function DashboardPage() {
     }
   }
 
-  function navigateTo(
-    nextNav: NavKey,
-    opts?: {
-      nextSelling?: boolean;
-      conn?: string | null;
-      tab?: VendorDetailTab;
-      taskId?: string;
-      dirTab?: string;
-      openAddVendor?: boolean;
-      replace?: boolean;
-    },
-  ) {
+  function navigateTo(nextNav: NavKey, opts?: NavOptions) {
     const resolvedSelling = opts?.nextSelling ?? selling;
     if (opts?.nextSelling !== undefined) {
       setSelling(opts.nextSelling);
@@ -318,11 +295,11 @@ export default function DashboardPage() {
       // Everything is requested at once: the cookie already names the active
       // organisation, so nothing here depends on an earlier answer.
       const sessionRequest = apiFetch("/api/v1/auth/session");
-      const orgsRequest = panel("auth/available-orgs", "Organisation list");
+      const orgsRequest = panel("auth/available-orgs", "your organisations");
       const panelsRequest = Promise.all([
-        panel("reporting/executive", "Reporting"),
-        panel("action-centre", "Action centre"),
-        panel("connections", "Connections"),
+        panel("reporting/executive", "your numbers"),
+        panel("action-centre", "your to-do list"),
+        panel("connections", "your vendors"),
       ]);
       // If the session fails first, the others have no reader left.
       orgsRequest.catch(() => {});
@@ -353,14 +330,14 @@ export default function DashboardPage() {
       if (!sRes?.active_org?.id) {
         setReporting(null);
         setActionCentre(null);
-        setConnections([]);
+        setConnections(null);
         return;
       }
       const [rRes, aRes, cRes] = await panelsRequest;
       setReporting(rRes);
       setActionCentre(aRes);
-      setConnections(cRes?.connections || []);
-      if (unavailable.length) setLoadError("Temporarily unavailable — " + unavailable.join(", "));
+      setConnections(cRes ? cRes.connections || [] : null);
+      if (unavailable.length) setLoadError("Could not load " + unavailable.join(" and ") + ". Please try again.");
     } catch (err: any) {
       if (err.status === 401) router.push("/login");
       else setLoadError(err?.message || "Workspace unavailable. Please try again.");
@@ -419,7 +396,7 @@ export default function DashboardPage() {
         navigateTo("vendors", { nextSelling: true, conn: null });
         break;
       case "enquiries":
-        navigateTo(nextSelling ? "overview" : "directory", { nextSelling, dirTab: "Enquiries" });
+        navigateTo("directory", { nextSelling, dirTab: "Enquiries" });
         break;
       case "threats":
         navigateTo("threats", { nextSelling });
@@ -606,33 +583,52 @@ export default function DashboardPage() {
   const org=session.active_org;
   const supplier=org.org_type==="supplier" || (org.org_type==="both"&&selling);
   const viewer=org.role==="viewer";
-  const visibleRemediations = (actionCentre?.remediations || []).filter((r: any) =>
-    supplier ? r.perspective === "supplier" : r.perspective !== "supplier"
-  );
-  const inboxCount =
-    visibleRemediations.length +
-    (supplier ? (actionCentre?.pending_connections?.length || 0) : 0) +
-    (actionCentre?.merge_requests?.length || 0);
-const navGroups: { label: string; items: { key: NavKey; label: string; icon: any; count?: number }[] }[] = [
+  const todo = actionCentre ? buildTodo({ actionCentre, reporting, connections, supplier }) : null;
+  const navGroups: { label?: string; items: { key: NavKey; label: string; icon: any; count?: number }[] }[] = [
     {
-      label: "Workspace",
       items: [
-        { key: "overview", label: supplier ? "Public profile" : "Overview", icon: LayoutDashboard },
-        { key: "action_centre", label: "Action centre", icon: Inbox, count: inboxCount },
-        { key: "vendors", label: supplier ? "Clients" : "Vendors", icon: Building2, count: supplier ? undefined : reporting?.total_vendors },
-        ...(!supplier ? [{ key: "directory" as const, label: "Discover", icon: Compass }] : []),
-        { key: "threats", label: "Threats", icon: Flame },
+        { key: "overview", label: "Home", icon: House },
+        { key: "action_centre", label: "To do", icon: ListTodo, count: todo?.needed.length },
       ],
     },
+    supplier
+      ? {
+          label: "Your clients",
+          items: [
+            { key: "vendors", label: "Clients", icon: Building2 },
+            { key: "directory", label: "Public profile", icon: Globe },
+          ],
+        }
+      : {
+          label: "Your vendors",
+          items: [
+            { key: "vendors", label: "Vendors", icon: Building2, count: reporting?.total_vendors },
+            { key: "directory", label: "Discover vendors", icon: Compass },
+            { key: "network", label: "Supply map", icon: Network },
+          ],
+        },
+    supplier
+      ? {
+          label: "Your security",
+          items: [
+            { key: "profile", label: "Security profile", icon: ClipboardCheck },
+            { key: "threats", label: "Threats", icon: Flame },
+            { key: "network", label: "Supply map", icon: Network },
+          ],
+        }
+      : {
+          label: "Security",
+          items: [
+            { key: "threats", label: "Threats", icon: Flame },
+            { key: "risks", label: "Risks", icon: AlertTriangle, count: reporting?.open_risks },
+            { key: "policies", label: "Policies", icon: Sliders },
+          ],
+        },
     {
-      label: "Assurance",
+      label: "More",
       items: [
-        { key: "profile", label: "Security profile", icon: ClipboardCheck },
-        { key: "policies", label: "Policies", icon: Sliders },
-        { key: "risks", label: "Risks", icon: AlertTriangle, count: reporting?.open_risks },
-        { key: "network", label: "Supply map", icon: Network },
         { key: "communities", label: "Communities", icon: Users },
-        { key: "insights", label: "Insights & audit", icon: BarChart3 },
+        ...(!supplier ? [{ key: "insights" as const, label: "Reports and history", icon: FileClock }] : []),
       ],
     },
   ];
@@ -640,16 +636,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
   const activeTitle =
     nav === "settings"
       ? "Settings"
-      : navGroups.flatMap((g) => g.items).find((i) => i.key === nav)?.label || "Overview";
-
-  // Live criticality breakdown bars for real populated data
-  const critCounts = {
-    critical: connections.filter((c) => c.criticality === "critical").length,
-    high: connections.filter((c) => c.criticality === "high").length,
-    medium: connections.filter((c) => c.criticality === "medium").length,
-    low: connections.filter((c) => c.criticality === "low").length,
-  };
-  const maxCrit = Math.max(1, critCounts.critical, critCounts.high, critCounts.medium, critCounts.low);
+      : navGroups.flatMap((g) => g.items).find((i) => i.key === nav)?.label || "Home";
 
   const userInitials = (session.user?.full_name || session.user?.email || "U")
     .split(/\s+/)
@@ -785,7 +772,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               <div className="workspace-popover absolute top-[calc(100%-2px)] inset-x-3 z-40 rounded-[12px] border border-[#172235]/12 bg-[#FFFFFF] p-2.5 shadow-[0_14px_36px_rgba(15,23,42,0.16)]">
                 {org.org_type === "both" && (
                   <div className="mb-3">
-                    <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Workspace mode</div>
+                    <div className="mb-2 px-1 text-[12px] text-[#546174]">You are working as</div>
                     <div className="grid grid-cols-2 gap-1 rounded-[9px] border border-[#172235]/8 bg-[#F1F4F8] p-1">
                       <button
                         type="button"
@@ -819,7 +806,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                   </div>
                 )}
 
-                <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Organisations</div>
+                <div className="mb-2 px-1 text-[12px] text-[#546174]">Organisations</div>
                 <div className="max-h-64 space-y-0.5 overflow-y-auto pr-0.5">{orgTree.map((node) => renderOrgNode(node, 0))}</div>
 
                 <div className="mt-2.5 border-t border-[#172235]/8 pt-2">
@@ -843,10 +830,10 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
         {/* Navigation */}
         <nav className={`min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4 ${collapsed ? "px-2" : "px-3"}`}>
           {navGroups.map((group, gIdx) => (
-            <div key={group.label} className={gIdx === 0 ? "mt-4" : "mt-5"}>
-              {!collapsed && <div className="mb-2 px-2.5 text-[11px] text-[#546174]">{group.label}</div>}
+            <div key={group.label || "start"} className={gIdx === 0 ? "mt-4" : collapsed ? "mt-3 border-t border-[#172235]/8 pt-3" : "mt-6"}>
+              {!collapsed && group.label && <div className="mb-2 px-2.5 text-[12px] text-[#546174]">{group.label}</div>}
               <div className="space-y-0.5">
-                {group.items.filter(item=>supplier?!["policies","risks","insights"].includes(item.key):item.key!=="profile").map((item) => {
+                {group.items.map((item) => {
                   const Icon = item.icon;
                   const active = nav === item.key;
                   return (
@@ -996,7 +983,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               navigate={handleNotificationNavigate}
               refresh={handleLiveRefresh}
             />
-            {!supplier && !viewer && (nav === "overview" || nav === "directory") && (
+            {!supplier && !viewer && ((nav === "overview" && connections?.length !== 0) || nav === "directory") && (
               <button
                 onClick={() => navigateTo("vendors", { openAddVendor: true })}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#172235] px-3.5 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
@@ -1056,300 +1043,22 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               </button>
             </div>
           )}
-          {((supplier&&nav==="overview")||nav==="directory")&&<Directory supplier={supplier} org={org} activityTick={activityTick} targetTab={dirTargetTab} onNotify={notify}/>}
- {nav === "overview" && !supplier && (
-            <div className="space-y-6">
-              <div className="overview-banner flex flex-wrap items-baseline justify-between gap-3">
-                <div>
-                  <h1 className="text-[26px] font-medium leading-[1.15] tracking-[-0.02em] text-[#172235] sm:text-[30px]">
-                    {session.active_org?.name}
-                  </h1>
-                  <p className="mt-1 text-[14px] text-[#39475C]">
-                    Vendor security, open risks and shared dependencies
-                  </p>
-                </div>
-                <i aria-hidden="true" className="etch lighthouse" />
-              </div>
-
-              {/* 4 Pure Stat Cards */}
-              {coreLoading && !reporting ? (
-                <div className="space-y-6">
-                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                    {Array.from({ length: 4 }).map((_, i) => (
-                      <div key={i} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3">
-                        <Skeleton className="h-3.5 w-24" />
-                        <Skeleton className="h-8 w-16" />
-                        <Skeleton className="h-3 w-32" />
-                      </div>
-                    ))}
-                  </div>
-                  <TableRowsSkeleton rows={4} />
-                </div>
-              ) : (
-                <>
-              <div className="readings grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                {([
-                  {
-                    icon: "vendors" as MetricIconKind,
-                    label: "Managed vendors",
-                    value: String(reporting?.total_vendors ?? 0),
-                    meta: `${reporting?.private_vendors ?? 0} private · ${reporting?.network_vendors ?? 0} network`,
-                  },
-                  {
-                    icon: "shield" as MetricIconKind,
-                    label: "Reviewed score",
-                    value: `${reporting?.avg_compliance_score ?? 0}%`,
-                    meta: `${reporting?.completed_scans ?? 0} live domain scans`,
-                    accent: true,
-                  },
-                  {
-                    icon: "risk" as MetricIconKind,
-                    label: "Open risks",
-                    value: String(reporting?.open_risks ?? 0),
-                    meta: `${reporting?.critical_high_risks ?? 0} critical or high`,
-                  },
-                  {
-                    icon: "fixes" as MetricIconKind,
-                    label: "Open fixes",
-                    value: String(reporting?.open_remediations ?? 0),
-                    meta: `${reporting?.expiring_documents ?? 0} certs expiring in 30d`,
-                  },
-                ]).map((kpi) => (
-                  <div key={kpi.label} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
-                    <div className="cm-kpi-head">
-                      <span className="text-[13px] text-[#39475C]">{kpi.label}</span>
-                      <MetricIcon kind={kpi.icon} />
-                    </div>
-                    <div className={`mt-3 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2456A2]" : "text-[#172235]"}`}>
-                      {reporting ? kpi.value : "—"}
-                    </div>
-                    <div className="mt-3 text-[13px] text-[#546174]">{reporting && kpi.meta}</div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Honest Empty Onboarding State OR Live Populated Chart + Watchlist */}
-              {loadError.includes("Connections") ? null : connections.length === 0 ? (
-                <div className="welcome-clean rounded-[16px] border border-[#172235]/10 bg-[#FFFFFF] p-7 sm:p-9">
-                  <div className="flex flex-wrap items-center justify-between gap-6">
-                    <div className="max-w-[540px]">
-                      <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[#172235]">Start monitoring your supply chain</h2>
-                      <p className="mt-2 text-[14px] leading-[1.65] text-[#39475C]">
-                        Discover suppliers in the verified directory, add a silent private vendor record to upload evidence and run live scans, or load three sample vendors to explore the workspace.
-                      </p>
-                      <div className="mt-6 flex flex-wrap gap-3">
-                        <button
-                          onClick={() => navigateTo("directory")}
-                          className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#172235] px-4 text-[14px] font-medium text-white hover:bg-[#304663]"
-                        >
-                          <Search className="h-4 w-4" strokeWidth={1.6} />
-                          Discover vendors
-                        </button>
-                        {!viewer && (
-                          <button
-                            onClick={() => navigateTo("vendors", { openAddVendor: true })}
-                            className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#F1F4F8] px-4 text-[14px] font-medium text-[#172235] hover:bg-[#DFE8F6]"
-                          >
-                            <Plus className="h-4 w-4" strokeWidth={1.6} />
-                            Add private vendor
-                          </button>
-                        )}
-                        <button
-                          disabled={viewer || seeding}
-                          onClick={seedSampleSupplyChain}
-                          className="inline-flex h-10 items-center whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#DFE8F6] px-4 text-[14px] font-medium text-[#172235] hover:bg-[#CAD6E9] disabled:opacity-50"
-                        >
-                          {seeding ? "Populating..." : "Load sample supply chain"}
-                        </button>
-                      </div>
-                    </div>
-                    <i aria-hidden="true" className="etch step-01 hidden sm:block" />
-                  </div>
-                </div>
-              ) : (
-                <div className="grid gap-6 lg:grid-cols-12">
-                  {/* Live Vendor Criticality & Posture Breakdown (8 cols) */}
-                  <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 lg:col-span-8">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <div>
-                        <div className="text-[15px] font-medium text-[#172235]">Portfolio exposure by tier</div>
-                        <div className="mt-0.5 text-[13px] text-[#546174]">Live vendor count grouped by assigned criticality</div>
-                      </div>
-                      <span className="font-mono text-[12px] text-[#2456A2]">{connections.length} total</span>
-                    </div>
-
-                    <div className="mt-8 space-y-5">
-                      {[
-                        { label: "Critical tier", count: critCounts.critical, color: "bg-[#B32837]" },
-                        { label: "High tier", count: critCounts.high, color: "bg-[#8B5100]" },
-                        { label: "Medium tier", count: critCounts.medium, color: "bg-[#2456A2]" },
-                        { label: "Low tier", count: critCounts.low, color: "bg-[#546174]" },
-                      ].map((row) => (
-                        <div key={row.label}>
-                          <div className="flex items-baseline justify-between text-[14px]">
-                            <span className="text-[#172235]">{row.label}</span>
-                            <span className="font-mono text-[13px] tabular-nums text-[#39475C]">{row.count}</span>
-                          </div>
-                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#FFFFFF]">
-                            <div
-                              className={`h-full rounded-full ${row.color}`}
-                              style={{ width: `${row.count === 0 ? 0 : Math.max(8, Math.round((row.count / maxCrit) * 100))}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Active Vendors Watchlist (4 cols) */}
-                  <div className="flex flex-col justify-between rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 lg:col-span-4">
-                    <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[15px] font-medium text-[#172235]">Recent vendors</span>
-                        <button
-                          onClick={() => navigateTo("vendors")}
-                          className="inline-flex items-center gap-1 text-[13px] text-[#39475C] hover:text-[#172235]"
-                        >
-                          View all <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
-                        </button>
-                      </div>
-                      <div className="mt-4 divide-y divide-[#172235]/6">
-                        {connections.slice(0, 5).map((c) => (
-                          <button
-                            key={c.id}
-                            onClick={() => navigateTo("vendors", { conn: c.id, tab: "compliance" })}
-                            className="flex w-full items-center justify-between gap-2 py-3 text-left transition-colors hover:bg-[#E1E9F7]/40"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate text-[14px] font-medium text-[#172235]">{c.supplier_name}</div>
-                              <div className="truncate font-mono text-[12px] text-[#546174]">{c.domain || "No domain"}</div>
-                            </div>
-                            <StatusIndicator status={c.mode} />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[#172235]/8 pt-4">
-                      <button
-                        onClick={() => navigateTo("network")}
-                        className="rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 py-2 text-left text-[13px] text-[#39475C] hover:bg-[#DFE8F6] hover:text-[#172235]"
-                      >
-                        4th-party map
-                      </button>
-                      <button
-                        onClick={() => navigateTo("insights")}
-                        className="rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 py-2 text-left text-[13px] text-[#39475C] hover:bg-[#DFE8F6] hover:text-[#172235]"
-                      >
-                        Audit export
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-                </>
-              )}
-            </div>
-          )}
-
-          {nav === "action_centre" && (
-            <div className="space-y-6">
-              <div>
-                <h1 className="text-[26px] font-medium tracking-[-0.02em] text-[#172235] sm:text-[30px]">Action centre</h1>
-                <p className="mt-1 text-[14px] text-[#39475C]">
-                  {supplier
-                    ? "Manage security requests, connections, and remediation tasks from your clients"
-                    : "Items awaiting your team across all vendors"}
-                </p>
-              </div>
-              {coreLoading && !actionCentre ? (
-                <CardsGridSkeleton count={2} cols="lg:grid-cols-2" />
-              ) : (
-              <div className="grid gap-6 lg:grid-cols-2">
-                <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[15px] font-medium text-[#172235]">
-                      {supplier ? "Client remediation requests" : "Open remediations"}
-                    </span>
-                    <span className="font-mono text-[12px] text-[#546174]">{visibleRemediations.length}</span>
-                  </div>
-                  <div className="mt-4 divide-y divide-[#172235]/6">
-                    {visibleRemediations.length === 0 && (
-                      <p className="py-4 text-[14px] text-[#546174]">No open remediation tasks</p>
-                    )}
-                    {visibleRemediations.map((r: any) => (
-                      <button
-                        key={r.id}
-                        onClick={() =>
-                          navigateTo("vendors", {
-                            nextSelling: org.org_type === "both" ? r.perspective === "supplier" : supplier,
-                            conn: r.connection_id,
-                            tab: "remediations",
-                            taskId: r.id,
-                          })
-                        }
-                        className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:bg-[#E1E9F7]/40"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-[14px] font-medium text-[#172235]">{r.title}</div>
-                          <div className="mt-0.5 font-mono text-[12px] text-[#546174]">
-                            {r.supplier_name} · Due {r.due_date || "Unscheduled"}
-                          </div>
-                        </div>
-                        <StatusIndicator status={r.priority} label={formatLabel(r.priority)} />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-6">
-                  {supplier && (
-                  <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[15px] font-medium text-[#172235]">Incoming client requests</span>
-                      <span className="font-mono text-[12px] text-[#546174]">{actionCentre?.pending_connections?.length || 0}</span>
-                    </div>
-                    <div className="mt-4 divide-y divide-[#172235]/6">
-                      {(actionCentre?.pending_connections || []).length === 0 && (
-                        <p className="py-3 text-[14px] text-[#546174]">No pending profile requests</p>
-                      )}
-                      {(actionCentre?.pending_connections || []).map((p: any) => (
-                        <div key={p.connection_id} className="flex items-center justify-between py-3">
-                          <span className="text-[14px] font-medium text-[#172235]">{p.client_name}</span>
-                          <button
-                            onClick={() => navigateTo("vendors", { nextSelling: true, conn: null })}
-                            className="h-8 rounded-[6px] border border-[#172235]/14 bg-[#DFE8F6] px-3 text-[13px] font-medium text-[#172235]"
-                          >
-                            Review
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  )}
-
-                  <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[15px] font-medium text-[#172235]">Expiring documents</span>
-                      <span className="font-mono text-[12px] text-[#546174]">{actionCentre?.expiring_documents?.length || 0}</span>
-                    </div>
-                    <div className="mt-4 divide-y divide-[#172235]/6">
-                      {(actionCentre?.expiring_documents || []).length === 0 && (
-                        <p className="py-3 text-[14px] text-[#546174]">All documents are current</p>
-                      )}
-                      {(actionCentre?.expiring_documents || []).map((d: any) => (
-                        <div key={d.id} className="flex items-center justify-between py-3">
-                          <span className="truncate text-[14px] text-[#172235]">{d.file_name}</span>
-                          <span className="shrink-0 font-mono text-[12px] text-[#8B5100]">{d.expires_at}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-              )}
-            </div>
-          )}
-
+          {nav === "overview" && (supplier ? (
+            <VendorHome key={org.id} org={org} loading={coreLoading} todo={todo} activityTick={activityTick} go={navigateTo} />
+          ) : (
+            <BuyerHome
+              loading={coreLoading}
+              reporting={reporting}
+              todo={todo}
+              connections={connections}
+              viewer={viewer}
+              seeding={seeding}
+              onLoadSample={seedSampleSupplyChain}
+              go={navigateTo}
+            />
+          ))}
+          {nav === "action_centre" && <TodoPage supplier={supplier} loading={coreLoading} todo={todo} go={navigateTo} />}
+          {nav === "directory" && <Directory supplier={supplier} org={org} activityTick={activityTick} targetTab={dirTargetTab} onNotify={notify} />}
           {nav === "vendors" && (
             <VendorsModule
               supplier={supplier}

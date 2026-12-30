@@ -50,23 +50,38 @@ export function WorkspaceShellSkeleton() {
         </header>
         <main className="flex-1 overflow-y-auto px-6 py-8 lg:px-10">
           <div className="mx-auto max-w-[1440px] space-y-6">
-            <div className="space-y-2">
-              <Skeleton className="h-8 w-52" />
-              <Skeleton className="h-4 w-80 max-w-full" />
-            </div>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3">
-                  <Skeleton className="h-3.5 w-24" />
-                  <Skeleton className="h-8 w-16" />
-                  <Skeleton className="h-3 w-32" />
-                </div>
-              ))}
-            </div>
-            <TableRowsSkeleton rows={5} />
+            <HomeSkeleton />
           </div>
         </main>
       </div>
+    </div>
+  );
+}
+
+/** The shape of the home page: banner, four numbers, then two rows of cards. */
+export function HomeSkeleton() {
+  const card = "rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 sm:p-6";
+  return (
+    <div className="grid grid-cols-12 gap-4 xl:gap-6" aria-hidden="true">
+      <div className={`${card} col-span-12 flex h-[138px] flex-col justify-center gap-3`}>
+        <Skeleton className="h-8 w-80 max-w-full" />
+        <Skeleton className="h-4 w-96 max-w-full" />
+      </div>
+      {Array.from({ length: 4 }).map((_, i) => (
+        <div key={i} className={`${card} col-span-6 space-y-3 xl:col-span-3`}>
+          <Skeleton className="h-3.5 w-24 max-w-full" />
+          <Skeleton className="h-8 w-16" />
+          <Skeleton className="h-3 w-32 max-w-full" />
+        </div>
+      ))}
+      {["xl:col-span-8", "xl:col-span-4"].map((size) => (
+        <div key={size} className={`${card} col-span-12 space-y-5 ${size}`}>
+          <Skeleton className="h-4 w-28" />
+          {Array.from({ length: 5 }).map((_, i) => (
+            <Skeleton key={i} className="h-8 w-full" />
+          ))}
+        </div>
+      ))}
     </div>
   );
 }

@@ -550,9 +550,9 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
     <div className="space-y-8">
       <div className="space-y-4">
         <div>
-          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Insights & audit</h1>
+          <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Reports and history</h1>
           <p className="mt-1 text-[14px] text-[#546174]">
-            Search vendor controls and export audit history.
+            Compare one security answer across all your vendors, and download a record of everything done here.
           </p>
         </div>
 
