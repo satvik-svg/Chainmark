@@ -4,6 +4,7 @@ import { VendorFields } from "./VendorFields";
 import { Save, LockKeyhole, Globe, Building2, Mail, Handshake } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { InfoTip } from "@/components/ui/InfoTip";
+import { MetricIcon, type MetricIconKind } from "@/components/ui/MetricIcon";
 import { DirectorySkeleton } from "@/components/ui/Skeleton";
 
 type Match = {
@@ -280,27 +281,25 @@ export function Directory({
       </div>
       <div className="metrics">
         {(supplier
-          ? [
-              ["Listing", listing?.visibility || "private"],
-              ["Client organisations reached", listing?.views || 0],
-              ["Pending enquiries", pending.length],
-              ["Connected clients", listing?.clients || 0],
-            ]
-          : [
-              ["Discoverable suppliers", vendors.length],
-              ["All requirements met", vendors.filter(full).length],
-              ["Shortlisted", vendors.filter((v) => v.Collection).length],
-              ["Enquiries", enquiries.length],
-            ]
-        ).map(([name, value], index) => {
-          const Icon = [listing?.visibility && listing.visibility !== "private" ? Globe : LockKeyhole, Building2, Mail, Handshake][index];
-          return (
+          ? ([
+              ["Listing", listing?.visibility || "private", listing?.visibility && listing.visibility !== "private" ? "globe" : "lock"],
+              ["Client organisations reached", listing?.views || 0, "vendors"],
+              ["Pending enquiries", pending.length, "inbox"],
+              ["Connected clients", listing?.clients || 0, "clients"],
+            ] as [string, string | number, MetricIconKind][])
+          : ([
+              ["Discoverable suppliers", vendors.length, "globe"],
+              ["All requirements met", vendors.filter(full).length, "shield"],
+              ["Shortlisted", vendors.filter((v) => v.Collection).length, "bookmark"],
+              ["Enquiries", enquiries.length, "inbox"],
+            ] as [string, string | number, MetricIconKind][])
+        ).map(([name, value, iconKind]) => (
           <div key={name}>
-            {supplier && <Icon aria-hidden="true" size={17} />}
+            <MetricIcon kind={iconKind} />
             <small>{name}</small>
             <strong>{value}</strong>
           </div>
-        )})}
+        ))}
       </div>
       <div className="row">
         {(supplier

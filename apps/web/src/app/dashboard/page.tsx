@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
+import { MetricIcon, type MetricIconKind } from "@/components/ui/MetricIcon";
 import {
   CardsGridSkeleton,
   DirectorySkeleton,
@@ -1057,32 +1058,37 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               ) : (
                 <>
               <div className="readings grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                {[
+                {([
                   {
+                    icon: "vendors" as MetricIconKind,
                     label: "Managed vendors",
                     value: String(reporting?.total_vendors ?? 0),
                     meta: `${reporting?.private_vendors ?? 0} private · ${reporting?.network_vendors ?? 0} network`,
                   },
                   {
+                    icon: "shield" as MetricIconKind,
                     label: "Reviewed score",
                     value: `${reporting?.avg_compliance_score ?? 0}%`,
                     meta: `${reporting?.completed_scans ?? 0} live domain scans`,
                     accent: true,
                   },
                   {
+                    icon: "risk" as MetricIconKind,
                     label: "Open risks",
                     value: String(reporting?.open_risks ?? 0),
                     meta: `${reporting?.critical_high_risks ?? 0} critical or high`,
                   },
                   {
+                    icon: "fixes" as MetricIconKind,
                     label: "Open fixes",
                     value: String(reporting?.open_remediations ?? 0),
                     meta: `${reporting?.expiring_documents ?? 0} certs expiring in 30d`,
                   },
-                ].map((kpi) => (
+                ]).map((kpi) => (
                   <div key={kpi.label} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+                    <MetricIcon kind={kpi.icon} />
                     <div className="text-[13px] text-[#39475C]">{kpi.label}</div>
-                    <div className={`mt-3 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2456A2]" : "text-[#172235]"}`}>
+                    <div className={`mt-2.5 font-mono text-[30px] font-medium leading-none tabular-nums ${kpi.accent ? "text-[#2456A2]" : "text-[#172235]"}`}>
                       {reporting ? kpi.value : "—"}
                     </div>
                     <div className="mt-3 text-[13px] text-[#546174]">{reporting && kpi.meta}</div>
