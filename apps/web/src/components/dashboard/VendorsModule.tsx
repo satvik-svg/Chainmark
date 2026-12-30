@@ -805,15 +805,56 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
       {report&&(
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {[
-          { label: "Compliance score", value: `${report.compliance_score}%`, color: "text-[#2456A2]" },
-          { label: "Compliant", value: String(report.compliant_count), color: "text-[#15604D]" },
-          { label: "Failing", value: String(report.non_compliant_count), color: "text-[#B32837]" },
-          { label: "Contradictions", value: String(report.contradiction_count), color: "text-[#8B5100]" },
-          { label: "Out of scope / unscored", value: `${report.out_of_scope_count} / ${report.not_scored_count}`, color: "text-[#39475C]" },
+          {
+            label: "Compliance score",
+            value: `${report.compliance_score}%`,
+            color: "text-[#2456A2]",
+            bar: "bg-[#2456A2]",
+            tip: "Percentage of required controls currently passing against the selected policy.",
+            align: "left" as const,
+          },
+          {
+            label: "Compliant",
+            value: String(report.compliant_count),
+            color: "text-[#15604D]",
+            bar: "bg-[#15604D]",
+            tip: "Controls that pass your selected policy rules.",
+            align: "center" as const,
+          },
+          {
+            label: "Failing",
+            value: String(report.non_compliant_count),
+            color: "text-[#B32837]",
+            bar: "bg-[#B32837]",
+            tip: "Controls that failed your policy rules, such as a No answer or expired certificate.",
+            align: "center" as const,
+          },
+          {
+            label: "Contradictions",
+            value: String(report.contradiction_count),
+            color: "text-[#8B5100]",
+            bar: "bg-[#8B5100]",
+            tip: "Controls where the vendor claimed Yes, but our live outside-in domain scan detected a failure.",
+            align: "center" as const,
+          },
+          {
+            label: "Out of scope / unscored",
+            value: `${report.out_of_scope_count} / ${report.not_scored_count}`,
+            color: "text-[#39475C]",
+            bar: "bg-[#546174]",
+            tip: "Left: controls skipped because they do not apply. Right: required controls with no answer yet.",
+            align: "right" as const,
+          },
         ].map((s) => (
-          <div key={s.label} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
-            <div className="text-[12px] text-[#546174]">{s.label}</div>
+          <div key={s.label} className="cm-report-kpi rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
+            <div className="flex items-center justify-between gap-2 text-[12px] text-[#546174]">
+              <span>{s.label}</span>
+              <InfoTip text={s.tip} align={s.align} />
+            </div>
             <div className={`mt-2 font-mono text-[24px] font-medium tabular-nums ${s.color}`}>{s.value}</div>
+            <span aria-hidden="true" className="cm-report-kpi-track">
+              <span className={`cm-report-kpi-bar ${s.bar}`} />
+            </span>
           </div>
         ))}
       </div>)}

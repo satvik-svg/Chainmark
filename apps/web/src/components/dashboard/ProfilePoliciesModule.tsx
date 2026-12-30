@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X, FileText, Upload, Download } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { ProfileSkeleton, Skeleton } from "@/components/ui/Skeleton";
@@ -31,6 +31,22 @@ const DOMAIN_NAMES: Record<string, string> = {
   XB: "Ethics & Supply",
   XC: "Public Sector",
 };
+
+const DOC_CATEGORY_LABELS: Record<string, string> = {
+  iso27001: "ISO 27001",
+  soc2: "SOC 2",
+  pentest: "Pen test",
+  policy: "Security policy",
+  insurance: "Cyber insurance",
+  other: "Other",
+};
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function isControlAnswered(c: any, ans: any): boolean {
   if (!ans) return false;
@@ -74,6 +90,56 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
   const [profileError, setProfileError] = useState("");
   const [saveError, setSaveError] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
+
+  // Vendor-owned evidence documents (shared read-only with all approved clients)
+  const [vendorDocs, setVendorDocs] = useState<any[]>([]);
+  const [docsLoading, setDocsLoading] = useState(true);
+  const [docsOpen, setDocsOpen] = useState(false);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [docCategory, setDocCategory] = useState("iso27001");
+  const [docExpiry, setDocExpiry] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setDocsLoading(true);
+    apiFetch("/api/v1/documents")
+      .then((res) => {
+        if (active) setVendorDocs(res.documents || []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setDocsLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  async function uploadVendorDoc(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!selectedFile || uploadingDoc || readOnly) return;
+    setUploadingDoc(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", selectedFile);
+      fd.append("doc_category", docCategory);
+      if (docExpiry) fd.append("expires_at", docExpiry);
+      await apiFetch("/api/v1/documents/upload", {
+        method: "POST",
+        body: fd,
+      });
+      setSelectedFile(null);
+      setDocExpiry("");
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      const res = await apiFetch("/api/v1/documents");
+      setVendorDocs(res.documents || []);
+      onNotify("Evidence uploaded and shared read-only with approved clients");
+    } catch (err: any) {
+      onNotify(err.message || "Could not upload document");
+    } finally {
+      setUploadingDoc(false);
+    }
+  }
 
   useEffect(() => {
     let current = true;
@@ -313,16 +379,153 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setScopingOpen((v) => !v)}
-          className={BTN_SECONDARY}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
-          <span>Scoping ({activeScopingCount}/{fw.scoping_questions?.length || 0} active)</span>
-          {scopingOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDocsOpen((v) => !v)}
+            className={BTN_SECONDARY}
+          >
+            <FileText className="h-3.5 w-3.5" strokeWidth={1.6} />
+            <span>Evidence docs ({vendorDocs.length})</span>
+            {docsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setScopingOpen((v) => !v)}
+            className={BTN_SECONDARY}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
+            <span>Scoping ({activeScopingCount}/{fw.scoping_questions?.length || 0} active)</span>
+            {scopingOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+          </button>
+        </div>
       </div>
+
+      {/* Collapsible Vendor Evidence Documents Panel */}
+      {docsOpen && (
+        <section className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-[15px] font-semibold text-[#172235]">Evidence documents</h2>
+                <InfoTip
+                  align="left"
+                  text="Upload certificates like ISO 27001, SOC 2, or pen test reports once. Approved clients can view and download them automatically."
+                />
+              </div>
+              <p className="mt-0.5 text-[13px] text-[#546174]">
+                Shared read-only with all your approved clients.
+              </p>
+            </div>
+            <span className="font-mono text-[12px] text-[#546174]">
+              {vendorDocs.length} {vendorDocs.length === 1 ? "file" : "files"}
+            </span>
+          </div>
+
+          {!readOnly && (
+            <form onSubmit={uploadVendorDoc} className="grid gap-3 rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-4 md:grid-cols-12 md:items-end">
+              <div className="md:col-span-3">
+                <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Document type</label>
+                <select
+                  aria-label="Document type"
+                  value={docCategory}
+                  onChange={(e) => setDocCategory(e.target.value)}
+                  className={`w-full ${INPUT_CLS}`}
+                >
+                  <option value="iso27001">ISO 27001</option>
+                  <option value="soc2">SOC 2</option>
+                  <option value="pentest">Pen test</option>
+                  <option value="policy">Security policy</option>
+                  <option value="insurance">Cyber insurance</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div className="md:col-span-3">
+                <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Expiry date (optional)</label>
+                <input
+                  type="date"
+                  aria-label="Document expiry date"
+                  value={docExpiry}
+                  onChange={(e) => setDocExpiry(e.target.value)}
+                  className={`w-full ${INPUT_CLS}`}
+                />
+              </div>
+              <div className="md:col-span-4">
+                <label className="mb-1 block text-[12px] font-medium text-[#39475C]">File (PDF, TXT, CSV, DOCX)</label>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.txt,.md,.csv,.docx"
+                  onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                  className="block w-full text-[12px] text-[#39475C] file:mr-2.5 file:h-9 file:cursor-pointer file:rounded-[8px] file:border file:border-[#172235]/12 file:bg-[#E1E9F7] file:px-3 file:text-[12px] file:font-medium file:text-[#172235]"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <button
+                  type="submit"
+                  disabled={!selectedFile || uploadingDoc}
+                  className={`w-full ${BTN_PRIMARY}`}
+                >
+                  <Upload className="h-3.5 w-3.5" strokeWidth={1.6} />
+                  {uploadingDoc ? "Uploading..." : "Upload"}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {docsLoading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-12 w-full rounded-[10px]" />
+              <Skeleton className="h-12 w-full rounded-[10px]" />
+            </div>
+          ) : vendorDocs.length === 0 ? (
+            <div className="rounded-[10px] border border-dashed border-[#172235]/15 bg-[#FFFFFF] px-4 py-6 text-center text-[13px] text-[#546174]">
+              No evidence documents uploaded yet. Upload your ISO 27001, SOC 2, or policy PDFs so approved clients can verify your controls without emailing you.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#172235]/8 overflow-hidden rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF]">
+              {vendorDocs.map((doc) => (
+                <div key={doc.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <FileText className="h-4 w-4 shrink-0 text-[#2456A2]" strokeWidth={1.6} />
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-medium text-[#172235]">{doc.file_name}</div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#546174]">
+                        <span>{DOC_CATEGORY_LABELS[doc.doc_category] || doc.doc_category || "Other"}</span>
+                        <span>·</span>
+                        <span>{formatBytes(doc.size_bytes)}</span>
+                        {doc.expires_at && (
+                          <>
+                            <span>·</span>
+                            <span>Expires {doc.expires_at}</span>
+                          </>
+                        )}
+                        {doc.malware_scan_status && (
+                          <>
+                            <span>·</span>
+                            <span className={doc.malware_scan_status === "clean" ? "text-[#15604D]" : "text-[#B32837]"}>
+                              {doc.malware_scan_status}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <a
+                    href={`/api/v1/documents/${doc.id}/download`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={BTN_SECONDARY}
+                  >
+                    <Download className="h-3.5 w-3.5" strokeWidth={1.6} />
+                    Download
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {!answerSetId && !readOnly ? (
         profileError ? (

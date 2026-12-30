@@ -426,6 +426,27 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 .workspace .readings > div:hover,.directory .metrics > div:hover {
  transform:translateY(-3px); box-shadow:0 10px 20px #1d438810;
 }
+.cm-report-kpi {
+ position:relative; overflow:visible;
+ transition:transform .25s var(--ease-out), box-shadow .25s var(--ease-out), border-color .25s var(--ease-out);
+}
+.cm-report-kpi:hover {
+ transform:translateY(-3px);
+ box-shadow:0 10px 20px #1d438810;
+ border-color:rgba(36, 86, 162, 0.28);
+}
+.cm-report-kpi-track {
+ position:absolute; inset:auto 0 0 0; height:2px;
+ overflow:hidden; border-radius:0 0 12px 12px; pointer-events:none;
+}
+.cm-report-kpi-bar {
+ display:block; width:100%; height:100%;
+ transform:scaleX(0); transform-origin:left;
+ transition:transform .32s var(--ease-out);
+}
+.cm-report-kpi:hover .cm-report-kpi-bar {
+ transform:scaleX(1);
+}
 .directory .metrics strong { margin-top:5px; font-size:29px; letter-spacing:-.04em; }
 .workspace .welcome {
  background:white url(./images/harbour.webp) center bottom/100% auto no-repeat;
@@ -751,6 +772,10 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   .nothing {
     background: #111927;
     border-color: rgba(226, 234, 248, 0.12);
+  }
+  .cm-report-kpi:hover {
+    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.36);
+    border-color: rgba(108, 166, 255, 0.34);
   }
   .workspace main :is(form, div)[class~="bg-[#F1F4F8]"]:not(.welcome) {
     background: #111927;
