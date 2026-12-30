@@ -321,92 +321,168 @@ export function Directory({
         ))}
       </div>
       {tab === "Listing" && (
-        <form className="listing-editor"
+        <form
+          className="listing-editor space-y-6"
           onSubmit={(e) => {
             e.preventDefault();
             const d = Object.fromEntries(new FormData(e.currentTarget));
-            save("listing", { ...d, size: d.size_band }, "Listing saved");
+            save("listing", { ...d, visibility: access, size: d.size_band }, "Listing saved");
           }}
         >
-          <h2>Directory listing</h2>
-          <fieldset disabled={busy || !["owner", "admin"].includes(org.role)}>
+          <div className="border-b border-[#172235]/8 pb-3">
+            <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Directory listing</h2>
+            <p className="mt-0.5 text-[13px] text-[#546174]">What buyers see when they find your company in Discover.</p>
+          </div>
+
+          <fieldset disabled={busy || !["owner", "admin"].includes(org.role)} className="space-y-6">
             <VendorFields listing={listing} />
-            <div className="listing-access">
-              <label>
-                <span className="inline-flex items-center gap-1.5">
-                  Visibility
-                  <InfoTip align="left" text="Private hides your listing. Unlisted shares via link only. Discoverable lists you in the client directory." />
-                </span>
-                <select name="visibility" value={access} onChange={e => setVisibilityChoice(e.target.value)}>
-                  {Object.keys(visibility).map(v => (
-                    <option value={v} key={v}>{v[0].toUpperCase() + v.slice(1)}</option>
-                  ))}
-                </select>
-              </label>
-              <p aria-live="polite">{visibility[access]}</p>
+
+            {/* Structured Visibility Picker */}
+            <div className="space-y-2.5 border-t border-[#172235]/8 pt-5">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#172235]">
+                <span>Visibility</span>
+                <InfoTip align="left" text="Controls who can find your listing in Discover. Your uploaded documents and internal notes always stay private." />
+              </div>
+              <input type="hidden" name="visibility" value={access} />
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                {([
+                  { id: "private", label: "Private", desc: "Hidden from search" },
+                  { id: "unlisted", label: "Unlisted", desc: "Direct link only" },
+                  { id: "listed", label: "Listed", desc: "Visible to buyers" },
+                ] as const).map((opt) => {
+                  const active = access === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setVisibilityChoice(opt.id)}
+                      className={`!block !w-full !justify-self-stretch rounded-[10px] border !p-3.5 text-left transition-colors ${
+                        active
+                          ? "!border-[#2456A2] !bg-[#2456A2]/10"
+                          : "border-[#172235]/12 bg-[#F8F9FB] hover:border-[#2456A2]/40"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-[#172235]">{opt.label}</span>
+                        <span
+                          className={`h-2.5 w-2.5 rounded-full border ${
+                            active ? "border-[#2456A2] bg-[#2456A2]" : "border-[#546174]/40 bg-transparent"
+                          }`}
+                        />
+                      </div>
+                      <div className="mt-1 text-[12px] font-normal text-[#546174]">{opt.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="listing-actions">
-              <p>Manage products and security controls in Security profile.</p>
+
+            {listing?.visibility === "unlisted" && (
+              <label>
+                Direct share link
+                <input
+                  readOnly
+                  value={location.origin + "/dashboard?listing=" + org.id}
+                  onFocus={(e) => e.target.select()}
+                />
+              </label>
+            )}
+
+            <div className="listing-actions border-t border-[#172235]/8 pt-4">
+              <p className="text-[12px] text-[#546174]">Products &amp; security controls are managed in Security profile.</p>
               <button className="primary" type="submit">
-                <Save size={16} aria-hidden="true" />{busy ? "Saving…" : "Save listing"}
+                <Save size={15} aria-hidden="true" />
+                {busy ? "Saving…" : "Save listing"}
               </button>
             </div>
           </fieldset>
-          {listing?.visibility === "unlisted" && (
-            <label>
-              Share with a signed-in client
-              <input
-                readOnly
-                value={location.origin + "/dashboard?listing=" + org.id}
-                onFocus={(e) => e.target.select()}
-              />
-            </label>
+          {!["owner", "admin"].includes(org.role) && (
+            <p className="text-[12px] text-[#546174]">Only organisation owners and admins can publish changes.</p>
           )}
-          {!["owner", "admin"].includes(org.role) && <p>Only owners and admins can publish changes.</p>}
         </form>
       )}
       {tab === "Enquiries" && (
-        <>
-          {!enquiries.length && <p>No enquiries yet.</p>}
-          {enquiries.map((e) => (
-            <form
-              key={e.id}
-              onSubmit={(event) => {
-                event.preventDefault();
-                const d = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
-                save("reply", { id: e.id, ...Object.fromEntries(d) }, "Decision saved");
-              }}
-            >
-              <h2>
-                {e.company} · {e.kind === "access" ? "Security match access" : "Business enquiry"}
-              </h2>
-              <p>{e.message}</p>
-              <b>{e.status}</b>
-              {e.reply && <p>{e.reply}</p>}
-              {supplier && !viewer && e.status === "pending" && (
-                <>
-                  <input aria-label="Reply" placeholder="Reply to client" name="message" maxLength={2000} />
-                  <div className="row">
-                    <button name="status" value="accepted">
-                      {e.kind === "access" ? "Share control outcomes" : "Accept"}
-                    </button>
+        <div className="space-y-4">
+          {!enquiries.length && (
+            <div className="rounded-[14px] border border-dashed border-[#172235]/14 bg-[#F8F9FB] px-6 py-10 text-center">
+              <div className="text-[15px] font-medium text-[#172235]">No enquiries yet</div>
+              <p className="mt-1 text-[13px] text-[#546174]">
+                {supplier
+                  ? "Buyer messages and security access requests will appear here."
+                  : "Enquiries you send to listed vendors will appear here."}
+              </p>
+            </div>
+          )}
+          {enquiries.map((e) => {
+            const statusTone =
+              e.status === "accepted"
+                ? "bg-[#15604D]/14 text-[#15604D]"
+                : e.status === "pending"
+                ? "bg-[#8B5100]/14 text-[#8B5100]"
+                : e.status === "blocked"
+                ? "bg-[#B32837]/14 text-[#B32837]"
+                : "bg-[#172235]/8 text-[#546174]";
+            return (
+              <form
+                key={e.id}
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const d = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
+                  save("reply", { id: e.id, ...Object.fromEntries(d) }, "Decision saved");
+                }}
+                className="rounded-[14px] border border-[#172235]/10 bg-[#FFFFFF] p-5 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#172235]/8 pb-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[15px] font-semibold text-[#172235]">{e.company}</span>
+                    <span className="rounded-full bg-[#2456A2]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#2456A2]">
+                      {e.kind === "access" ? "Security access" : "Business enquiry"}
+                    </span>
+                  </div>
+                  <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium capitalize ${statusTone}`}>
+                    {e.status}
+                  </span>
+                </div>
+
+                <div className="space-y-2.5">
+                  <div className="rounded-[10px] border border-[#172235]/8 bg-[#F8F9FB] px-3.5 py-2.5 text-[13px] leading-[1.5] text-[#172235]">
+                    {e.message}
+                  </div>
+                  {e.reply && (
+                    <div className="rounded-[10px] border border-[#2456A2]/20 bg-[#2456A2]/6 px-3.5 py-2.5 text-[13px] leading-[1.5] text-[#39475C]">
+                      <span className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#2456A2]">Reply</span>
+                      {e.reply}
+                    </div>
+                  )}
+                </div>
+
+                {supplier && !viewer && e.status === "pending" && (
+                  <div className="space-y-2.5 border-t border-[#172235]/8 pt-3">
+                    <input aria-label="Reply" placeholder="Optional note to buyer…" name="message" maxLength={2000} />
+                    <div className="row">
+                      <button className="primary" name="status" value="accepted">
+                        {e.kind === "access" ? "Approve access" : "Accept"}
+                      </button>
+                      <button name="status" value="declined">
+                        Decline
+                      </button>
+                      <button name="status" value="blocked">
+                        Block
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {supplier && !viewer && e.status === "accepted" && e.kind === "access" && (
+                  <div className="border-t border-[#172235]/8 pt-3">
                     <button name="status" value="declined">
-                      Decline
-                    </button>
-                    <button name="status" value="blocked">
-                      Block client
+                      Revoke access
                     </button>
                   </div>
-                </>
-              )}
-              {supplier && !viewer && e.status === "accepted" && e.kind === "access" && (
-                <button name="status" value="declined">
-                  Revoke access
-                </button>
-              )}
-            </form>
-          ))}
-        </>
+                )}
+              </form>
+            );
+          })}
+        </div>
       )}
       {!supplier && tab !== "Enquiries" && (
         <>
