@@ -268,6 +268,21 @@ func RunScheduledScans(ctx context.Context, pool *pgxpool.Pool, limit int) (Sche
 }
 
 func RunDailyReminders(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) error {
+	// Each deadline stage is recorded once, including when a cron run is retried.
+	if _, err := pool.Exec(ctx, `INSERT INTO notifications(membership_id,supplier,destination,title,connection_id,task_id)
+ SELECT m.id,m.org_id=c.supplier_org_id,CASE WHEN rr.due_date<current_date THEN 'overdue' ELSE 'due' END,
+ CASE WHEN rr.due_date<current_date THEN 'Overdue · ' ELSE 'Due soon · ' END||rr.title,c.id,rr.id
+ FROM remediation_requests rr JOIN connections c ON c.id=rr.connection_id
+ JOIN org_memberships m ON m.org_id IN (c.client_org_id,c.supplier_org_id)
+ WHERE c.mode='network_connected' AND rr.status IN ('open','rejected','in_progress') AND rr.due_date<=current_date+3
+ ON CONFLICT DO NOTHING`); err != nil {
+		return err
+	}
+	if cfg.ResendAPIKey != "" {
+		if err := sendNotificationDigests(ctx, cfg, pool); err != nil {
+			return err
+		}
+	}
 	// 30-day document expiry reminders
 	rows, err := pool.Query(ctx, `
 		SELECT d.id, d.file_name, d.expires_at, u.email, d.owner_org_id
@@ -325,4 +340,40 @@ func NewAsynqMux(cfg *config.Config, pool *pgxpool.Pool) *asynq.ServeMux {
 		})
 	}
 	return mux
+}
+
+func sendNotificationDigests(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool) error {
+	rows, err := pool.Query(ctx, `SELECT m.id,u.email,max(n.id),count(*) FROM notifications n
+ JOIN org_memberships m ON m.id=n.membership_id JOIN users u ON u.id=m.user_id
+ WHERE m.notification_digest AND u.email_verified_at IS NOT NULL AND n.read_at IS NULL AND n.emailed_at IS NULL
+ GROUP BY m.id,u.email ORDER BY min(n.id) LIMIT 100`)
+	if err != nil {
+		return err
+	}
+	type digest struct {
+		member, email string
+		maxID, count  int64
+	}
+	var pending []digest
+	defer rows.Close()
+	for rows.Next() {
+		var d digest
+		if err := rows.Scan(&d.member, &d.email, &d.maxID, &d.count); err != nil {
+			return err
+		}
+		pending = append(pending, d)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, d := range pending {
+		if err := integrations.SendEmail(ctx, cfg, integrations.EmailPayload{To: d.email, Subject: "Chainmark · Workspace activity", HTML: fmt.Sprintf("<p>You have %d new unread updates. Sign in to Chainmark to review them.</p>", d.count)}); err != nil {
+			slog.Warn("notification digest delivery failed")
+			continue
+		}
+		if _, err := pool.Exec(ctx, `UPDATE notifications SET emailed_at=now() WHERE membership_id=$1 AND id<=$2 AND emailed_at IS NULL`, d.member, d.maxID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

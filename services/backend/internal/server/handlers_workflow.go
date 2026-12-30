@@ -24,11 +24,12 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 
 	// 1. Open Remediations (Client + Supplier side)
 	remRows, _ := s.pool.Query(ctx, `
-		SELECT rr.id, rr.connection_id, so.name, rr.title, rr.priority, rr.status, rr.due_date,
+		SELECT rr.id, rr.connection_id, CASE WHEN c.client_org_id=$1 THEN so.name ELSE client.name END, rr.title, rr.priority, rr.status, rr.due_date,
 		       CASE WHEN c.client_org_id = $1 THEN 'client' ELSE 'supplier' END AS perspective
 		FROM remediation_requests rr
 		JOIN connections c ON c.id = rr.connection_id
 		JOIN organisations so ON so.id = c.supplier_org_id
+ JOIN organisations client ON client.id=c.client_org_id
 		WHERE (c.client_org_id = $1 OR c.supplier_org_id = $1) AND rr.status NOT IN ('closed', 'verified')
 		ORDER BY rr.due_date NULLS LAST, rr.created_at DESC LIMIT 30
 	`, ac.ActiveOrgID)
@@ -596,6 +597,11 @@ func (s *Server) handleCreateRisk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "name is required")
 		return
 	}
+	submission := r.Header.Get("Idempotency-Key")
+	if submission != "" && !isValidUUID(submission) {
+		writeError(w, 400, "Invalid submission identifier")
+		return
+	}
 	if req.RiskType == "" {
 		req.RiskType = "Cybersecurity"
 	}
@@ -628,10 +634,17 @@ func (s *Server) handleCreateRisk(w http.ResponseWriter, r *http.Request) {
 	var id string
 	var score int
 	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO risks (client_org_id, connection_id, name, description, risk_type, likelihood, impact, owner_user_id, opened_by)
-		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, NULLIF($8, '')::uuid, NULLIF($8, '')::uuid)
-		RETURNING id, risk_score
-	`, ac.ActiveOrgID, req.ConnectionID, req.Name, req.Description, req.RiskType, req.Likelihood, req.Impact, ac.UserID).Scan(&id, &score)
+		INSERT INTO risks (client_org_id, connection_id, name, description, risk_type, likelihood, impact, owner_user_id, opened_by, submission_id)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, NULLIF($8, '')::uuid, NULLIF($8, '')::uuid,NULLIF($9,'')::uuid) ON CONFLICT(client_org_id,opened_by,submission_id) DO NOTHING
+ RETURNING id, risk_score
+	`, ac.ActiveOrgID, req.ConnectionID, req.Name, req.Description, req.RiskType, req.Likelihood, req.Impact, ac.UserID, submission).Scan(&id, &score)
+	if errors.Is(err, pgx.ErrNoRows) && submission != "" {
+		err = s.pool.QueryRow(r.Context(), `SELECT id,risk_score FROM risks WHERE client_org_id=$1 AND opened_by=$2 AND submission_id=$3`, ac.ActiveOrgID, ac.UserID, submission).Scan(&id, &score)
+		if err == nil {
+			writeJSON(w, 200, map[string]any{"id": id, "risk_score": score})
+			return
+		}
+	}
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return

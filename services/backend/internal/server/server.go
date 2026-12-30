@@ -96,7 +96,7 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   origins,
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token"},
+		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "Idempotency-Key"},
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
@@ -151,6 +151,8 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/org/users", s.handleListOrgUsers)
 			r.Post("/org/users/invite", s.handleInviteOrgUser)
 			r.Patch("/org/users/{id}/role", s.handleUpdateOrgUserRole)
+			r.Get("/notifications", s.notifications)
+			r.Post("/notifications", s.notifications)
 			r.Get("/directory", s.directory)
 			r.Post("/directory/{action}", s.updateDirectory)
 			r.Get("/orgs/search", s.handleSearchNetworkOrgs)
@@ -374,7 +376,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		}
 
 		// Enforce Viewer read-only role across all mutating endpoints
-		viewerAllowedPost := r.URL.Path == "/api/v1/auth/switch-org" ||
+		viewerAllowedPost := r.URL.Path == "/api/v1/notifications" || r.URL.Path == "/api/v1/auth/switch-org" ||
 			r.URL.Path == "/api/v1/orgs" ||
 			r.URL.Path == "/api/v1/insights/query" ||
 			r.URL.Path == "/api/v1/auth/email/resend-verification" ||

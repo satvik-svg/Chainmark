@@ -22,13 +22,33 @@ import (
 
 func (s *Server) handleListOwnCriticalSuppliers(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	targetOrg := ac.ActiveOrgID
+	if qOrg := strings.TrimSpace(r.URL.Query().Get("org_id")); qOrg != "" && qOrg != ac.ActiveOrgID {
+		if !isValidUUID(qOrg) {
+			writeError(w, http.StatusBadRequest, "invalid org_id")
+			return
+		}
+		var allowed bool
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(
+				SELECT 1 FROM organisations WHERE id = $1 AND private_owner_org_id = $2
+				UNION ALL
+				SELECT 1 FROM connections WHERE client_org_id = $2 AND supplier_org_id = $1 AND mode IN ('private_only', 'network_connected', 'network_invited')
+			)
+		`, qOrg, ac.ActiveOrgID).Scan(&allowed)
+		if !allowed {
+			writeError(w, http.StatusForbidden, "not authorised to view dependencies for that organisation")
+			return
+		}
+		targetOrg = qOrg
+	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT e.id, e.supplier_org_id, o.name, COALESCE(o.primary_domain, ''), e.service_description, e.criticality, e.created_at
 		FROM critical_supplier_edges e
 		JOIN organisations o ON o.id = e.supplier_org_id
 		WHERE e.org_id = $1
 		ORDER BY e.created_at DESC
-	`, ac.ActiveOrgID)
+	`, targetOrg)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
@@ -67,9 +87,11 @@ func (s *Server) handleAddOwnCriticalSupplier(w http.ResponseWriter, r *http.Req
 		// Allow declaring sub-suppliers on behalf of a private vendor owned by the client
 		var ok bool
 		_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM organisations WHERE id = $1 AND (id = $2 OR private_owner_org_id = $2))`, req.OrgID, ac.ActiveOrgID).Scan(&ok)
-		if ok {
-			ownerOrg = req.OrgID
+		if !ok {
+			writeError(w, http.StatusForbidden, "Only the vendor can declare its own dependencies unless this is your private record")
+			return
 		}
+		ownerOrg = req.OrgID
 	}
 	if req.Criticality == "" {
 		req.Criticality = "high"
