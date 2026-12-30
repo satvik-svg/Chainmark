@@ -94,3 +94,52 @@ func TestSessionReportsOrgAndEmailVerification(t *testing.T) {
 		t.Errorf("organisation-less session = %v / %v", user, org)
 	}
 }
+
+func TestPolicyListCarriesEachPolicysOwnRules(t *testing.T) {
+	env := setupTestEnv(t)
+	var strict, light string
+	if err := env.pool.QueryRow(env.ctx, `SELECT id FROM controls WHERE code = 'D.3'`).Scan(&strict); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.pool.QueryRow(env.ctx, `SELECT id FROM controls WHERE code = 'A.1'`).Scan(&light); err != nil {
+		t.Fatal(err)
+	}
+	for name, rules := range map[string][]map[string]any{
+		"With rules": {
+			{"control_id": strict, "is_required": true, "threshold": map[string]any{"max_value": 5}, "severity": "critical"},
+			{"control_id": light, "is_required": false, "threshold": map[string]any{}, "severity": "low"},
+		},
+		"Without rules": {},
+	} {
+		if code, res := env.doJSON(http.MethodPost, "/api/v1/policies", env.buyerTok, map[string]any{"name": name, "rules": rules}); code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", name, code, res)
+		}
+	}
+
+	code, res := env.doJSON(http.MethodGet, "/api/v1/policies", env.buyerTok, nil)
+	if code != http.StatusOK {
+		t.Fatalf("list: %d %v", code, res)
+	}
+	seen := map[string]map[string]any{}
+	for _, p := range res["policies"].([]any) {
+		policy := p.(map[string]any)
+		seen[policy["name"].(string)] = policy
+	}
+	if rules, ok := seen["Without rules"]["rules"].([]any); !ok || len(rules) != 0 {
+		t.Errorf("a policy without rules must list an empty array, got %v", seen["Without rules"]["rules"])
+	}
+	if got := seen["With rules"]["rule_count"]; got != 2.0 {
+		t.Errorf("rule_count = %v, want 2", got)
+	}
+	byControl := map[string]map[string]any{}
+	for _, r := range seen["With rules"]["rules"].([]any) {
+		rule := r.(map[string]any)
+		byControl[rule["control_id"].(string)] = rule
+	}
+	if r := byControl[strict]; r == nil || r["is_required"] != true || r["severity"] != "critical" || r["threshold"].(map[string]any)["max_value"] != 5.0 {
+		t.Errorf("strict rule = %v", r)
+	}
+	if r := byControl[light]; r == nil || r["is_required"] != false || r["severity"] != "low" {
+		t.Errorf("optional rule = %v", r)
+	}
+}

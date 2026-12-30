@@ -415,7 +415,10 @@ func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT p.id, p.name, p.description, p.is_default, p.created_at,
 		       (SELECT count(*) FROM policy_rules pr WHERE pr.policy_id = p.id) AS rule_count,
-		       (SELECT count(*) FROM connections c WHERE c.policy_id = p.id) AS vendor_count
+		       (SELECT count(*) FROM connections c WHERE c.policy_id = p.id) AS vendor_count,
+		       COALESCE((SELECT jsonb_agg(jsonb_build_object('control_id', pr.control_id, 'is_required', pr.is_required,
+		                                                     'threshold', pr.threshold_json, 'severity', pr.severity))
+		                 FROM policy_rules pr WHERE pr.policy_id = p.id), '[]'::jsonb) AS rules
 		FROM policies p WHERE p.client_org_id = $1 ORDER BY p.is_default DESC, p.created_at DESC
 	`, ac.ActiveOrgID)
 	if err != nil {
@@ -429,23 +432,8 @@ func (s *Server) handleListPolicies(w http.ResponseWriter, r *http.Request) {
 		var def bool
 		var ts time.Time
 		var rc, vc int
-		if rows.Scan(&id, &name, &desc, &def, &ts, &rc, &vc) == nil {
-			// Load rules
-			rRows, _ := s.pool.Query(r.Context(), `SELECT control_id, is_required, threshold_json, severity FROM policy_rules WHERE policy_id = $1`, id)
-			rules := []map[string]any{}
-			if rRows != nil {
-				for rRows.Next() {
-					var cid, sev string
-					var req bool
-					var thrRaw []byte
-					if rRows.Scan(&cid, &req, &thrRaw, &sev) == nil {
-						var thr map[string]any
-						_ = json.Unmarshal(thrRaw, &thr)
-						rules = append(rules, map[string]any{"control_id": cid, "is_required": req, "threshold": thr, "severity": sev})
-					}
-				}
-				rRows.Close()
-			}
+		var rules json.RawMessage
+		if rows.Scan(&id, &name, &desc, &def, &ts, &rc, &vc, &rules) == nil {
 			out = append(out, map[string]any{
 				"id": id, "name": name, "description": desc, "is_default": def,
 				"rule_count": rc, "vendor_count": vc, "rules": rules, "created_at": ts,

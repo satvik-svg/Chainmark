@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
-import { CardsGridSkeleton, ProfileSkeleton, Skeleton } from "@/components/ui/Skeleton";
+import { ProfileSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
@@ -610,104 +610,6 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
               </div>
             </form>
           </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function PoliciesModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
-  const [policies, setPolicies] = useState<any[]>([]);
-  const [controls, setControls] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [optional,setOptional]=useState<string[]>([]);
- const [patchSLA, setPatchSLA] = useState(7);
-  const [rtoHours, setRtoHours] = useState(12);
-
-  async function load() {
-    try {
-      const [pRes, fRes] = await Promise.all([apiFetch("/api/v1/policies"), apiFetch("/api/v1/framework/active")]);
-      setPolicies(pRes.policies || []);
-      setControls(fRes.controls || []);
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => { load().catch(() => {}); }, []);
-
-  async function createPolicy(e: React.FormEvent) {
-    e.preventDefault();
-    if (!name.trim()) return;
-    if (patchSLA < 1 || patchSLA > 3650 || rtoHours < 1 || rtoHours > 3650) {
-      onNotify("Thresholds must be between 1 and 3650");
-      return;
-    }
-    try {
-      const rules = controls.map((c) => {
-        const threshold: Record<string, any> = {};
-        if (c.code === "D.3") threshold.max_value = patchSLA;
-        if (c.code === "H.2") threshold.max_value = rtoHours;
-        return { control_id: c.id, is_required: !optional.includes(c.id), threshold, severity: c.code.startsWith("F") || c.code === "D.1" ? "critical" : "medium" };
-      });
-      await apiFetch("/api/v1/policies", { method: "POST", body: JSON.stringify({ name, description, rules }) });
-      setName("");
-      setDescription("");
-      onNotify("Policy created");
-      await load();
-    } catch (err: any) {
-      onNotify(err.message || "Failed to create policy");
-    }
-  }
-
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Client policies</h1>
-        <p className="mt-1 text-[14px] text-[#546174]">
-          Apply different pass/fail thresholds per vendor tier over the same standardized supplier profile
-        </p>
-      </div>
-
-      {!viewer && (
-      <form onSubmit={createPolicy} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-        <div className="text-[15px] font-medium text-[#172235]">Create policy tier</div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Policy name (e.g. Tier 1 Banking)" className={INPUT_CLS} />
-          <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className={INPUT_CLS} />
-          <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
-            <span>Max patch SLA (d)</span>
-            <input type="number" min={1} max={3650} value={patchSLA} onChange={(e) => setPatchSLA(Number(e.target.value))} className="w-16 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
-          </label>
-          <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
-            <span>Max RTO (h)</span>
-            <input type="number" min={1} max={3650} value={rtoHours} onChange={(e) => setRtoHours(Number(e.target.value))} className="w-16 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
-          </label>
-        </div>
-        <details><summary className="cursor-pointer">Required controls ({controls.length-optional.length})</summary>
-<div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">{controls.map(c=><label key={c.id}><input type="checkbox" checked={!optional.includes(c.id)} onChange={e=>setOptional(e.target.checked?optional.filter(id=>id!==c.id):[...optional,c.id])}/> {c.code} · {c.title}</label>)}</div></details>
-<button type="submit" disabled={optional.length===controls.length} className={BTN_PRIMARY}>Create policy</button>
-      </form>
-      )}
-
-      {loading ? (
-        <CardsGridSkeleton count={4} cols="md:grid-cols-2" />
-      ) : (
-        <div className="grid gap-4 md:grid-cols-2">
-          {policies.map((p) => (
-            <div key={p.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
-              <div className="flex items-center justify-between">
-                <span className="text-[15px] font-medium text-[#172235]">{p.name}</span>
-                {p.is_default && <span className="font-mono text-[12px] text-[#2456A2]">Default</span>}
-              </div>
-              <p className="mt-1 text-[13px] text-[#39475C]">{p.description}</p>
-              <div className="mt-4 flex gap-5 font-mono text-[12px] text-[#546174]">
-                <span>{p.rule_count} rules</span>
-                <span>{p.vendor_count} vendors</span>
-              </div>
-            </div>
-          ))}
         </div>
       )}
     </div>

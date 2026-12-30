@@ -49,13 +49,14 @@ import type { VendorDetailTab, VendorTarget } from "@/components/dashboard/Vendo
 const loadDirectory = () => import("@/components/dashboard/Directory");
 const loadVendors = () => import("@/components/dashboard/VendorsModule");
 const loadProfile = () => import("@/components/dashboard/ProfilePoliciesModule");
+const loadPolicies = () => import("@/components/dashboard/PoliciesModule");
 const loadRisks = () => import("@/components/dashboard/RisksNetworkThreatsModule");
 const loadCommunities = () => import("@/components/dashboard/CommunitiesInsightsSettingsModule");
 
 const Directory = dynamic(() => loadDirectory().then((m) => m.Directory), { loading: () => <DirectorySkeleton /> });
 const VendorsModule = dynamic(() => loadVendors().then((m) => m.VendorsModule), { loading: () => <TableRowsSkeleton /> });
 const MyProfileModule = dynamic(() => loadProfile().then((m) => m.MyProfileModule), { loading: () => <ProfileSkeleton /> });
-const PoliciesModule = dynamic(() => loadProfile().then((m) => m.PoliciesModule), { loading: () => <CardsGridSkeleton /> });
+const PoliciesModule = dynamic(() => loadPolicies().then((m) => m.PoliciesModule), { loading: () => <TableRowsSkeleton rows={4} cols={3} /> });
 const RiskRegisterModule = dynamic(() => loadRisks().then((m) => m.RiskRegisterModule), { loading: () => <TableRowsSkeleton /> });
 const SupplyChainMapModule = dynamic(() => loadRisks().then((m) => m.SupplyChainMapModule), { loading: () => <SupplyMapSkeleton /> });
 const EmergingThreatsModule = dynamic(() => loadRisks().then((m) => m.EmergingThreatsModule), { loading: () => <CardsGridSkeleton /> });
@@ -65,7 +66,7 @@ const SettingsIntegrationsModule = dynamic(() => loadCommunities().then((m) => m
 
 function preloadSections() {
   // A failed preload is retried when the section is opened.
-  for (const load of [loadVendors, loadDirectory, loadProfile, loadRisks, loadCommunities]) load().catch(() => {});
+  for (const load of [loadVendors, loadDirectory, loadProfile, loadPolicies, loadRisks, loadCommunities]) load().catch(() => {});
 }
 
 type OrgNode = { org: any; children: OrgNode[] };

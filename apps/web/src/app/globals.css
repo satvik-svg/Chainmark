@@ -391,7 +391,7 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 .workspace thead { background:#eaf1fc; }
 .workspace th { font-weight:650; color:#364963; }
 .workspace main :is(button,input,select,textarea) { transition:box-shadow .2s,background-color .2s; }
-.workspace main button:enabled:hover { box-shadow:0 3px 8px #122b5017; }
+.workspace main button:not(.flat):enabled:hover { box-shadow:0 3px 8px #122b5017; }
 .directory > .row { border-bottom:1px solid #ccd8e9; gap:20px; }
 .directory > .row button { padding:10px 0; background:transparent; border:0; border-bottom:3px solid transparent; border-radius:0; }
 .directory > .row button[aria-pressed=true],.directory > .row button:hover { background:none; box-shadow:none!important; color:#154fc1; border-color:currentColor; }
