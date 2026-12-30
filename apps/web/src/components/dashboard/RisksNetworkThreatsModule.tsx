@@ -366,19 +366,28 @@ export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: bo
 export function EmergingThreatsModule({
   supplier = false,
   viewer = false,
+  isPlatformAdmin = false,
   activityTick = 0,
   onNotify,
 }: {
   supplier?: boolean;
   viewer?: boolean;
+  isPlatformAdmin?: boolean;
   activityTick?: number;
   onNotify: (m: string) => void;
 }) {
   const [threats, setThreats] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [publishing, setPublishing] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<any>(null);
-  const [form, setForm] = useState({ title: "", cve: "", severity: "critical", description: "" });
+  const [form, setForm] = useState({
+    title: "",
+    cve: "",
+    severity: "critical",
+    description: "",
+    scope: isPlatformAdmin ? "global" : "private",
+  });
 
   async function load() {
     try {
@@ -404,13 +413,27 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
 
   async function publish(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch("/api/v1/threats", {
-      method: "POST",
-      body: JSON.stringify({ title: form.title, cve_ids: form.cve ? [form.cve] : [], severity: form.severity, description: form.description }),
-    });
-    setForm({ title: "", cve: "", severity: "critical", description: "" });
-    onNotify("Threat alert published");
-    await load();
+    setPublishing(true);
+    try {
+      const scope = isPlatformAdmin ? form.scope : "private";
+      await apiFetch("/api/v1/threats", {
+        method: "POST",
+        body: JSON.stringify({
+          title: form.title,
+          cve_ids: form.cve ? [form.cve] : [],
+          severity: form.severity,
+          description: form.description,
+          scope,
+        }),
+      });
+      setForm({ title: "", cve: "", severity: "critical", description: "", scope });
+      onNotify(scope === "global" ? "Global network advisory published" : "Custom incident check sent to connected vendors");
+      await load();
+    } catch (err: any) {
+      onNotify(err.message || "Failed to publish alert");
+    } finally {
+      setPublishing(false);
+    }
   }
 
   async function respond(threatId: string, status: string) {
@@ -434,19 +457,54 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
         </p>
       </div>
 
-      {!supplier && !viewer && (
+      {(!supplier && !viewer) || isPlatformAdmin ? (
       <form onSubmit={publish} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
-        <div className="text-[15px] font-medium text-[#172235]">Publish supply-chain threat alert</div>
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-[15px] font-medium text-[#172235]">
+              {isPlatformAdmin && form.scope === "global" ? "Publish global network advisory" : "Send custom incident check"}
+            </div>
+            <p className="mt-0.5 text-[12px] text-[#546174]">
+              {isPlatformAdmin && form.scope === "global"
+                ? "Platform admin advisory visible across the network. Vendors answer once and all connected clients see their status."
+                : "Private to your connected vendors only (max 5 per hour). Global CVE advisories are published by Chainmark admins."}
+            </p>
+          </div>
+          {isPlatformAdmin && (
+            <div className="inline-flex rounded-[8px] border border-[#172235]/12 bg-[#FFFFFF] p-0.5 text-[12px]">
+              <button
+                type="button"
+                onClick={() => setForm((f) => ({ ...f, scope: "global" }))}
+                className={`rounded-[6px] px-2.5 py-1 font-medium ${form.scope === "global" ? "bg-[#172235] text-white" : "text-[#39475C]"}`}
+              >
+                Global advisory
+              </button>
+              <button
+                type="button"
+                onClick={() => setForm((f) => ({ ...f, scope: "private" }))}
+                className={`rounded-[6px] px-2.5 py-1 font-medium ${form.scope === "private" ? "bg-[#172235] text-white" : "text-[#39475C]"}`}
+              >
+                Private check
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="grid gap-3 sm:grid-cols-4">
           <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Incident title (e.g. Critical OpenSSL zero-day)" className={`sm:col-span-2 ${INPUT_CLS}`} />
-          <input value={form.cve} onChange={(e) => setForm({ ...form, cve: e.target.value })} placeholder="CVE ID (e.g. CVE-2026-9999)" className={`font-mono ${INPUT_CLS}`} />
+          <input value={form.cve} onChange={(e) => setForm({ ...form, cve: e.target.value })} placeholder="CVE ID (optional)" className={`font-mono ${INPUT_CLS}`} />
+          <select value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })} className={INPUT_CLS}>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
         </div>
         <textarea required rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Scope and vendor impact question" className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
-        <button type="submit" className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#B32837]/40 bg-[#B32837]/15 px-4 text-[13px] font-medium text-[#9E2230] hover:bg-[#B32837]/25">
-          Publish alert
+        <button disabled={publishing} type="submit" className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#B32837]/40 bg-[#B32837]/15 px-4 text-[13px] font-medium text-[#9E2230] hover:bg-[#B32837]/25 disabled:opacity-50">
+          {publishing ? "Sending…" : isPlatformAdmin && form.scope === "global" ? "Publish global advisory" : "Send to connected vendors"}
         </button>
       </form>
-      )}
+      ) : null}
 
       <div className="space-y-4">
         {loading && threats.length === 0 && (
@@ -469,21 +527,26 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
           <div key={t.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <StatusIndicator status={t.severity} mono />
                   <span className="text-[15px] font-medium text-[#172235]">{t.title}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${t.is_global ? "bg-[#2456A2]/12 text-[#2456A2]" : "border border-[#172235]/12 bg-[#FFFFFF] text-[#546174]"}`}>
+                    {t.is_global ? "Global advisory" : t.is_publisher ? "Private check" : `Private · ${t.publisher_name || "Client"}`}
+                  </span>
                   {(t.cve_ids || []).map((c: string) => (
                     <span key={c} className="font-mono text-[12px] text-[#546174]">{c}</span>
                   ))}
                 </div>
                 <p className="mt-1.5 text-[13px] text-[#39475C]">{t.description}</p>
               </div>
-              {t.is_publisher&&<button onClick={() => {setMetrics(null);setSelected(selected===t.id?null:t.id)}} className="h-8 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] font-medium text-[#172235]">
-                Blast radius ({t.responded_count}/{t.total_vendors})
-              </button>}
+              {!supplier && (t.is_publisher || t.is_global) && (
+                <button onClick={() => {setMetrics(null);setSelected(selected===t.id?null:t.id)}} className="h-8 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] font-medium text-[#172235]">
+                  Blast radius ({t.responded_count}/{t.total_vendors})
+                </button>
+              )}
             </div>
 
-            {!t.is_publisher ? (
+            {!t.is_publisher && !viewer ? (
               <div className="flex flex-wrap items-center gap-2 border-t border-[#172235]/6 pt-3 text-[12px]">
                 <span className="text-[#546174]">Your status:</span>
                 {["not_affected", "investigating", "affected", "fixed"].map((st) => (
@@ -502,11 +565,11 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
                   </button>
                 ))}
               </div>
-            ) : (
+            ) : t.is_publisher ? (
               <div className="border-t border-[#172235]/6 pt-3 text-[12px] text-[#546174]">
-                Published by your organisation · Click <span className="text-[#172235]">Blast radius</span> to view vendor responses.
+                Sent privately to your connected vendors · Click <span className="text-[#172235]">Blast radius</span> to view responses.
               </div>
-            )}
+            ) : null}
 
             {selected === t.id && metrics && (
               <div className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-4 space-y-3 text-[12px]">

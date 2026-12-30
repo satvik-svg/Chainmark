@@ -449,12 +449,15 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 	// threats created by this org, threats from a federated parent, or threats from a connected client.
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT t.id, t.title, t.cve_ids, t.severity, t.description, t.published_at,
+		       (t.created_by_org_id IS NULL) AS is_global,
+		       COALESCE(po.name, 'Chainmark Security') AS publisher_name,
 		       COALESCE(t.created_by_org_id::text, '') = $1 AS is_publisher,
 		       COALESCE(mr.status, 'unanswered') AS my_status,
 		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.mode IN ('network_connected','private_only') AND c.client_org_id = $1 AND r2.status = 'affected') AS affected_count,
 		       (SELECT count(DISTINCT r2.supplier_org_id) FROM emerging_threat_responses r2 JOIN connections c ON c.supplier_org_id = r2.supplier_org_id WHERE r2.threat_id = t.id AND c.mode IN ('network_connected','private_only') AND c.client_org_id = $1) AS responded_count,
 		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1 AND c.mode IN ('network_connected','private_only')) AS total_vendors
 		FROM emerging_threats t
+		LEFT JOIN organisations po ON po.id = t.created_by_org_id
 		LEFT JOIN emerging_threat_responses mr ON mr.threat_id = t.id AND mr.supplier_org_id = $1
 		WHERE t.created_by_org_id IS NULL
 		   OR t.created_by_org_id = $1
@@ -475,21 +478,28 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, title, sev, desc, mySt string
+		var id, title, sev, desc, publisherName, mySt string
 		var cves []string
 		var ts time.Time
-		var isPublisher bool
+		var isGlobal, isPublisher bool
 		var aff, resp, tot int
-		if rows.Scan(&id, &title, &cves, &sev, &desc, &ts, &isPublisher, &mySt, &aff, &resp, &tot) == nil {
+		if rows.Scan(&id, &title, &cves, &sev, &desc, &ts, &isGlobal, &publisherName, &isPublisher, &mySt, &aff, &resp, &tot) == nil {
+			scope := "private"
+			if isGlobal {
+				scope = "global"
+			}
 			out = append(out, map[string]any{
 				"id": id, "title": title, "cve_ids": cves, "severity": sev, "description": desc,
-				"published_at": ts, "is_publisher": isPublisher, "my_status": mySt, "affected_count": aff,
+				"published_at": ts, "is_global": isGlobal, "scope": scope, "publisher_name": publisherName,
+				"is_publisher": isPublisher, "my_status": mySt, "affected_count": aff,
 				"responded_count": resp, "total_vendors": tot, "unanswered_count": max(0, tot-resp),
 			})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"threats": out})
 }
+
+const maxPrivateThreatsPerHour = 5
 
 func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
@@ -498,8 +508,9 @@ func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 		CVEIDs      []string `json:"cve_ids"`
 		Severity    string   `json:"severity"`
 		Description string   `json:"description"`
+		Scope       string   `json:"scope"` // "global" (platform admin only) or "private" (connected vendors only)
 	}
-	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Description) == "" {
 		writeError(w, http.StatusBadRequest, "title and description are required")
 		return
 	}
@@ -513,17 +524,49 @@ func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid severity")
 		return
 	}
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		scope = "private"
+	}
+	if scope != "global" && scope != "private" {
+		writeError(w, http.StatusBadRequest, "scope must be global or private")
+		return
+	}
+
+	var createdByOrgID any
+	if scope == "global" {
+		if !ac.IsPlatformAdmin {
+			writeError(w, http.StatusForbidden, "only platform admins can publish global network threat advisories")
+			return
+		}
+		createdByOrgID = nil
+	} else {
+		if ac.OrgRole != "owner" && ac.OrgRole != "admin" && ac.OrgRole != "analyst" {
+			writeError(w, http.StatusForbidden, "only organisation admins or analysts can send custom incident checks")
+			return
+		}
+		var recentCount int
+		if err := s.pool.QueryRow(r.Context(), `
+			SELECT count(*) FROM emerging_threats
+			WHERE created_by_org_id = $1 AND published_at > NOW() - INTERVAL '1 hour'
+		`, ac.ActiveOrgID).Scan(&recentCount); err == nil && recentCount >= maxPrivateThreatsPerHour {
+			writeError(w, http.StatusTooManyRequests, "rate limit reached: maximum 5 custom incident checks per hour per organisation")
+			return
+		}
+		createdByOrgID = ac.ActiveOrgID
+	}
+
 	var id string
 	err := s.pool.QueryRow(r.Context(), `
 		INSERT INTO emerging_threats (created_by_org_id, title, cve_ids, severity, description)
 		VALUES ($1, $2, $3, $4, $5) RETURNING id
-	`, ac.ActiveOrgID, req.Title, req.CVEIDs, req.Severity, req.Description).Scan(&id)
+	`, createdByOrgID, strings.TrimSpace(req.Title), req.CVEIDs, req.Severity, strings.TrimSpace(req.Description)).Scan(&id)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
-	s.auditLog(r, "threat.published", "emerging_threat", id, req)
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+	s.auditLog(r, "threat.published", "emerging_threat", id, map[string]any{"title": req.Title, "severity": req.Severity, "scope": scope})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "scope": scope})
 }
 
 func (s *Server) handleGetThreatMetrics(w http.ResponseWriter, r *http.Request) {

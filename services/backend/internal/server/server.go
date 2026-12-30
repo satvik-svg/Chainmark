@@ -40,16 +40,17 @@ type Server struct {
 type authCtxKey struct{}
 
 type AuthContext struct {
-	UserID      string
-	Email       string
-	FullName    string
-	ActiveOrgID string
-	OrgRole     string
-	SessionID   string
-	MFAEnabled  bool
-	MFAVerified bool
-	ViaAPIKey   bool
-	APIKeyID    string
+	UserID          string
+	Email           string
+	FullName        string
+	ActiveOrgID     string
+	OrgRole         string
+	SessionID       string
+	MFAEnabled      bool
+	MFAVerified     bool
+	ViaAPIKey       bool
+	APIKeyID        string
+	IsPlatformAdmin bool
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool, dispatcher *jobs.Dispatcher) *Server {
@@ -255,6 +256,21 @@ func (s *Server) buildRouter() chi.Router {
 			r.Delete("/webhooks/{id}", s.handleDeleteWebhook)
 			r.Get("/audit-logs", s.handleListAuditLogs)
 			r.Get("/audit-logs/export.csv", s.handleExportAuditLogsCSV)
+
+			// Platform Admin console endpoints
+			r.Route("/admin", func(r chi.Router) {
+				r.Use(s.requirePlatformAdmin)
+				r.Get("/overview", s.handleAdminOverview)
+				r.Get("/orgs", s.handleAdminListOrgs)
+				r.Patch("/orgs/{id}", s.handleAdminUpdateOrg)
+				r.Get("/threats", s.handleAdminListThreats)
+				r.Post("/threats", s.handleAdminPublishGlobalThreat)
+				r.Delete("/threats/{id}", s.handleAdminDeleteThreat)
+				r.Get("/admins", s.handleAdminListAdmins)
+				r.Post("/admins", s.handleAdminCreateOrPromoteAdmin)
+				r.Delete("/admins/{id}", s.handleAdminRevokeAdmin)
+				r.Get("/audit-logs", s.handleAdminAuditLogs)
+			})
 		})
 	})
 
@@ -336,18 +352,20 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 
 		tokenHash := crypto.SHA256Hex(token)
 		var ac AuthContext
+		var dbIsAdmin bool
 		err := s.pool.QueryRow(ctx, `
 			SELECT s.id, u.id, u.email, u.full_name, u.mfa_enabled, s.mfa_verified,
-			       COALESCE(s.active_org_id::text, ''), COALESCE(m.role, 'viewer')
+			       COALESCE(s.active_org_id::text, ''), COALESCE(m.role, 'viewer'), u.is_platform_admin
 			FROM sessions s
 			JOIN users u ON u.id = s.user_id
 			LEFT JOIN org_memberships m ON m.user_id = u.id AND m.org_id = s.active_org_id
 			WHERE s.token_hash = $1 AND s.expires_at > NOW() AND (s.active_org_id IS NULL OR m.user_id IS NOT NULL)
-		`, tokenHash).Scan(&ac.SessionID, &ac.UserID, &ac.Email, &ac.FullName, &ac.MFAEnabled, &ac.MFAVerified, &ac.ActiveOrgID, &ac.OrgRole)
+		`, tokenHash).Scan(&ac.SessionID, &ac.UserID, &ac.Email, &ac.FullName, &ac.MFAEnabled, &ac.MFAVerified, &ac.ActiveOrgID, &ac.OrgRole, &dbIsAdmin)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, "session expired or invalid")
 			return
 		}
+		ac.IsPlatformAdmin = dbIsAdmin || s.cfg.IsPlatformAdmin(ac.Email)
 
 		// A session that has not passed the second factor may only read its own
 		// state or complete the MFA challenge.
@@ -368,23 +386,25 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			}
 		}
 
-		// Allow org-less users to access session/org-bootstrap endpoints cleanly without 500 UUID errors
+		// Allow org-less users to access session/org-bootstrap endpoints (and platform admins to access /admin/*)
 		orgBootstrapAllowed := r.URL.Path == "/api/v1/auth/session" ||
 			r.URL.Path == "/api/v1/auth/available-orgs" ||
 			r.URL.Path == "/api/v1/auth/switch-org" ||
 			r.URL.Path == "/api/v1/orgs" ||
-			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/")
+			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/") ||
+			(ac.IsPlatformAdmin && strings.HasPrefix(r.URL.Path, "/api/v1/admin/"))
 		if ac.ActiveOrgID == "" && !orgBootstrapAllowed {
 			writeError(w, http.StatusPreconditionRequired, "no active organisation; please create or join an organisation first")
 			return
 		}
 
-		// Enforce Viewer read-only role across all mutating endpoints
+		// Enforce Viewer read-only role across all mutating endpoints (except platform admin routes for platform admins)
 		viewerAllowedPost := r.URL.Path == "/api/v1/notifications" || r.URL.Path == "/api/v1/auth/switch-org" ||
 			r.URL.Path == "/api/v1/orgs" ||
 			r.URL.Path == "/api/v1/insights/query" ||
 			r.URL.Path == "/api/v1/auth/email/resend-verification" ||
-			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/")
+			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/") ||
+			(ac.IsPlatformAdmin && strings.HasPrefix(r.URL.Path, "/api/v1/admin/"))
 		if ac.OrgRole == "viewer" && isMutation && !viewerAllowedPost {
 			writeError(w, http.StatusForbidden, "viewers have read-only access and cannot modify organisation data")
 			return

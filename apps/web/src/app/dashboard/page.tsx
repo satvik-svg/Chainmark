@@ -26,6 +26,7 @@ import {
   PanelLeftOpen,
   ChevronsUpDown,
   Check,
+  Shield,
 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
@@ -843,6 +844,18 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
 
         {/* Pinned Settings + Clean User Profile Footer */}
         <div className={`border-t border-[#172235]/8 ${collapsed ? "p-2.5" : "p-3"} space-y-2`}>
+          {session.user?.is_platform_admin && (
+            <a
+              href="/admin"
+              title={collapsed ? "Platform Admin" : undefined}
+              className={`flex h-9 w-full items-center rounded-[8px] text-[14px] text-[#2456A2] transition-colors duration-150 hover:bg-[#F1F4F8] ${
+                collapsed ? "justify-center px-0" : "gap-2.5 px-2.5"
+              }`}
+            >
+              <Shield className="h-4 w-4 shrink-0" strokeWidth={1.6} />
+              {!collapsed && <span className="font-medium">Platform Admin</span>}
+            </a>
+          )}
           <button
             title={collapsed ? "Settings" : undefined}
             aria-current={nav === "settings" ? "page" : undefined}
@@ -1309,7 +1322,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           {nav === "policies" && <PoliciesModule viewer={viewer} onNotify={notify} />}
           {nav === "risks" && <RiskRegisterModule viewer={viewer} onNotify={notify} />}
           {nav === "network" && <SupplyChainMapModule viewer={viewer} onNotify={notify} />}
-          {nav === "threats" && <EmergingThreatsModule supplier={supplier} viewer={viewer} activityTick={activityTick} onNotify={notify} />}
+          {nav === "threats" && <EmergingThreatsModule supplier={supplier} viewer={viewer} isPlatformAdmin={!!session.user?.is_platform_admin} activityTick={activityTick} onNotify={notify} />}
           {nav === "communities" && <CommunitiesFederatedModule onNotify={notify} />}
           {nav === "insights" && <InsightsAuditModule onNotify={notify} />}
           {nav === "settings" && <SettingsIntegrationsModule viewer={viewer} onNotify={notify} />}

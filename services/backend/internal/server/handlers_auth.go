@@ -293,12 +293,13 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	`, ac.ActiveOrgID, ac.UserID).Scan(&orgName, &orgType, &domain, &aiEnabled, &emailVerified)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
-			"id":             ac.UserID,
-			"email":          ac.Email,
-			"full_name":      ac.FullName,
-			"mfa_enabled":    ac.MFAEnabled,
-			"mfa_verified":   ac.MFAVerified,
-			"email_verified": emailVerified,
+			"id":                ac.UserID,
+			"email":             ac.Email,
+			"full_name":         ac.FullName,
+			"mfa_enabled":       ac.MFAEnabled,
+			"mfa_verified":      ac.MFAVerified,
+			"email_verified":    emailVerified,
+			"is_platform_admin": ac.IsPlatformAdmin,
 		},
 		"mfa_required":           ac.MFAEnabled && !ac.MFAVerified,
 		"email_delivery_enabled": s.cfg.EmailEnabled(),
