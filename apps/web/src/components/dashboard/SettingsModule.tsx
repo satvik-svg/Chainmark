@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Bell,
   ChevronDown,
+  Download,
   GitMerge,
   KeyRound,
   LogIn,
@@ -12,11 +13,13 @@ import {
   ScanText,
   Smartphone,
   Ticket,
+  Upload,
   Users,
   Webhook,
 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, CopyValue, Field, INPUT_CLS, LoadError, PageHeader } from "@/components/ui/Controls";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { SettingsSkeleton } from "@/components/ui/Skeleton";
 
 const SOURCES = {
@@ -773,9 +776,163 @@ function ApiKeysPanel({ keys, role, isViewer, onNotify, reload }: PanelProps & {
   );
 }
 
+type ParsedQuestion = { title: string; question_text: string };
+
+function parseCSVLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === "," && !inQuotes) {
+      out.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+function parseQuestionsFile(fileName: string, text: string): ParsedQuestion[] {
+  const lower = fileName.toLowerCase();
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+
+  if (lower.endsWith(".json") || trimmed.startsWith("[")) {
+    const raw = JSON.parse(trimmed);
+    if (!Array.isArray(raw)) throw new Error("JSON file must be an array of questions");
+    return raw
+      .map((item: any) => {
+        if (typeof item === "string") {
+          const q = item.trim();
+          return { title: q.split(/\s+/).slice(0, 4).join(" "), question_text: q };
+        }
+        const q = String(item?.question_text ?? item?.question ?? item?.text ?? "").trim();
+        const t = String(item?.title ?? item?.short_name ?? item?.name ?? "").trim() || q.split(/\s+/).slice(0, 4).join(" ");
+        return { title: t.slice(0, 120), question_text: q };
+      })
+      .filter((x) => x.title && x.question_text);
+  }
+
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const out: ParsedQuestion[] = [];
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx];
+    let title = "";
+    let question = "";
+    if (lower.endsWith(".csv") || line.includes(",")) {
+      const cols = parseCSVLine(line);
+      if (
+        idx === 0 &&
+        cols.length >= 2 &&
+        /^(short[_\s-]?name|title|name)$/i.test(cols[0]) &&
+        /^(question|question[_\s-]?text|prompt)$/i.test(cols[1])
+      ) {
+        continue;
+      }
+      title = cols[0] || "";
+      question = cols.slice(1).join(", ").trim();
+    } else if (line.includes("|")) {
+      const parts = line.split("|");
+      title = (parts[0] || "").trim();
+      question = parts.slice(1).join("|").trim();
+    } else {
+      question = line;
+      title = line.split(/\s+/).slice(0, 4).join(" ");
+    }
+    if (!question && title) {
+      question = title;
+      title = title.split(/\s+/).slice(0, 4).join(" ");
+    }
+    if (title && question) {
+      out.push({ title: title.slice(0, 120), question_text: question });
+    }
+  }
+  return out;
+}
+
 function QuestionsPanel({ questions, isViewer, onNotify, reload }: PanelProps & { questions: any[]; isViewer: boolean }) {
   const [form, setForm] = useState({ title: "", question_text: "" });
+  const [staged, setStaged] = useState<ParsedQuestion[]>([]);
+  const [stagedFile, setStagedFile] = useState("");
+  const [parseErr, setParseErr] = useState("");
+  const [importProgress, setImportProgress] = useState("");
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const { busy, error, run } = useAction();
+
+  function downloadSampleCSV() {
+    const csv = [
+      "Short name,Question",
+      '"UK staff only","Is our data handled only by staff located in the UK?"',
+      '"Sub-processor notice","Do you give at least 30 days advance notice before adding a new sub-processor?"',
+      '"Zero AI training","Is our customer data excluded from training any AI or LLM models?"',
+    ].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "chainmark-custom-questions-sample.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function onPickFile(file: File | null) {
+    setParseErr("");
+    if (!file) return;
+    try {
+      const content = await file.text();
+      const parsed = parseQuestionsFile(file.name, content);
+      if (parsed.length === 0) {
+        setParseErr("No valid questions found in that file. Check the format tooltip and try again.");
+        setStaged([]);
+        setStagedFile("");
+        return;
+      }
+      if (parsed.length > 100) {
+        setParseErr("Please import up to 100 questions per file.");
+        return;
+      }
+      setStaged(parsed);
+      setStagedFile(file.name);
+    } catch (err: any) {
+      setParseErr(err?.message || "Could not read file");
+      setStaged([]);
+      setStagedFile("");
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  async function confirmImport() {
+    if (staged.length === 0) return;
+    await run(async () => {
+      let added = 0;
+      for (let i = 0; i < staged.length; i++) {
+        setImportProgress(`Importing ${i + 1} / ${staged.length}…`);
+        await apiFetch("/api/v1/custom-questions", {
+          method: "POST",
+          body: JSON.stringify({ ...staged[i], control_type: "yes_compliant", required: true }),
+        });
+        added++;
+      }
+      setImportProgress("");
+      setStaged([]);
+      setStagedFile("");
+      onNotify(`Imported ${added} custom ${added === 1 ? "question" : "questions"}`);
+      await reload("questions");
+    });
+    setImportProgress("");
+  }
+
   return (
     <>
       <p>They appear on each of your vendors under Custom questions, where you or the vendor can answer. Other clients never see them.</p>
@@ -790,26 +947,99 @@ function QuestionsPanel({ questions, isViewer, onNotify, reload }: PanelProps & 
         </ul>
       )}
       {!isViewer && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            run(async () => {
-              await apiFetch("/api/v1/custom-questions", { method: "POST", body: JSON.stringify({ ...form, control_type: "yes_compliant", required: true }) });
-              setForm({ title: "", question_text: "" });
-              onNotify("Question added");
-              await reload("questions");
-            });
-          }}
-          className="grid items-start gap-3 sm:grid-cols-[180px_minmax(0,1fr)_auto]"
-        >
-          <Field label="Short name">
-            <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="UK staff only" className={INPUT_CLS} />
-          </Field>
-          <Field label="Question" hint="Ask it so that yes is the good answer">
-            <input required value={form.question_text} onChange={(e) => setForm({ ...form, question_text: e.target.value })} placeholder="Is our data handled only by staff in the UK?" className={INPUT_CLS} />
-          </Field>
-          <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>Add</button>
-        </form>
+        <>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              run(async () => {
+                await apiFetch("/api/v1/custom-questions", { method: "POST", body: JSON.stringify({ ...form, control_type: "yes_compliant", required: true }) });
+                setForm({ title: "", question_text: "" });
+                onNotify("Question added");
+                await reload("questions");
+              });
+            }}
+            className="grid items-start gap-3 sm:grid-cols-[180px_minmax(0,1fr)_auto]"
+          >
+            <Field label="Short name">
+              <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="UK staff only" className={INPUT_CLS} />
+            </Field>
+            <Field label="Question" hint="Ask it so that yes is the good answer">
+              <input required value={form.question_text} onChange={(e) => setForm({ ...form, question_text: e.target.value })} placeholder="Is our data handled only by staff in the UK?" className={INPUT_CLS} />
+            </Field>
+            <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>Add</button>
+          </form>
+
+          {/* Bulk file import */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#172235]/8 pt-4">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".csv,.json,.txt,text/csv,application/json,text/plain"
+                className="hidden"
+                onChange={(e) => onPickFile(e.target.files?.[0] || null)}
+              />
+              <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} className={BTN_SECONDARY}>
+                <Upload className="h-3.5 w-3.5" strokeWidth={1.6} />
+                Import from file
+              </button>
+              <InfoTip
+                align="left"
+                text="Accepted formats: CSV (Short name, Question), JSON array ([{ title, question }]), or TXT (Short name | Question, or one question per line). Max 100 per file."
+              />
+              <button
+                type="button"
+                onClick={downloadSampleCSV}
+                className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2456A2] hover:underline"
+              >
+                <Download className="h-3.5 w-3.5" strokeWidth={1.6} />
+                Sample CSV
+              </button>
+            </div>
+            <span className="text-[12px] text-[#546174]">Supports .csv, .json, .txt</span>
+          </div>
+
+          {parseErr && <ActionError message={parseErr} />}
+
+          {staged.length > 0 && (
+            <div className="rounded-[10px] border border-[#2456A2]/25 bg-[#F8F9FB] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[13px] font-medium text-[#172235]">
+                  Ready to import {staged.length} {staged.length === 1 ? "question" : "questions"} from{" "}
+                  <span className="font-mono text-[12px] text-[#2456A2]">{stagedFile}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setStaged([]);
+                      setStagedFile("");
+                    }}
+                    className={BTN_QUIET}
+                  >
+                    Cancel
+                  </button>
+                  <button type="button" disabled={busy} onClick={confirmImport} className={BTN_PRIMARY}>
+                    {importProgress || `Import ${staged.length}`}
+                  </button>
+                </div>
+              </div>
+              <ul className="max-h-40 divide-y divide-[#172235]/8 overflow-y-auto rounded-[8px] border border-[#172235]/8 bg-[#FFFFFF] px-3 text-[12px]">
+                {staged.slice(0, 8).map((item, idx) => (
+                  <li key={idx} className="py-2">
+                    <span className="font-medium text-[#172235]">{item.title}</span>
+                    <span className="mx-1.5 text-[#546174]">·</span>
+                    <span className="text-[#39475C]">{item.question_text}</span>
+                  </li>
+                ))}
+                {staged.length > 8 && (
+                  <li className="py-2 text-[#546174]">+ {staged.length - 8} more questions…</li>
+                )}
+              </ul>
+            </div>
+          )}
+        </>
       )}
       <ActionError message={error} />
       <AdminOnly show={isViewer}>Viewers cannot add questions</AdminOnly>
