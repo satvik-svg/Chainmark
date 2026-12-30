@@ -71,11 +71,11 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
 
   return (
     <div className="space-y-8">
-      <div className="space-y-4">
+      <div className="space-y-5">
         <div>
           <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Communities</h1>
           <p className="mt-1 text-[14px] text-[#546174]">
-            Peer cohorts and subsidiary rollups.
+            Join industry peer groups to share and read security warnings from other organisations in your sector.
           </p>
         </div>
 
@@ -95,11 +95,18 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
               }`}
             >
               <div>
-                <div className="flex items-center justify-between font-mono text-[12px] text-[#546174]">
-                  <span className="text-[#2456A2]">{c.sector}</span>
-                  <span>{c.member_count} orgs</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-medium text-[#2456A2]">{c.sector}</span>
+                  <div className="flex items-center gap-2">
+                    {c.is_member && (
+                      <span className="rounded-full bg-[#15604D]/12 px-2 py-0.5 text-[10px] font-medium text-[#15604D]">
+                        Joined
+                      </span>
+                    )}
+                    <span className="font-mono text-[11px] text-[#546174]">{c.member_count} {c.member_count === 1 ? "org" : "orgs"}</span>
+                  </div>
                 </div>
-                <div className="mt-2.5 text-[15px] font-medium text-[#172235]">{c.name}</div>
+                <div className="mt-2.5 text-[15px] font-semibold text-[#172235]">{c.name}</div>
                 <p className="mt-1 text-[13px] leading-[1.5] text-[#39475C]">{c.description}</p>
               </div>
               <div className="mt-5">
@@ -112,19 +119,19 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
                         await load();
                         await openComm(c.id, true);
                       } catch (err: any) {
-                        onNotify(err?.message || "Could not join cohort");
+                        onNotify(err?.message || "Could not join group");
                       }
                     }}
                     className={BTN_PRIMARY}
                   >
-                    Join cohort
+                    Join group
                   </button>
                 ) : (
                   <button
                     onClick={() => openComm(c.id, true)}
                     className={isSelected ? BTN_PRIMARY : BTN_SECONDARY}
                   >
-                    {isSelected ? "Viewing signals" : "Open signals"}
+                    {isSelected ? "Viewing feed" : "Open feed"}
                   </button>
                 )}
               </div>
@@ -135,11 +142,11 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
         )}
 
         {activeComm && (
-          <div ref={signalsRef} className="rounded-[14px] border border-[#2456A2]/25 bg-[#F1F4F8] p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div ref={signalsRef} className="rounded-[14px] border border-[#2456A2]/25 bg-[#F1F4F8] p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#172235]/8 pb-4">
               <div>
-                <div className="text-[15px] font-medium text-[#172235]">
-                  {activeCommunityObj ? `${activeCommunityObj.name} · Signals` : "Community signals"}
+                <div className="text-[16px] font-semibold text-[#172235]">
+                  {activeCommunityObj ? `${activeCommunityObj.name} — Security feed` : "Community feed"}
                 </div>
                 {activeCommunityObj && (
                   <div className="mt-0.5 text-[12px] text-[#546174]">
@@ -147,7 +154,9 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
                   </div>
                 )}
               </div>
-              <span className="font-mono text-[12px] text-[#546174]">{posts.length} {posts.length === 1 ? "post" : "posts"}</span>
+              <span className="rounded-full border border-[#172235]/10 bg-[#FFFFFF] px-2.5 py-0.5 font-mono text-[12px] text-[#546174]">
+                {posts.length} {posts.length === 1 ? "post" : "posts"}
+              </span>
             </div>
             <form
               onSubmit={async (e) => {
@@ -155,34 +164,50 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
                 try {
                   await apiFetch(`/api/v1/communities/${activeComm}/posts`, { method: "POST", body: JSON.stringify(postForm) });
                   setPostForm({ title: "", body: "" });
-                  onNotify("Signal posted");
+                  onNotify("Posted to community feed");
                   await openComm(activeComm);
                 } catch (err: any) {
-                  onNotify(err?.message || "Could not post signal");
+                  onNotify(err?.message || "Could not post message");
                 }
               }}
-              className="flex flex-wrap gap-2"
+              className="grid gap-3 md:grid-cols-12"
             >
-              <input required value={postForm.title} onChange={(e) => setPostForm({ ...postForm, title: e.target.value })} placeholder="Signal title" className={`w-64 ${INPUT_CLS}`} />
-              <input required value={postForm.body} onChange={(e) => setPostForm({ ...postForm, body: e.target.value })} placeholder="Share analyst observation" className={`flex-1 ${INPUT_CLS}`} />
-              <button type="submit" className={BTN_PRIMARY}>Post</button>
+              <input
+                required
+                value={postForm.title}
+                onChange={(e) => setPostForm({ ...postForm, title: e.target.value })}
+                placeholder="Headline (e.g. Phishing wave targeting HR portals)"
+                className={`md:col-span-4 ${INPUT_CLS}`}
+              />
+              <input
+                required
+                value={postForm.body}
+                onChange={(e) => setPostForm({ ...postForm, body: e.target.value })}
+                placeholder="Details or warning for peers in this group"
+                className={`md:col-span-6 ${INPUT_CLS}`}
+              />
+              <button type="submit" className={`md:col-span-2 ${BTN_PRIMARY}`}>Post to group</button>
             </form>
             {postsLoading ? (
               <div className="space-y-3 pt-1">
-                <Skeleton className="h-12 w-full" />
-                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-14 w-full" />
+                <Skeleton className="h-14 w-full" />
               </div>
             ) : posts.length === 0 ? (
               <div className="rounded-[10px] border border-dashed border-[#172235]/12 bg-[#FFFFFF] px-4 py-6 text-center text-[13px] text-[#546174]">
-                No signals posted in <span className="font-medium text-[#172235]">{activeCommunityObj?.name || "this cohort"}</span> yet. Share the first observation above.
+                No posts in <span className="font-medium text-[#172235]">{activeCommunityObj?.name || "this group"}</span> yet. Share the first security warning or note above.
               </div>
             ) : (
-              <div className="divide-y divide-[#172235]/6">
+              <div className="space-y-2.5">
                 {posts.map((p) => (
-                  <div key={p.id} className="py-3 text-[13px]">
-                    <div className="font-medium text-[#172235]">{p.title}</div>
-                    <div className="font-mono text-[11px] text-[#546174]">{p.author_name} · {p.org_name}</div>
-                    <p className="mt-1 text-[#39475C]">{p.body}</p>
+                  <div key={p.id} className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-4 text-[13px]">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div className="font-medium text-[#172235]">{p.title}</div>
+                      <div className="font-mono text-[11px] text-[#546174]">
+                        {p.author_name} · {p.org_name}
+                      </div>
+                    </div>
+                    <p className="mt-1.5 leading-[1.5] text-[#39475C]">{p.body}</p>
                   </div>
                 ))}
               </div>
@@ -191,68 +216,131 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
         )}
       </div>
 
-      {/* Federated Rollup */}
-      <div className="space-y-4 border-t border-[#172235]/8 pt-8">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+      {/* Parent & Subsidiary Companies */}
+      <div className="space-y-5 border-t border-[#172235]/8 pt-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="text-[20px] font-medium text-[#172235]">Federated sub-entities</h2>
-            <p className="mt-0.5 text-[13px] text-[#546174]">Roll up vendor counts and risks across subsidiaries or regional trusts</p>
+            <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[#172235]">Parent & subsidiary groups</h2>
+            <p className="mt-1 text-[13px] text-[#546174]">
+              Link branch or child companies under your organisation to see combined vendor totals, open risks, and send group-wide notices.
+            </p>
           </div>
-          <span className="font-mono text-[12px] text-[#39475C]">
-            {fed?.rolled_up_vendors || 0} vendors · {fed?.rolled_up_risks || 0} open risks
-          </span>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[12px]">
+            <span className="rounded-[8px] border border-[#172235]/10 bg-[#F1F4F8] px-3 py-1.5 text-[#39475C]">
+              {(fed?.sub_entities || []).length} subsidiaries
+            </span>
+            <span className="rounded-[8px] border border-[#172235]/10 bg-[#F1F4F8] px-3 py-1.5 text-[#39475C]">
+              {fed?.rolled_up_vendors || 0} vendors
+            </span>
+            <span className="rounded-[8px] border border-[#172235]/10 bg-[#F1F4F8] px-3 py-1.5 text-[#39475C]">
+              {fed?.rolled_up_risks || 0} open risks
+            </span>
+          </div>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
+            <div>
+              <div className="text-[15px] font-semibold text-[#172235]">Linked subsidiaries</div>
+              <p className="mt-0.5 text-[12px] text-[#546174]">Add a child company or regional branch owned by your group.</p>
+            </div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiFetch("/api/v1/federated/sub-entities", { method: "POST", body: JSON.stringify(subForm) });
-                setSubForm({ name: "", domain: "" });
-                onNotify("Sub-entity added");
-                await load();
+                try {
+                  await apiFetch("/api/v1/federated/sub-entities", { method: "POST", body: JSON.stringify(subForm) });
+                  setSubForm({ name: "", domain: "" });
+                  onNotify("Subsidiary linked");
+                  await load();
+                } catch (err: any) {
+                  onNotify(err?.message || "Could not link subsidiary");
+                }
               }}
-              className="flex flex-wrap gap-2"
+              className="space-y-3"
             >
-              <input required value={subForm.name} onChange={(e) => setSubForm({ ...subForm, name: e.target.value })} placeholder="Subsidiary name" className={`flex-1 ${INPUT_CLS}`} />
-              <input value={subForm.domain} onChange={(e) => setSubForm({ ...subForm, domain: e.target.value })} placeholder="Domain" className={`w-36 ${INPUT_CLS}`} />
-              <button type="submit" className={BTN_PRIMARY}>Add</button>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <input
+                  required
+                  value={subForm.name}
+                  onChange={(e) => setSubForm({ ...subForm, name: e.target.value })}
+                  placeholder="Subsidiary name (e.g. Acme Europe)"
+                  className={INPUT_CLS}
+                />
+                <input
+                  value={subForm.domain}
+                  onChange={(e) => setSubForm({ ...subForm, domain: e.target.value })}
+                  placeholder="Domain (e.g. acme.eu)"
+                  className={INPUT_CLS}
+                />
+              </div>
+              <button type="submit" className={BTN_PRIMARY}>Link subsidiary</button>
             </form>
-            <div className="divide-y divide-[#172235]/6">
-              {(fed?.sub_entities || []).map((se: any) => (
-                <div key={se.id} className="flex items-center justify-between py-2.5 text-[13px]">
-                  <span className="font-medium text-[#172235]">{se.name}</span>
-                  <span className="font-mono text-[12px] text-[#546174]">{se.vendor_count} vendors · {se.open_risks} risks</span>
-                </div>
-              ))}
-            </div>
+            {(fed?.sub_entities || []).length === 0 ? (
+              <div className="rounded-[10px] border border-dashed border-[#172235]/12 bg-[#FFFFFF] px-4 py-5 text-center text-[13px] text-[#546174]">
+                No subsidiaries linked yet. Standalone companies can skip this section.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {(fed?.sub_entities || []).map((se: any) => (
+                  <div key={se.id} className="flex items-center justify-between rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] px-4 py-3 text-[13px]">
+                    <span className="font-medium text-[#172235]">{se.name}</span>
+                    <span className="font-mono text-[12px] text-[#546174]">{se.vendor_count} vendors · {se.open_risks} risks</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
-            <div className="text-[14px] font-medium text-[#172235]">Group announcements</div>
+          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
+            <div>
+              <div className="text-[15px] font-semibold text-[#172235]">Group announcements</div>
+              <p className="mt-0.5 text-[12px] text-[#546174]">Send one security notice from headquarters to all linked subsidiaries.</p>
+            </div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiFetch("/api/v1/federated/communications", { method: "POST", body: JSON.stringify(commForm) });
-                setCommForm({ title: "", body: "" });
-                onNotify("Announcement broadcasted");
-                await load();
+                try {
+                  await apiFetch("/api/v1/federated/communications", { method: "POST", body: JSON.stringify(commForm) });
+                  setCommForm({ title: "", body: "" });
+                  onNotify("Announcement sent to all subsidiaries");
+                  await load();
+                } catch (err: any) {
+                  onNotify(err?.message || "Could not send announcement");
+                }
               }}
-              className="space-y-2.5"
+              className="space-y-3"
             >
-              <input required value={commForm.title} onChange={(e) => setCommForm({ ...commForm, title: e.target.value })} placeholder="Title" className={`w-full ${INPUT_CLS}`} />
-              <input required value={commForm.body} onChange={(e) => setCommForm({ ...commForm, body: e.target.value })} placeholder="Message to sub-entities" className={`w-full ${INPUT_CLS}`} />
-              <button type="submit" className={BTN_SECONDARY}>Broadcast</button>
+              <input
+                required
+                value={commForm.title}
+                onChange={(e) => setCommForm({ ...commForm, title: e.target.value })}
+                placeholder="Notice title (e.g. Enable MFA by Friday)"
+                className={`w-full ${INPUT_CLS}`}
+              />
+              <textarea
+                required
+                rows={2}
+                value={commForm.body}
+                onChange={(e) => setCommForm({ ...commForm, body: e.target.value })}
+                placeholder="Write instructions for all linked subsidiaries"
+                className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
+              />
+              <button type="submit" className={BTN_PRIMARY}>Send to all subsidiaries</button>
             </form>
-            <div className="divide-y divide-[#172235]/6">
-              {(fed?.communications || []).map((c: any) => (
-                <div key={c.id} className="py-2.5 text-[13px]">
-                  <div className="font-medium text-[#172235]">{c.title}</div>
-                  <p className="text-[#39475C]">{c.body}</p>
-                </div>
-              ))}
-            </div>
+            {(fed?.communications || []).length === 0 ? (
+              <div className="rounded-[10px] border border-dashed border-[#172235]/12 bg-[#FFFFFF] px-4 py-5 text-center text-[13px] text-[#546174]">
+                No group announcements sent yet.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {(fed?.communications || []).map((c: any) => (
+                  <div key={c.id} className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] px-4 py-3 text-[13px]">
+                    <div className="font-medium text-[#172235]">{c.title}</div>
+                    <p className="mt-1 text-[#39475C]">{c.body}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
