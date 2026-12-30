@@ -5,7 +5,7 @@
 > **Last Updated:** 2026-12-27  
 > **Current Status:** Planning Complete — Ready for Phase 0 Implementation  
 > **Chosen Stack:** Next.js (TypeScript) + Pure Go Backend + NeonDB (PostgreSQL + pgvector) + Redis / Asynq  
-> **Reference Research:** [RISKLEDGER_BLUEPRINT.md](../RISKLEDGER_BLUEPRINT.md)
+> **Reference Architecture:** [02-architecture-and-database-schema.md](./02-architecture-and-database-schema.md)
 
 ---
 
