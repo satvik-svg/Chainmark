@@ -116,7 +116,7 @@ export function BuyerHome({
             icon: "shield",
             label: "Vendors reviewed",
             value: reporting?.unreviewed_vendors === undefined ? null : `${reviewed} of ${reviewable}`,
-            meta: reviewed > 0 ? `Average score ${reporting?.avg_compliance_score}%` : "No scores yet",
+            meta: reporting?.avg_compliance_score > 0 ? `Average score ${reporting.avg_compliance_score}%` : "No scores yet",
             nav: "vendors",
           },
           {

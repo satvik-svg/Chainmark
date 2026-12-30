@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -1078,6 +1080,53 @@ func (s *Server) handleCreateSavedQuery(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
+// averageLiveScore is the mean current score of the vendors that have one, for a
+// client without reviews. It runs whenever the workspace opens, so the vendors
+// are scored a few at a time. The ID list is read in full first: a request that
+// held it open while asking for more database connections could block the others.
+func (s *Server) averageLiveScore(ctx context.Context, clientOrgID string) float64 {
+	rows, err := s.pool.Query(ctx, `SELECT id FROM connections WHERE client_org_id = $1 LIMIT 50`, clientOrgID)
+	if err != nil {
+		return 0
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0
+	}
+	reports := make([]*scoring.ComplianceReport, len(ids))
+	next := make(chan int)
+	var workers sync.WaitGroup
+	for range min(4, len(ids)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := range next {
+				if rep, err := scoring.EvaluateConnection(ctx, s.pool, ids[i]); err == nil {
+					reports[i] = rep
+				}
+			}
+		}()
+	}
+	for i := range ids {
+		next <- i
+	}
+	close(next)
+	workers.Wait()
+
+	var sum float64
+	var scored int
+	for _, rep := range reports {
+		if rep != nil && (rep.CompliantCount > 0 || rep.NonCompliantCount > 0) {
+			sum += rep.ComplianceScore
+			scored++
+		}
+	}
+	if scored == 0 {
+		return 0
+	}
+	return sum / float64(scored)
+}
+
 func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	ctx := r.Context()
@@ -1100,7 +1149,7 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 		       -- An invited vendor has nothing to review until it accepts.
 		       (SELECT count(*) FROM connections c
 		        WHERE c.client_org_id = $1 AND c.mode IN ('private_only', 'network_connected')
-		          AND NOT EXISTS (SELECT 1 FROM connection_reviews cr WHERE cr.connection_id = c.id))
+		          AND NOT EXISTS (SELECT 1 FROM connection_reviews cr WHERE cr.connection_id = c.id AND cr.status <> 'in_review'))
 		FROM (SELECT count(*) AS total,
 		             count(*) FILTER (WHERE mode = 'private_only') AS private,
 		             count(*) FILTER (WHERE mode = 'network_connected') AS network
@@ -1114,26 +1163,7 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 	}
 
 	if avgScore == 0 && totalVendors > 0 {
-		cRows, err := s.pool.Query(ctx, `SELECT id FROM connections WHERE client_org_id = $1 LIMIT 50`, ac.ActiveOrgID)
-		if err == nil {
-			defer cRows.Close()
-			var sum float64
-			var scoredCount int
-			for cRows.Next() {
-				var cid string
-				if cRows.Scan(&cid) == nil {
-					if rep, err := scoring.EvaluateConnection(ctx, s.pool, cid); err == nil && rep != nil {
-						if rep.CompliantCount > 0 || rep.NonCompliantCount > 0 {
-							sum += rep.ComplianceScore
-							scoredCount++
-						}
-					}
-				}
-			}
-			if scoredCount > 0 {
-				avgScore = sum / float64(scoredCount)
-			}
-		}
+		avgScore = s.averageLiveScore(ctx, ac.ActiveOrgID)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

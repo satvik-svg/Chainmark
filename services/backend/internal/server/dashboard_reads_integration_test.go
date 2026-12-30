@@ -1,8 +1,11 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
+
+	"chainmark/backend/internal/scoring"
 )
 
 // The reporting totals and the session are each read in one statement. These
@@ -29,6 +32,8 @@ func TestExecutiveReportingCountsEachMetric(t *testing.T) {
 	exec(`INSERT INTO remediation_requests (connection_id, title, status) VALUES
 	      ($1, 'a', 'open'), ($1, 'b', 'in_progress'), ($1, 'c', 'closed'), ($1, 'd', 'submitted')`, connA)
 	exec(`INSERT INTO connection_reviews (connection_id, status, compliance_score) VALUES ($1, 'reviewed', 50), ($2, 'reviewed', 75.5)`, connA, connB)
+	// A review that is still in progress does not make a vendor reviewed.
+	exec(`INSERT INTO connection_reviews (connection_id, status, compliance_score) SELECT id, 'in_review', 62.7 FROM connections WHERE client_org_id = $1 AND mode = 'network_connected'`, env.buyerOrg)
 	exec(`DELETE FROM external_scan_results WHERE asset_id IN (SELECT id FROM external_assets WHERE supplier_org_id = $1)`, supplierA)
 	exec(`INSERT INTO external_assets (supplier_org_id, asset_type, value) VALUES ($1, 'domain', 'report.example.test')`, supplierA)
 	exec(`INSERT INTO external_scan_results (asset_id, scan_type, grade)
@@ -310,5 +315,37 @@ func TestActionCentreListsWhatEachSideHasToDo(t *testing.T) {
 	}
 	if len(names) != 2 || names[0] != "own.pdf" || names[1] != "access.pdf" {
 		t.Errorf("documents still to replace = %v, want own.pdf and access.pdf", names)
+	}
+}
+
+// Without a review, the average is worked out from the vendors as they are now.
+func TestExecutiveReportingAveragesLiveScoresWithoutReviews(t *testing.T) {
+	env := setupTestEnv(t)
+	var want, scored float64
+	for i := range 7 {
+		conn, _ := env.createPrivateVendor(env.buyerTok, fmt.Sprintf("Live %d", i))
+		if i > 0 { // The first vendor has no result, so it must not pull the average down.
+			if _, err := env.pool.Exec(env.ctx, `INSERT INTO control_reviews (connection_id, control_id, override_status)
+				SELECT $1, id, CASE WHEN row_number() OVER (ORDER BY code) <= $2 THEN 'compliant' ELSE 'not_compliant' END
+				FROM controls ORDER BY code LIMIT 7`, conn, i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rep, err := scoring.EvaluateConnection(env.ctx, env.pool, conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rep.CompliantCount > 0 || rep.NonCompliantCount > 0 {
+			want += rep.ComplianceScore
+			scored++
+		}
+	}
+	if scored < 6 {
+		t.Fatalf("only %v vendors have a score, the test needs 6", scored)
+	}
+	want = float64(int(want/scored*10)) / 10
+	code, res := env.doJSON(http.MethodGet, "/api/v1/reporting/executive", env.buyerTok, nil)
+	if code != http.StatusOK || want <= 0 || res["avg_compliance_score"] != want || res["unreviewed_vendors"] != float64(7) {
+		t.Errorf("reporting = %d %v, want an average of %v and 7 unreviewed", code, res, want)
 	}
 }
