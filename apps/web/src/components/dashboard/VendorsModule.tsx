@@ -1015,8 +1015,8 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       </div>)}
 
       {/* Sub-Navigation */}
-      <div className="space-y-3 border-b border-[#172235]/8 pb-3">
-        <div className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#172235]/8 pb-3">
+        <div className="flex flex-wrap items-center gap-1">
           {[
             ["compliance", "Report card"],
             ["docs", `Documents & AI (${docs.length})`],
@@ -1043,35 +1043,24 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-2 text-[12.5px] text-[#546174]">
-          <InfoTip
-            align="left"
-            text={
-              tab === "compliance"
-                ? "All 34 standard security controls evaluated against your assigned policy. For private vendors you can mark Pass or Fail directly."
-                : tab === "docs"
-                ? "Store SOC 2, ISO 27001, or pen test PDFs for this vendor. Network vendors' own uploaded proofs appear here automatically."
-                : tab === "scanner"
-                ? "Non-intrusive external checks on public domains (TLS grade, HTTP headers, SPF/DMARC, exposed ports). Discrepancies trigger Contradictions."
-                : tab === "remediations"
-                ? "Assign security fixes with priority and due dates, push them to Jira, and chat with the vendor in one audit-logged thread."
-                : tab === "custom"
-                ? "Private questions you created under Settings → Your own questions. Other clients never see these questions or answers."
-                : tab === "approval"
-                ? "Send a one-time signed link to a VP, CFO, or risk owner so they can approve or reject onboarding risk without logging in."
-                : "Sub-processors (like AWS, Cloudflare, or Stripe) that this vendor depends on. These edges automatically appear on your Supply map."
-            }
-          />
-          <span>
-            {tab === "compliance" && "Review security controls against your policy and record Pass or Fail decisions."}
-            {tab === "docs" && "Upload vendor certificates or import a Trust Centre URL to keep evidence in one place."}
-            {tab === "scanner" && "Run live outside-in domain checks (TLS, security headers, email SPF/DMARC, exposed ports)."}
-            {tab === "remediations" && "Assign remediation tasks with due dates and discuss open items with the vendor."}
-            {tab === "custom" && "Answer extra questions unique to your organisation (created under Settings → Your own questions)."}
-            {tab === "approval" && "Generate a no-login sign-off link so an executive can formally approve or reject this vendor."}
-            {tab === "subsuppliers" && "Track critical fourth-party sub-processors this vendor relies on for your supply map."}
-          </span>
-        </div>
+        <InfoTip
+          align="right"
+          text={
+            tab === "compliance"
+              ? "34 standard security controls scored against your policy. Mark Pass or Fail directly on private vendors."
+              : tab === "docs"
+              ? "Upload SOC 2, ISO 27001, or pen test PDFs, or import a Trust Centre URL."
+              : tab === "scanner"
+              ? "Live outside-in domain checks (TLS grade, HTTP headers, SPF/DMARC, exposed ports)."
+              : tab === "remediations"
+              ? "Assign security fix tasks with due dates, push them to Jira, and message the vendor."
+              : tab === "custom"
+              ? "Extra Yes/No questions unique to your company (created in Settings → Your own questions)."
+              : tab === "approval"
+              ? "Generate a no-login sign-off link so a VP, CFO, or risk owner can approve or reject onboarding risk."
+              : "Critical fourth-party sub-processors this vendor relies on (shown on your Supply map)."
+          }
+        />
       </div>
 
       {/* TAB 1: COMPLIANCE REPORT CARD */}
@@ -1558,8 +1547,22 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
 
       {/* TAB 4: REMEDIATIONS & DISCUSSIONS */}
       {tab === "remediations" && (
-        <div className="grid gap-6 lg:grid-cols-2">
-          <div className="space-y-4">
+        <div className="grid gap-6 lg:grid-cols-2 lg:items-stretch">
+          <div className="flex flex-col rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+            <div className="flex items-start justify-between gap-3 border-b border-[#172235]/8 pb-3.5">
+              <div>
+                <div className="text-[15px] font-semibold text-[#172235]">Remediation tasks</div>
+                <p className="mt-0.5 text-[12px] text-[#546174]">
+                  {perspective === "supplier"
+                    ? "Track security fixes requested by this client and submit when ready."
+                    : "Assign security fixes with priority and due dates, or sync to Jira."}
+                </p>
+              </div>
+              <span className="shrink-0 rounded-full border border-[#172235]/10 bg-[#FFFFFF] px-2.5 py-0.5 font-mono text-[11px] text-[#546174]">
+                {rems.length} {rems.length === 1 ? "task" : "tasks"}
+              </span>
+            </div>
+
             {!viewer && perspective === "client" && (
               <form
                 onSubmit={async (e) => {
@@ -1573,98 +1576,124 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                     onNotify(err.message);
                   }
                 }}
-                className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-3"
+                className="mt-4 space-y-3 border-b border-[#172235]/8 pb-4"
               >
-                <div className="text-[15px] font-medium text-[#172235]">Assign remediation</div>
-                <input required maxLength={160} value={remForm.title} onChange={(e) => setRemForm({ ...remForm, title: e.target.value })} placeholder="Task title" className={`w-full ${INPUT_CLS}`} />
-                <textarea rows={2} value={remForm.description} onChange={(e) => setRemForm({ ...remForm, description: e.target.value })} placeholder="Acceptance criteria" className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
-                <div className="flex flex-wrap gap-2">
-                  <select value={remForm.priority} onChange={(e) => setRemForm({ ...remForm, priority: e.target.value })} className={INPUT_CLS}>
-                    <option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
-                  </select>
-                  <input type="date" value={remForm.due_date} onChange={(e) => setRemForm({ ...remForm, due_date: e.target.value })} className={INPUT_CLS} />
-                  <button type="submit" className={BTN_PRIMARY}>Create task</button>
+                <div className="space-y-1">
+                  <label className="block text-[12px] font-medium text-[#39475C]">Task title</label>
+                  <input required maxLength={160} value={remForm.title} onChange={(e) => setRemForm({ ...remForm, title: e.target.value })} placeholder="e.g. Enforce DMARC reject policy on primary domain" className={`w-full ${INPUT_CLS}`} />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[12px] font-medium text-[#39475C]">Acceptance criteria</label>
+                  <textarea rows={2} value={remForm.description} onChange={(e) => setRemForm({ ...remForm, description: e.target.value })} placeholder="What proof or change is required to mark this verified" className="w-full resize-none rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-12 sm:items-end">
+                  <div className="sm:col-span-4 space-y-1">
+                    <label className="block text-[12px] font-medium text-[#39475C]">Priority</label>
+                    <select value={remForm.priority} onChange={(e) => setRemForm({ ...remForm, priority: e.target.value })} className={`w-full ${INPUT_CLS}`}>
+                      <option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-4 space-y-1">
+                    <label className="block text-[12px] font-medium text-[#39475C]">Due date</label>
+                    <input type="date" value={remForm.due_date} onChange={(e) => setRemForm({ ...remForm, due_date: e.target.value })} className={`w-full ${INPUT_CLS}`} />
+                  </div>
+                  <div className="col-span-2 sm:col-span-4">
+                    <button type="submit" className={`w-full ${BTN_PRIMARY}`}>Create task</button>
+                  </div>
                 </div>
               </form>
             )}
 
-            {rems.map((r) => (
-              <div
-                key={r.id}
-                id={`remediation-${r.id}`}
-                className={`rounded-[14px] border bg-[#F1F4F8] p-5 space-y-2.5 text-[13px] ${
-                  focusTaskId === r.id ? "border-[#2456A2] ring-2 ring-[#2456A2]/30" : "border-[#172235]/8"
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-medium text-[#172235]">{r.title}</span>
-                  <StatusIndicator status={r.status} />
+            <div className="mt-4 flex-1 space-y-3">
+              {rems.length === 0 ? (
+                <div className="flex min-h-[140px] flex-col items-center justify-center rounded-[10px] border border-dashed border-[#172235]/12 bg-[#FFFFFF] px-5 py-6 text-center">
+                  <div className="text-[13px] font-medium text-[#172235]">No remediation tasks yet</div>
+                  <p className="mt-1 max-w-[260px] text-[12px] leading-[1.5] text-[#546174]">
+                    {perspective === "supplier"
+                      ? "Any security fixes assigned by this client will appear here."
+                      : "Create a task above to track required fixes and due dates."}
+                  </p>
                 </div>
-                <p className="text-[#39475C]">{r.description}</p>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <span className="font-mono text-[12px] text-[#546174]">Due {r.due_date || "None"}{r.jira_issue_key ? ` · ${r.jira_issue_key}` : ""}</span>
-                  <div className="flex gap-2">
-                    {viewer?null:perspective === "supplier" ? (
-                      <>
-                        <button disabled={!(r.status==="open"||r.status==="rejected")}
-                          onClick={async () => {
-                            await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "in_progress" }) });
-                            onNotify("Marked in progress");
-                            await refreshAll();
-                          }}
-                          className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#172235]"
-                        >
-                          Start fix
-                        </button>
-                        <button disabled={r.status!=="in_progress"}
-                          onClick={async () => {
-                            await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "submitted" }) });
-                            onNotify("Submitted fix for client verification");
-                            await refreshAll();
-                          }}
-                          className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
-                        >
-                          Submit fix
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        {r.status === "submitted" && (
-                          <button
-                            onClick={async () => {
-                              try {
-                                await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "verified" }) });
-                                onNotify("Remediation marked verified");
+              ) : (
+                rems.map((r) => (
+                  <div
+                    key={r.id}
+                    id={`remediation-${r.id}`}
+                    className={`rounded-[10px] border bg-[#FFFFFF] p-4 space-y-2.5 text-[13px] ${
+                      focusTaskId === r.id ? "border-[#2456A2] ring-2 ring-[#2456A2]/30" : "border-[#172235]/8"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[#172235]">{r.title}</span>
+                      <StatusIndicator status={r.status} />
+                    </div>
+                    {r.description && <p className="text-[#39475C]">{r.description}</p>}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="font-mono text-[12px] text-[#546174]">Due {r.due_date || "None"}{r.jira_issue_key ? ` · ${r.jira_issue_key}` : ""}</span>
+                      <div className="flex gap-2">
+                        {viewer?null:perspective === "supplier" ? (
+                          <>
+                            <button disabled={!(r.status==="open"||r.status==="rejected")}
+                              onClick={async () => {
+                                await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "in_progress" }) });
+                                onNotify("Marked in progress");
                                 await refreshAll();
-                              } catch (err: any) {
-                                onNotify(err.message);
-                              }
-                            }}
-                            className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
-                          >
-                            Verify fixed
-                          </button>
+                              }}
+                              className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#172235]"
+                            >
+                              Start fix
+                            </button>
+                            <button disabled={r.status!=="in_progress"}
+                              onClick={async () => {
+                                await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "submitted" }) });
+                                onNotify("Submitted fix for client verification");
+                                await refreshAll();
+                              }}
+                              className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
+                            >
+                              Submit fix
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {r.status === "submitted" && (
+                              <button
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "verified" }) });
+                                    onNotify("Remediation marked verified");
+                                    await refreshAll();
+                                  } catch (err: any) {
+                                    onNotify(err.message);
+                                  }
+                                }}
+                                className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
+                              >
+                                Verify fixed
+                              </button>
+                            )}
+                            <button
+                              onClick={async () => {
+                                try {
+                                  const jr = await apiFetch(`/api/v1/remediations/${r.id}/push-jira`, { method: "POST" });
+                                  onNotify(`Synced to Jira ${jr.jira_issue_key}`);
+                                  await refreshAll();
+                                } catch (e: any) {
+                                  onNotify(e.message);
+                                }
+                              }}
+                              className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#172235]"
+                            >
+                              Push to Jira
+                            </button>
+                          </>
                         )}
-                        <button
-                          onClick={async () => {
-                            try {
-                              const jr = await apiFetch(`/api/v1/remediations/${r.id}/push-jira`, { method: "POST" });
-                              onNotify(`Synced to Jira ${jr.jira_issue_key}`);
-                              await refreshAll();
-                            } catch (e: any) {
-                              onNotify(e.message);
-                            }
-                          }}
-                          className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#172235]"
-                        >
-                          Push to Jira
-                        </button>
-                      </>
-                    )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              </div>
-            ))}
+                ))
+              )}
+            </div>
           </div>
 
           <div className="flex flex-col rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
