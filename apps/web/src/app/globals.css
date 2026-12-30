@@ -100,7 +100,7 @@ button:enabled:active { transform:scale(.98); }
 .access h2 { font-size:clamp(32px,4vw,43px); }
 .access h1 { font-size:clamp(32px,3vw,52px); line-height:1.04; }
 .access form :is(input,button) { min-height:48px; }
-.access a:has(svg),aside a:has(svg) { font-weight:750; font-size:21px; }
+.access a:has(svg),aside a:has(svg):not([href="/admin"]) { font-weight:750; font-size:21px; }
 nav button[aria-current] { box-shadow:inset 3px 0 #2456a2; background:#e1e9f7; }
 nav button[aria-current] svg { color:#2456a2; }
 main h1 { font-size:clamp(28px,3vw,40px); overflow-wrap:anywhere; }
