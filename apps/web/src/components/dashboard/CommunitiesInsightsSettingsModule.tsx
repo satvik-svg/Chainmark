@@ -20,10 +20,12 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
   const [loading, setLoading] = useState(true);
   const [activeComm, setActiveComm] = useState<string | null>(null);
   const [posts, setPosts] = useState<any[]>([]);
+  const [postsLoading, setPostsLoading] = useState(false);
   const [postForm, setPostForm] = useState({ title: "", body: "" });
   const [fed, setFed] = useState<any>(null);
   const [subForm, setSubForm] = useState({ name: "", domain: "" });
   const [commForm, setCommForm] = useState({ title: "", body: "" });
+  const signalsRef = useRef<HTMLDivElement | null>(null);
 
   async function load() {
     try {
@@ -36,7 +38,11 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
         const joined = list.find((c: any) => c.is_member);
         if (joined) {
           setActiveComm(joined.id);
-          apiFetch(`/api/v1/communities/${joined.id}/posts`).then((r) => setPosts(r.posts || [])).catch(() => {});
+          setPostsLoading(true);
+          apiFetch(`/api/v1/communities/${joined.id}/posts`)
+            .then((r) => setPosts(r.posts || []))
+            .catch(() => {})
+            .finally(() => setPostsLoading(false));
         }
       }
     } finally {
@@ -45,11 +51,23 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
   }
   useEffect(() => { load().catch(() => {}); }, []);
 
-  async function openComm(id: string) {
+  async function openComm(id: string, scroll = false) {
     setActiveComm(id);
-    const res = await apiFetch(`/api/v1/communities/${id}/posts`);
-    setPosts(res.posts || []);
+    setPostsLoading(true);
+    if (scroll) {
+      setTimeout(() => signalsRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 40);
+    }
+    try {
+      const res = await apiFetch(`/api/v1/communities/${id}/posts`);
+      setPosts(res.posts || []);
+    } catch (err: any) {
+      onNotify(err?.message || "Failed to load community signals");
+    } finally {
+      setPostsLoading(false);
+    }
   }
+
+  const activeCommunityObj = communities.find((c) => c.id === activeComm);
 
   return (
     <div className="space-y-8">
@@ -65,8 +83,17 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
           <CardsGridSkeleton count={5} />
         ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {communities.map((c) => (
-            <div key={c.id} className="flex flex-col justify-between rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5">
+          {communities.map((c) => {
+            const isSelected = activeComm === c.id;
+            return (
+            <div
+              key={c.id}
+              className={`flex flex-col justify-between rounded-[14px] border p-5 transition-colors ${
+                isSelected
+                  ? "border-[#2456A2] bg-[#F1F4F8] ring-1 ring-[#2456A2]/25"
+                  : "border-[#172235]/8 bg-[#F1F4F8]"
+              }`}
+            >
               <div>
                 <div className="flex items-center justify-between font-mono text-[12px] text-[#546174]">
                   <span className="text-[#2456A2]">{c.sector}</span>
@@ -79,35 +106,60 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
                 {!c.is_member ? (
                   <button
                     onClick={async () => {
-                      await apiFetch(`/api/v1/communities/${c.id}/join`, { method: "POST" });
-                      onNotify(`Joined ${c.name}`);
-                      await load();
+                      try {
+                        await apiFetch(`/api/v1/communities/${c.id}/join`, { method: "POST" });
+                        onNotify(`Joined ${c.name}`);
+                        await load();
+                        await openComm(c.id, true);
+                      } catch (err: any) {
+                        onNotify(err?.message || "Could not join cohort");
+                      }
                     }}
                     className={BTN_PRIMARY}
                   >
                     Join cohort
                   </button>
                 ) : (
-                  <button onClick={() => openComm(c.id)} className={BTN_SECONDARY}>
-                    Open signals
+                  <button
+                    onClick={() => openComm(c.id, true)}
+                    className={isSelected ? BTN_PRIMARY : BTN_SECONDARY}
+                  >
+                    {isSelected ? "Viewing signals" : "Open signals"}
                   </button>
                 )}
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
         )}
 
         {activeComm && (
-          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-            <div className="text-[15px] font-medium text-[#172235]">Community signals</div>
+          <div ref={signalsRef} className="rounded-[14px] border border-[#2456A2]/25 bg-[#F1F4F8] p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[15px] font-medium text-[#172235]">
+                  {activeCommunityObj ? `${activeCommunityObj.name} · Signals` : "Community signals"}
+                </div>
+                {activeCommunityObj && (
+                  <div className="mt-0.5 text-[12px] text-[#546174]">
+                    {activeCommunityObj.sector} · {activeCommunityObj.member_count} member organisations
+                  </div>
+                )}
+              </div>
+              <span className="font-mono text-[12px] text-[#546174]">{posts.length} {posts.length === 1 ? "post" : "posts"}</span>
+            </div>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                await apiFetch(`/api/v1/communities/${activeComm}/posts`, { method: "POST", body: JSON.stringify(postForm) });
-                setPostForm({ title: "", body: "" });
-                onNotify("Signal posted");
-                await openComm(activeComm);
+                try {
+                  await apiFetch(`/api/v1/communities/${activeComm}/posts`, { method: "POST", body: JSON.stringify(postForm) });
+                  setPostForm({ title: "", body: "" });
+                  onNotify("Signal posted");
+                  await openComm(activeComm);
+                } catch (err: any) {
+                  onNotify(err?.message || "Could not post signal");
+                }
               }}
               className="flex flex-wrap gap-2"
             >
@@ -115,15 +167,26 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
               <input required value={postForm.body} onChange={(e) => setPostForm({ ...postForm, body: e.target.value })} placeholder="Share analyst observation" className={`flex-1 ${INPUT_CLS}`} />
               <button type="submit" className={BTN_PRIMARY}>Post</button>
             </form>
-            <div className="divide-y divide-[#172235]/6">
-              {posts.map((p) => (
-                <div key={p.id} className="py-3 text-[13px]">
-                  <div className="font-medium text-[#172235]">{p.title}</div>
-                  <div className="font-mono text-[11px] text-[#546174]">{p.author_name} · {p.org_name}</div>
-                  <p className="mt-1 text-[#39475C]">{p.body}</p>
-                </div>
-              ))}
-            </div>
+            {postsLoading ? (
+              <div className="space-y-3 pt-1">
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+              </div>
+            ) : posts.length === 0 ? (
+              <div className="rounded-[10px] border border-dashed border-[#172235]/12 bg-[#FFFFFF] px-4 py-6 text-center text-[13px] text-[#546174]">
+                No signals posted in <span className="font-medium text-[#172235]">{activeCommunityObj?.name || "this cohort"}</span> yet. Share the first observation above.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#172235]/6">
+                {posts.map((p) => (
+                  <div key={p.id} className="py-3 text-[13px]">
+                    <div className="font-medium text-[#172235]">{p.title}</div>
+                    <div className="font-mono text-[11px] text-[#546174]">{p.author_name} · {p.org_name}</div>
+                    <p className="mt-1 text-[#39475C]">{p.body}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
