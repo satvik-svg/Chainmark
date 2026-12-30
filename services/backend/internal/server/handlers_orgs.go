@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"chainmark/backend/internal/integrations"
 	"chainmark/backend/internal/jobs"
@@ -1075,17 +1076,35 @@ func (s *Server) handleFederatedOverview(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	commRows, _ := s.pool.Query(r.Context(), `
-		SELECT id, title, body, created_at FROM federated_communications WHERE parent_org_id = $1 ORDER BY created_at DESC LIMIT 20
+	// Notices this organisation sent to its subsidiaries, and those its own parent
+	// sent to it. The parent is not named: members of only the subsidiary must not
+	// learn which organisation owns it.
+	commRows, err := s.pool.Query(r.Context(), `
+		(SELECT id, title, body, created_at, FALSE AS received
+		 FROM federated_communications WHERE parent_org_id = $1 ORDER BY created_at DESC LIMIT 20)
+		UNION ALL
+		(SELECT fc.id, fc.title, fc.body, fc.created_at, TRUE
+		 FROM federated_communications fc
+		 JOIN federated_sub_entities f ON f.parent_org_id = fc.parent_org_id
+		 WHERE f.child_org_id = $1 ORDER BY fc.created_at DESC LIMIT 20)
+		ORDER BY created_at DESC
 	`, ac.ActiveOrgID)
-	comms := []map[string]any{}
-	if commRows != nil {
-		defer commRows.Close()
-		for commRows.Next() {
-			var id, title, body string
-			var ts time.Time
-			if commRows.Scan(&id, &title, &body, &ts) == nil {
-				comms = append(comms, map[string]any{"id": id, "title": title, "body": body, "created_at": ts})
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	defer commRows.Close()
+	sent, received := []map[string]any{}, []map[string]any{}
+	for commRows.Next() {
+		var id, title, body string
+		var ts time.Time
+		var fromParent bool
+		if commRows.Scan(&id, &title, &body, &ts, &fromParent) == nil {
+			notice := map[string]any{"id": id, "title": title, "body": body, "created_at": ts}
+			if fromParent {
+				received = append(received, notice)
+			} else {
+				sent = append(sent, notice)
 			}
 		}
 	}
@@ -1094,7 +1113,8 @@ func (s *Server) handleFederatedOverview(w http.ResponseWriter, r *http.Request)
 		"sub_entities":      subs,
 		"rolled_up_vendors": totalVendors,
 		"rolled_up_risks":   totalRisks,
-		"communications":    comms,
+		"communications":    sent,
+		"received":          received,
 	})
 }
 
@@ -1167,7 +1187,8 @@ func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Requ
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
-	_, _ = s.pool.Exec(r.Context(), `UPDATE organisations SET org_type = 'federated_parent' WHERE id = $1`, ac.ActiveOrgID)
+	// Only a client becomes a parent by type: a supplier would lose its vendor workspace.
+	_, _ = s.pool.Exec(r.Context(), `UPDATE organisations SET org_type = 'federated_parent' WHERE id = $1 AND org_type = 'client'`, ac.ActiveOrgID)
 	s.auditLog(r, "federated.sub_entity_added", "organisation", childID, nil)
 	writeJSON(w, http.StatusCreated, map[string]any{"child_org_id": childID})
 }
@@ -1186,10 +1207,20 @@ func (s *Server) handleCreateFederatedComm(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var id string
-	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO federated_communications (parent_org_id, title, body, created_by)
-		VALUES ($1, $2, $3, NULLIF($4, '')::uuid) RETURNING id
-	`, ac.ActiveOrgID, req.Title, req.Body, ac.UserID).Scan(&id)
+	err := pgx.BeginFunc(r.Context(), s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `
+			INSERT INTO federated_communications (parent_org_id, title, body, created_by)
+			VALUES ($1, $2, $3, NULLIF($4, '')::uuid) RETURNING id
+		`, ac.ActiveOrgID, req.Title, req.Body, ac.UserID).Scan(&id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.Context(), `
+			SELECT cm_notify(o.id, o.org_type = 'supplier', 'announcements', 'Notice from your parent company · ' || $2)
+			FROM federated_sub_entities f JOIN organisations o ON o.id = f.child_org_id
+			WHERE f.parent_org_id = $1
+		`, ac.ActiveOrgID, req.Title)
+		return err
+	})
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return

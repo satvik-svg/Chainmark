@@ -768,7 +768,8 @@ func (s *Server) handleListCommunities(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT c.id, c.name, c.sector, c.description,
 		       (SELECT count(*) FROM community_members m WHERE m.community_id = c.id) AS member_count,
-		       EXISTS(SELECT 1 FROM community_members m WHERE m.community_id = c.id AND m.org_id = $1) AS is_member
+		       EXISTS(SELECT 1 FROM community_members m WHERE m.community_id = c.id AND m.org_id = $1) AS is_member,
+		       (SELECT max(p.created_at) FROM community_posts p WHERE p.community_id = c.id) AS last_post_at
 		FROM communities c ORDER BY c.name
 	`, ac.ActiveOrgID)
 	if err != nil {
@@ -781,8 +782,9 @@ func (s *Server) handleListCommunities(w http.ResponseWriter, r *http.Request) {
 		var id, name, sector, desc string
 		var cnt int
 		var member bool
-		if rows.Scan(&id, &name, &sector, &desc, &cnt, &member) == nil {
-			out = append(out, map[string]any{"id": id, "name": name, "sector": sector, "description": desc, "member_count": cnt, "is_member": member})
+		var lastPost *time.Time
+		if rows.Scan(&id, &name, &sector, &desc, &cnt, &member, &lastPost) == nil {
+			out = append(out, map[string]any{"id": id, "name": name, "sector": sector, "description": desc, "member_count": cnt, "is_member": member, "last_post_at": lastPost})
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"communities": out})
