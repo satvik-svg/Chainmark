@@ -1633,26 +1633,35 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                       <div className="flex gap-2">
                         {viewer?null:perspective === "supplier" ? (
                           <>
-                            <button disabled={!(r.status==="open"||r.status==="rejected")}
-                              onClick={async () => {
-                                await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "in_progress" }) });
-                                onNotify("Marked in progress");
-                                await refreshAll();
-                              }}
-                              className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#172235]"
-                            >
-                              Start fix
-                            </button>
-                            <button disabled={r.status!=="in_progress"}
-                              onClick={async () => {
-                                await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "submitted" }) });
-                                onNotify("Submitted fix for client verification");
-                                await refreshAll();
-                              }}
-                              className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
-                            >
-                              Submit fix
-                            </button>
+                            {(r.status === "open" || r.status === "rejected") && (
+                              <button
+                                onClick={async () => {
+                                  await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "in_progress" }) });
+                                  onNotify("Marked in progress");
+                                  await refreshAll();
+                                }}
+                                className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] font-medium text-[#172235] hover:bg-[#CCD7E8]"
+                              >
+                                Start fix
+                              </button>
+                            )}
+                            {r.status === "in_progress" && (
+                              <button
+                                onClick={async () => {
+                                  await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "submitted" }) });
+                                  onNotify("Submitted fix for client verification");
+                                  await refreshAll();
+                                }}
+                                className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white hover:bg-[#304663]"
+                              >
+                                Submit fix
+                              </button>
+                            )}
+                            {r.status === "submitted" && (
+                              <span className="rounded-full bg-[#2456A2]/10 px-2.5 py-1 text-[11px] font-medium text-[#2456A2]">
+                                Awaiting client verification
+                              </span>
+                            )}
                           </>
                         ) : (
                           <>
