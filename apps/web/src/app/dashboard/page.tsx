@@ -57,7 +57,8 @@ const loadPolicies = () => import("@/components/dashboard/PoliciesModule");
 const loadRisks = () => import("@/components/dashboard/RisksNetworkThreatsModule");
 const loadThreats = () => import("@/components/dashboard/ThreatsModule");
 const loadSettings = () => import("@/components/dashboard/SettingsModule");
-const loadCommunities = () => import("@/components/dashboard/CommunitiesInsightsSettingsModule");
+const loadCommunities = () => import("@/components/dashboard/communities/Communities");
+const loadInsights = () => import("@/components/dashboard/CommunitiesInsightsSettingsModule");
 
 const Directory = dynamic(() => loadDirectory().then((m) => m.Directory), { loading: () => <DirectorySkeleton /> });
 const VendorsModule = dynamic(() => loadVendors().then((m) => m.VendorsModule), { loading: () => <TableRowsSkeleton /> });
@@ -66,13 +67,13 @@ const PoliciesModule = dynamic(() => loadPolicies().then((m) => m.PoliciesModule
 const RiskRegisterModule = dynamic(() => loadRisks().then((m) => m.RiskRegisterModule), { loading: () => <TableRowsSkeleton /> });
 const SupplyChainMapModule = dynamic(() => loadRisks().then((m) => m.SupplyChainMapModule), { loading: () => <SupplyMapSkeleton /> });
 const EmergingThreatsModule = dynamic(() => loadThreats().then((m) => m.EmergingThreatsModule), { loading: () => <CardsGridSkeleton /> });
-const CommunitiesFederatedModule = dynamic(() => loadCommunities().then((m) => m.CommunitiesFederatedModule), { loading: () => <CardsGridSkeleton /> });
-const InsightsAuditModule = dynamic(() => loadCommunities().then((m) => m.InsightsAuditModule), { loading: () => <TableRowsSkeleton /> });
+const Communities = dynamic(() => loadCommunities().then((m) => m.Communities), { loading: () => <TableRowsSkeleton rows={4} cols={2} /> });
+const InsightsAuditModule = dynamic(() => loadInsights().then((m) => m.InsightsAuditModule), { loading: () => <TableRowsSkeleton /> });
 const SettingsModule = dynamic(() => loadSettings().then((m) => m.SettingsModule), { loading: () => <SettingsSkeleton /> });
 
 function preloadSections() {
   // A failed preload is retried when the section is opened.
-  for (const load of [loadVendors, loadDirectory, loadProfile, loadPolicies, loadRisks, loadThreats, loadCommunities, loadSettings]) load().catch(() => {});
+  for (const load of [loadVendors, loadDirectory, loadProfile, loadPolicies, loadRisks, loadThreats, loadCommunities, loadInsights, loadSettings]) load().catch(() => {});
 }
 
 type OrgNode = { org: any; children: OrgNode[] };
@@ -400,6 +401,9 @@ export default function DashboardPage() {
         break;
       case "threats":
         navigateTo("threats", { nextSelling });
+        break;
+      case "announcements":
+        navigateTo("communities", { nextSelling, dirTab: "subsidiaries" });
         break;
       default:
         navigateTo("action_centre", { nextSelling });
@@ -1078,7 +1082,7 @@ export default function DashboardPage() {
           {nav === "risks" && <RiskRegisterModule viewer={viewer} onNotify={notify} />}
           {nav === "network" && <SupplyChainMapModule viewer={viewer} onNotify={notify} />}
           {nav === "threats" && <EmergingThreatsModule supplier={supplier} viewer={viewer} isPlatformAdmin={!!session.user?.is_platform_admin} activityTick={activityTick} onNotify={notify} />}
-          {nav === "communities" && <CommunitiesFederatedModule onNotify={notify} />}
+          {nav === "communities" && <Communities role={org.role} supplier={supplier} targetTab={dirTargetTab} onOrgsChanged={() => loadCore(true)} onNotify={notify} />}
           {nav === "insights" && <InsightsAuditModule onNotify={notify} />}
           {nav === "settings" && <SettingsModule viewer={viewer} onNotify={notify} />}
         </main>

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bookmark, Columns3, MessageSquare, Search } from "lucide-react";
 import { apiFetch } from "@/lib/api";
-import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, LoadError, PageHeader } from "@/components/ui/Controls";
+import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, LoadError, PageHeader, SectionTabs } from "@/components/ui/Controls";
 import { DirectorySkeleton } from "@/components/ui/Skeleton";
 import { AddToComparison, CompareVendors } from "./discover/CompareVendors";
 import { Enquiries } from "./discover/Enquiries";
@@ -148,37 +148,7 @@ export function DiscoverVendors({
     <div className="space-y-6">
       <PageHeader title="Discover vendors" description="Find a vendor, check it against your security policy, and ask questions before you connect." />
 
-      <div
-        ref={tabs}
-        role="tablist"
-        aria-label="Discover vendors"
-        className="grid scroll-mt-4 grid-cols-2 gap-px overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[var(--border-hairline)] lg:grid-cols-4"
-      >
-        {SECTIONS.map(({ key, label, about, icon: Icon }) => {
-          const on = section === key;
-          return (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={on}
-              onClick={() => show(key)}
-              className={`flat flex items-start gap-3 px-4 py-3 text-left transition-colors duration-150 ${
-                on ? "bg-[#E1E9F7] shadow-[inset_0_-2px_0_var(--accent)]" : "bg-[var(--bg-canvas)] hover:bg-[#DFE8F6]"
-              }`}
-            >
-              <Icon aria-hidden="true" className={`mt-px h-[18px] w-[18px] shrink-0 max-sm:hidden ${on ? "text-[#2456A2]" : "text-[#546174]"}`} strokeWidth={1.5} />
-              <span className="min-w-0">
-                <span className="block text-[14px] font-medium leading-5 text-[#172235]">
-                  {label}
-                  {!!counts[key] && <span className="ml-1.5 font-normal tabular-nums text-[#2456A2]">{counts[key]}</span>}
-                </span>
-                <span className="block text-[12px] leading-[1.45] text-[#546174]">{about}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      <SectionTabs ref={tabs} label="Discover vendors" items={SECTIONS.map((s) => ({ ...s, count: counts[s.key] }))} value={section} onChange={show} />
 
       {direct && (
         <div className={`${CARD_CLS} flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[13px] text-[#39475C] sm:px-5`}>

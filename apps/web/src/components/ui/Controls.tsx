@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Copy, Search } from "lucide-react";
+import { Check, Copy, Search, type LucideIcon } from "lucide-react";
 
 export const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] font-normal text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
@@ -43,6 +43,59 @@ export function Steps({ items }: { items: [title: string, text: string][] }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+export type SectionTab<T extends string> = { key: T; label: string; about: string; icon: LucideIcon; count?: number };
+
+const TAB_COLUMNS: Record<number, string> = { 2: "sm:grid-cols-2", 3: "sm:grid-cols-3", 4: "grid-cols-2 lg:grid-cols-4" };
+
+/** The parts of a page, each with a line on what it is for. */
+export function SectionTabs<T extends string>({
+  label,
+  items,
+  value,
+  onChange,
+  ref,
+}: {
+  label: string;
+  items: readonly SectionTab<T>[];
+  value: T;
+  onChange: (key: T) => void;
+  ref?: React.Ref<HTMLDivElement>;
+}) {
+  return (
+    <div
+      ref={ref}
+      role="tablist"
+      aria-label={label}
+      className={`grid scroll-mt-4 gap-px overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[var(--border-hairline)] ${TAB_COLUMNS[items.length]}`}
+    >
+      {items.map(({ key, label, about, icon: Icon, count }) => {
+        const on = value === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            onClick={() => onChange(key)}
+            className={`flat flex items-start gap-3 px-4 py-3 text-left transition-colors duration-150 ${
+              on ? "bg-[#E1E9F7] shadow-[inset_0_-2px_0_var(--accent)]" : "bg-[var(--bg-canvas)] hover:bg-[#DFE8F6]"
+            }`}
+          >
+            <Icon aria-hidden="true" className={`mt-px h-[18px] w-[18px] shrink-0 max-sm:hidden ${on ? "text-[#2456A2]" : "text-[#546174]"}`} strokeWidth={1.5} />
+            <span className="min-w-0">
+              <span className="block text-[14px] font-medium leading-5 text-[#172235]">
+                {label}
+                {!!count && <span className="ml-1.5 font-normal tabular-nums text-[#2456A2]">{count}</span>}
+              </span>
+              <span className="block text-[12px] leading-[1.45] text-[#546174]">{about}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
   );
 }
 

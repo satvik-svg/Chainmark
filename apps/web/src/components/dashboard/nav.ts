@@ -19,6 +19,7 @@ export type NavOptions = {
   conn?: string | null;
   tab?: VendorDetailTab;
   taskId?: string;
+  /** The section to open on a page that has several. */
   dirTab?: string;
   openAddVendor?: boolean;
   replace?: boolean;
