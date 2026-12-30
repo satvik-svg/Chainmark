@@ -550,8 +550,15 @@ function VendorDetailWorkspace({
   const [messages, setMessages] = useState<any[]>([]);
   const [customAnswers, setCustomAnswers] = useState<any[]>([]);
   const [approvals, setApprovals] = useState<any[]>([]);
+  const [reviews, setReviews] = useState<any[]>([]);
   const [subSuppliers, setSubSuppliers] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
+
+  // Private -> Network upgrade modal
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [upgradeQuery, setUpgradeQuery] = useState("");
+  const [upgradeMatches, setUpgradeMatches] = useState<any[]>([]);
+  const [upgradeBusy, setUpgradeBusy] = useState(false);
 
   const [docForm, setDocForm] = useState({ file_name: "SOC2-TypeII-2026.txt", doc_category: "soc2", expires_at: "2027-12-31", content_text: "" });
   const [tcURL, setTcURL] = useState("");
@@ -571,7 +578,7 @@ function VendorDetailWorkspace({
 const [connection,fixes,chat,custom]=await Promise.all([apiFetch(`/api/v1/connections/${connectionId}`),apiFetch(`/api/v1/remediations?connection_id=${connectionId}`),apiFetch(`/api/v1/connections/${connectionId}/discussions`),apiFetch(`/api/v1/connections/${connectionId}/custom-answers`)])
 setConn(connection);setRems(fixes.remediations||[]);setMessages(chat.messages||[]);setCustomAnswers(custom.custom_answers||[]);return
 }
-const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = await Promise.all([
+const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes] = await Promise.all([
       apiFetch(`/api/v1/connections/${connectionId}`),
       apiFetch(`/api/v1/connections/${connectionId}/compliance`),
       apiFetch(`/api/v1/documents?connection_id=${connectionId}`),
@@ -582,6 +589,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
       apiFetch(`/api/v1/connections/${connectionId}/discussions`),
       apiFetch(`/api/v1/connections/${connectionId}/custom-answers`),
       apiFetch(`/api/v1/connections/${connectionId}/business-approvals`),
+      apiFetch(`/api/v1/connections/${connectionId}/reviews`).catch(() => ({ reviews: [] })),
     ]);
     setConn(cRes);
     setReport(repRes);
@@ -593,6 +601,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
     setMessages(mRes.messages || []);
     setCustomAnswers(caRes.custom_answers || []);
     setApprovals(apRes.approvals || []);
+    setReviews(revRes.reviews || []);
     if (cRes?.supplier_org_id) {
       apiFetch(`/api/v1/vendors/${cRes.supplier_org_id}/trust-centre`).then(setTrustCentre).catch(() => {});
       apiFetch(`/api/v1/own-critical-suppliers?org_id=${cRes.supplier_org_id}`)
@@ -718,13 +727,44 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
     }
   }
 
-  async function submitReview(status: "reviewed_approved" | "reviewed_rejected") {
-    await apiFetch(`/api/v1/connections/${connectionId}/reviews`, {
-      method: "POST",
-      body: JSON.stringify({ status, summary_notes: `Formal decision: ${status}` }),
-    });
-    onNotify(`Formal decision recorded: ${formatLabel(status)}`);
-    await refreshAll();
+  async function submitReview(status: "in_review" | "reviewed" | "reviewed_approved" | "reviewed_rejected") {
+    try {
+      await apiFetch(`/api/v1/connections/${connectionId}/reviews`, {
+        method: "POST",
+        body: JSON.stringify({ status, summary_notes: `Review stage: ${formatLabel(status)}` }),
+      });
+      onNotify(`Review status updated: ${formatLabel(status)}`);
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message || "Could not record review");
+    }
+  }
+
+  async function searchNetworkForUpgrade(q: string) {
+    setUpgradeQuery(q);
+    try {
+      const res = await apiFetch(`/api/v1/orgs/search?q=${encodeURIComponent(q.trim())}`);
+      setUpgradeMatches(res.organisations || []);
+    } catch {
+      setUpgradeMatches([]);
+    }
+  }
+
+  async function upgradePrivateRecord(networkOrgId: string, networkOrgName: string) {
+    setUpgradeBusy(true);
+    try {
+      await apiFetch(`/api/v1/connections/${connectionId}/upgrade-to-network`, {
+        method: "POST",
+        body: JSON.stringify({ network_supplier_org_id: networkOrgId }),
+      });
+      setUpgradeOpen(false);
+      onNotify(`Invite sent to ${networkOrgName} to take over this profile`);
+      await refreshAll();
+    } catch (err: any) {
+      onNotify(err.message || "Could not upgrade private record");
+    } finally {
+      setUpgradeBusy(false);
+    }
   }
 
   async function overrideControl(controlId: string, override_status: string) {
@@ -766,11 +806,46 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
             {report
               ? `Scope · ${conn.product_name || report.product_name || "Company profile"} · Policy · ${report.policy_name}`
               : `Scope · ${conn.product_name || "Company profile"} · Shared workspace`}
+            {reviews[0] ? ` · Stage · ${formatLabel(reviews[0].status)}` : ""}
           </p>
         </div>
 
         {!viewer && perspective === "client" && (
           <div className="flex flex-wrap items-center gap-2">
+            {conn.mode === "private_only" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUpgradeOpen(true);
+                  searchNetworkForUpgrade(conn.supplier_name || "");
+                }}
+                className={BTN_SECONDARY}
+              >
+                Invite to take over profile
+              </button>
+            )}
+            <label className="inline-flex items-center gap-1.5 text-[12px] text-[#546174]">
+              <span className="hidden sm:inline">Re-review</span>
+              <input
+                type="date"
+                aria-label="Next review due date"
+                value={conn.next_review_due_at ? String(conn.next_review_due_at).slice(0, 10) : ""}
+                onChange={async (e) => {
+                  if (!e.target.value) return;
+                  try {
+                    await apiFetch(`/api/v1/connections/${connectionId}`, {
+                      method: "PATCH",
+                      body: JSON.stringify({ next_review_due_at: e.target.value }),
+                    });
+                    onNotify(`Next review scheduled for ${e.target.value}`);
+                    await refreshAll();
+                  } catch (err: any) {
+                    onNotify(err.message || "Could not update review date");
+                  }
+                }}
+                className={INPUT_CLS}
+              />
+            </label>
             <select
               aria-label="Assigned policy"
               value={conn.policy_id || ""}
@@ -789,6 +864,21 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                 <option key={p.id} value={p.id}>{p.name}</option>
               ))}
             </select>
+            <select
+              aria-label="Review stage"
+              value=""
+              onChange={(e) => {
+                const v = e.target.value as "in_review" | "reviewed" | "reviewed_approved" | "reviewed_rejected" | "";
+                if (v) submitReview(v);
+              }}
+              className={INPUT_CLS}
+            >
+              <option value="">{reviews[0] ? `Stage: ${formatLabel(reviews[0].status)}` : "Set review stage…"}</option>
+              <option value="in_review">In review</option>
+              <option value="reviewed">Reviewed (pending sign-off)</option>
+              <option value="reviewed_approved">Approved</option>
+              <option value="reviewed_rejected">Rejected</option>
+            </select>
             <button onClick={() => submitReview("reviewed_approved")} className={BTN_PRIMARY}>
               Approve vendor
             </button>
@@ -801,6 +891,65 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
           </div>
         )}
       </div>
+
+      {/* Upgrade Private Record to Live Network Modal */}
+      {upgradeOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setUpgradeOpen(false)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="vendor-modal relative z-10 w-full max-w-[500px] rounded-[16px] border border-[#172235]/12 bg-[#FFFFFF] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.45)] space-y-4"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Invite vendor to take over profile</h2>
+                <p className="mt-1 text-[13px] text-[#546174]">
+                  Link this private record to the supplier&apos;s live Chainmark account. Your existing evidence, risks, and review history stay in one place.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUpgradeOpen(false)}
+                aria-label="Close modal"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
+              >
+                <X className="h-4 w-4" strokeWidth={1.6} />
+              </button>
+            </div>
+            <input
+              value={upgradeQuery}
+              onChange={(e) => searchNetworkForUpgrade(e.target.value)}
+              placeholder="Search listed suppliers on Chainmark..."
+              className={`w-full ${INPUT_CLS}`}
+            />
+            <div className="max-h-60 divide-y divide-[#172235]/8 overflow-y-auto rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB]">
+              {upgradeMatches.length === 0 ? (
+                <div className="px-4 py-6 text-center text-[13px] text-[#546174]">
+                  No listed network suppliers match &ldquo;{upgradeQuery}&rdquo;.
+                </div>
+              ) : (
+                upgradeMatches.map((m) => (
+                  <div key={m.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-medium text-[#172235]">{m.name}</div>
+                      <div className="truncate font-mono text-[11px] text-[#546174]">{m.primary_domain || "No domain"}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={upgradeBusy}
+                      onClick={() => upgradePrivateRecord(m.id, m.name)}
+                      className={BTN_PRIMARY}
+                    >
+                      {upgradeBusy ? "Linking…" : "Link & invite"}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {report&&(
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">

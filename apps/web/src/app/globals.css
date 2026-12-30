@@ -536,6 +536,22 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   .workspace main :is(input,textarea,select):not([type=checkbox],[type=radio]),.access form :is(input,select,textarea) { font-size:16px; }
 }
 
+@media print {
+  .workspace-sidebar,
+  .workspace header,
+  .workspace-notice,
+  button {
+    display: none !important;
+  }
+  .workspace,
+  .workspace-scroll {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #172235 !important;
+  }
+}
+
 /* Dark mode is opt-in, independent of device preferences. */
 :root[data-theme="dark"] {
   color-scheme: dark;

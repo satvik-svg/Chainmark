@@ -145,15 +145,29 @@ function SupplierListing({ org, activityTick = 0, targetTab, onNotify }: Props) 
               </div>
             </div>
 
-            {listing?.visibility === "unlisted" && (
-              <label>
-                Direct share link
+            {(listing?.visibility === "listed" || listing?.visibility === "unlisted") && (
+              <div className="rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB] p-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-[#172235]">Public Trust Profile link (no login required)</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = `${window.location.origin}/p/trust/${org.id}`;
+                      navigator.clipboard?.writeText(url).catch(() => {});
+                      onNotify("Public Trust Profile link copied");
+                    }}
+                    className="inline-flex h-8 items-center rounded-[7px] border border-[#172235]/12 bg-white px-3 text-[12px] font-medium text-[#172235] hover:bg-[#DFE8F6]"
+                  >
+                    Copy public link
+                  </button>
+                </div>
                 <input
                   readOnly
-                  value={location.origin + "/dashboard?listing=" + org.id}
+                  value={`${typeof window !== "undefined" ? window.location.origin : ""}/p/trust/${org.id}`}
                   onFocus={(e) => e.target.select()}
+                  className="h-9 w-full rounded-[8px] border border-[#172235]/10 bg-white px-3 font-mono text-[12px] text-[#39475C]"
                 />
-              </label>
+              </div>
             )}
 
             <div className="listing-actions border-t border-[#172235]/8 pt-4">

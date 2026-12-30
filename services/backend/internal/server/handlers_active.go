@@ -841,7 +841,7 @@ func (s *Server) handleCreateCommunityPost(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleListReviewSharingGrants(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT g.id, cm.name, so.name, oo.name, ro.name, g.status, g.share_risks, g.share_notes, g.created_at
+		SELECT g.id, cm.name, so.name, oo.name, ro.name, g.owner_client_org_id, g.status, g.share_risks, g.share_notes, g.created_at
 		FROM review_sharing_grants g
 		JOIN communities cm ON cm.id = g.community_id
 		JOIN organisations so ON so.id = g.supplier_org_id
@@ -857,13 +857,14 @@ func (s *Server) handleListReviewSharingGrants(w http.ResponseWriter, r *http.Re
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, cname, sname, oname, rname, st string
+		var id, cname, sname, oname, rname, ownerID, st string
 		var sr, sn bool
 		var ts time.Time
-		if rows.Scan(&id, &cname, &sname, &oname, &rname, &st, &sr, &sn, &ts) == nil {
+		if rows.Scan(&id, &cname, &sname, &oname, &rname, &ownerID, &st, &sr, &sn, &ts) == nil {
 			out = append(out, map[string]any{
 				"id": id, "community_name": cname, "supplier_name": sname,
-				"owner_org_name": oname, "recipient_org_name": rname, "status": st,
+				"owner_org_name": oname, "recipient_org_name": rname,
+				"is_owner": ownerID == ac.ActiveOrgID, "status": st,
 				"share_risks": sr, "share_notes": sn, "created_at": ts,
 			})
 		}

@@ -102,6 +102,53 @@ export function PoliciesModule({ viewer = false, onNotify }: { viewer?: boolean;
 
   const shown = policies.filter((p) => matchesText(`${p.name} ${p.description}`, query));
 
+  function buildStandardTemplate(key: "iso27001" | "soc2" | "nist"): Policy {
+    const specs = {
+      iso27001: {
+        name: "ISO 27001 Baseline",
+        description: "Pre-filled baseline aligned to ISO/IEC 27001 controls, annual audits, MFA, and 14-day critical patching.",
+        domains: new Set(["A", "B", "C", "D", "E", "F", "G", "H", "I"]),
+        patchDays: 14,
+        recoveryHours: 24,
+      },
+      soc2: {
+        name: "SOC 2 Type II Ready",
+        description: "Trust Services Criteria baseline focusing on governance, identity, software security, and availability.",
+        domains: new Set(["A", "B", "C", "D", "E", "F", "H", "I", "J"]),
+        patchDays: 30,
+        recoveryHours: 24,
+      },
+      nist: {
+        name: "NIST CSF Essential",
+        description: "Core cyber hygiene policy covering MFA, encryption, patching, backups, and incident response.",
+        domains: new Set(["A", "D", "E", "F", "H"]),
+        patchDays: 30,
+        recoveryHours: 48,
+      },
+    }[key];
+    const rules = controls
+      .filter((c) => specs.domains.has(String(c.code || "").split(".")[0]))
+      .map((c) => ({
+        control_id: c.id,
+        is_required: true,
+        severity: "high",
+        threshold:
+          c.code === PATCH_CONTROL
+            ? { max_value: specs.patchDays }
+            : c.code === RECOVERY_CONTROL
+            ? { max_value: specs.recoveryHours }
+            : null,
+      }));
+    return {
+      id: `tpl-${key}`,
+      name: specs.name,
+      description: specs.description,
+      is_default: false,
+      vendor_count: 0,
+      rules,
+    };
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -121,6 +168,35 @@ export function PoliciesModule({ viewer = false, onNotify }: { viewer?: boolean;
 
       {!loading && !error && (
         <>
+          {!viewer && controls.length > 0 && (
+            <div className={`${CARD_CLS} p-4`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-[13px] font-semibold text-[#172235]">Ready-made templates</div>
+                  <p className="text-[12px] text-[#546174]">Start from a standard framework baseline and customise any rule.</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      ["iso27001", "ISO 27001 Baseline"],
+                      ["soc2", "SOC 2 Type II Ready"],
+                      ["nist", "NIST CSF Essential"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setBuilder({ template: buildStandardTemplate(key) })}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[#172235]/12 bg-[#FFFFFF] px-3 text-[12px] font-medium text-[#172235] transition-colors hover:border-[#2456A2]/40 hover:bg-[#DFE8F6]"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-[#2456A2]" strokeWidth={1.6} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-[13px] text-[#546174]">
               {query ? `${shown.length} of ${policies.length} policies` : policies.length === 1 ? "1 policy" : `${policies.length} policies`}

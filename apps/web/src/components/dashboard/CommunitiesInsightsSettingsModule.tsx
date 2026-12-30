@@ -23,16 +23,22 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
   const [postsLoading, setPostsLoading] = useState(false);
   const [postForm, setPostForm] = useState({ title: "", body: "" });
   const [fed, setFed] = useState<any>(null);
+  const [grants, setGrants] = useState<any[]>([]);
   const [subForm, setSubForm] = useState({ name: "", domain: "" });
   const [commForm, setCommForm] = useState({ title: "", body: "" });
   const signalsRef = useRef<HTMLDivElement | null>(null);
 
   async function load() {
     try {
-      const [cRes, fRes] = await Promise.all([apiFetch("/api/v1/communities"), apiFetch("/api/v1/federated/overview")]);
+      const [cRes, fRes, gRes] = await Promise.all([
+        apiFetch("/api/v1/communities"),
+        apiFetch("/api/v1/federated/overview"),
+        apiFetch("/api/v1/review-sharing/grants").catch(() => ({ grants: [] })),
+      ]);
       const list = cRes.communities || [];
       setCommunities(list);
       setFed(fRes);
+      setGrants(gRes.grants || []);
       // Automatically keep the first joined community open across page reloads so posts stay visible
       if (!activeComm) {
         const joined = list.find((c: any) => c.is_member);
@@ -212,6 +218,90 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
                 ))}
               </div>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Peer Review Sharing */}
+      <div className="space-y-4 border-t border-[#172235]/8 pt-8">
+        <div>
+          <h2 className="inline-flex items-center gap-2 text-[22px] font-semibold tracking-[-0.02em] text-[#172235]">
+            Shared peer reviews
+            <InfoTip align="left" text="Share completed supplier assessments with trusted peers inside the same industry community." />
+          </h2>
+          <p className="mt-1 text-[13px] text-[#546174]">
+            Approve or revoke requests from community peers to view your supplier review outcomes.
+          </p>
+        </div>
+
+        {grants.length === 0 ? (
+          <div className="rounded-[14px] border border-dashed border-[#172235]/12 bg-[#F1F4F8] px-5 py-7 text-center text-[13px] text-[#546174]">
+            No peer review sharing grants yet. When another member of your community requests a shared supplier review, it will appear here.
+          </div>
+        ) : (
+          <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
+            <table className="w-full text-left">
+              <thead>
+                <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
+                  <th className="px-5 py-3 font-normal">Supplier</th>
+                  <th className="px-5 py-3 font-normal">Community</th>
+                  <th className="px-5 py-3 font-normal">Owner → Recipient</th>
+                  <th className="px-5 py-3 font-normal">Status</th>
+                  <th className="px-5 py-3 text-right font-normal">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#172235]/6 text-[13px]">
+                {grants.map((g) => (
+                  <tr key={g.id}>
+                    <td className="px-5 py-3 font-medium text-[#172235]">{g.supplier_name}</td>
+                    <td className="px-5 py-3 text-[#39475C]">{g.community_name}</td>
+                    <td className="px-5 py-3 text-[#546174]">{g.owner_org_name} → {g.recipient_org_name}</td>
+                    <td className="px-5 py-3 font-mono text-[12px] text-[#2456A2]">{g.status}</td>
+                    <td className="px-5 py-3 text-right">
+                      {g.is_owner && g.status === "requested" && (
+                        <div className="inline-flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/v1/review-sharing/grants/${g.id}`, { method: "PATCH", body: JSON.stringify({ status: "approved" }) });
+                              onNotify("Peer review sharing approved");
+                              await load();
+                            }}
+                            className={BTN_PRIMARY}
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/v1/review-sharing/grants/${g.id}`, { method: "PATCH", body: JSON.stringify({ status: "revoked" }) });
+                              onNotify("Peer review request declined");
+                              await load();
+                            }}
+                            className={BTN_SECONDARY}
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      )}
+                      {g.is_owner && g.status === "approved" && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/v1/review-sharing/grants/${g.id}`, { method: "PATCH", body: JSON.stringify({ status: "revoked" }) });
+                            onNotify("Peer review access revoked");
+                            await load();
+                          }}
+                          className={BTN_SECONDARY}
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>
@@ -578,10 +668,20 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
             <h2 className="text-[20px] font-medium text-[#172235]">Audit log</h2>
             <p className="mt-0.5 text-[13px] text-[#546174]">Timestamped history of workspace activity.</p>
           </div>
-          <a href="/api/v1/audit-logs/export.csv" className={BTN_SECONDARY}>
-            <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Export CSV
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className={BTN_SECONDARY}
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Export PDF report
+            </button>
+            <a href="/api/v1/audit-logs/export.csv" className={BTN_SECONDARY}>
+              <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Export CSV
+            </a>
+          </div>
         </div>
 
         <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">

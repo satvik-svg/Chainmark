@@ -143,6 +143,55 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleListConnectionReviews(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+	if !isValidUUID(connID) {
+		writeError(w, http.StatusBadRequest, "invalid connection id")
+		return
+	}
+	var allowed bool
+	_ = s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM connections WHERE id = $1 AND (client_org_id = $2 OR supplier_org_id = $2))`, connID, ac.ActiveOrgID).Scan(&allowed)
+	if !allowed {
+		writeError(w, http.StatusForbidden, "access denied")
+		return
+	}
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT cr.id, cr.status, cr.compliance_score, cr.non_compliant_count, cr.open_risks_count,
+		       cr.expires_at, cr.summary_notes, COALESCE(u.full_name, u.email, 'Security analyst'), cr.created_at
+		FROM connection_reviews cr
+		LEFT JOIN users u ON u.id = cr.reviewed_by
+		WHERE cr.connection_id = $1
+		ORDER BY cr.created_at DESC
+		LIMIT 25
+	`, connID)
+	if err != nil {
+		writeServerError(w, err, "failed to load reviews")
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, status, notes, reviewer string
+		var score float64
+		var nc, risks int
+		var exp *time.Time
+		var ts time.Time
+		if rows.Scan(&id, &status, &score, &nc, &risks, &exp, &notes, &reviewer, &ts) == nil {
+			item := map[string]any{
+				"id": id, "status": status, "compliance_score": score,
+				"non_compliant_count": nc, "open_risks_count": risks,
+				"summary_notes": notes, "reviewer": reviewer, "created_at": ts,
+			}
+			if exp != nil {
+				item["expires_at"] = exp.Format("2006-01-02")
+			}
+			out = append(out, item)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reviews": out})
+}
+
 func (s *Server) handleCreateConnectionReview(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	connID := chi.URLParam(r, "id")
@@ -157,7 +206,7 @@ func (s *Server) handleCreateConnectionReview(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req struct {
-		Status       string `json:"status"` // reviewed, reviewed_approved, reviewed_rejected
+		Status       string `json:"status"` // in_review, reviewed, reviewed_approved, reviewed_rejected
 		SummaryNotes string `json:"summary_notes"`
 		ExpiresAt    string `json:"expires_at"`
 	}
@@ -168,8 +217,8 @@ func (s *Server) handleCreateConnectionReview(w http.ResponseWriter, r *http.Req
 	if req.Status == "" {
 		req.Status = "reviewed_approved"
 	}
-	if req.Status != "reviewed" && req.Status != "reviewed_approved" && req.Status != "reviewed_rejected" {
-		writeError(w, http.StatusBadRequest, "status must be reviewed, reviewed_approved, or reviewed_rejected")
+	if req.Status != "in_review" && req.Status != "reviewed" && req.Status != "reviewed_approved" && req.Status != "reviewed_rejected" {
+		writeError(w, http.StatusBadRequest, "status must be in_review, reviewed, reviewed_approved, or reviewed_rejected")
 		return
 	}
 
@@ -201,6 +250,9 @@ func (s *Server) handleCreateConnectionReview(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
+	}
+	if req.ExpiresAt != "" {
+		_, _ = s.pool.Exec(r.Context(), `UPDATE connections SET next_review_due_at = $1::date::timestamptz, updated_at = NOW() WHERE id = $2`, req.ExpiresAt, connID)
 	}
 
 	// Dispatch Procurement/Slack webhook when vendor is approved or rejected!

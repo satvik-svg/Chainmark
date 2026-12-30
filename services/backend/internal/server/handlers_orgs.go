@@ -670,10 +670,11 @@ func (s *Server) handleUpdateConnection(w http.ResponseWriter, r *http.Request) 
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	var req struct {
-		Criticality *string `json:"criticality"`
-		PolicyID    *string `json:"policy_id"`
-		ProductID   *string `json:"product_id"`
-		ClientNotes *string `json:"client_notes"`
+		Criticality     *string `json:"criticality"`
+		PolicyID        *string `json:"policy_id"`
+		ProductID       *string `json:"product_id"`
+		ClientNotes     *string `json:"client_notes"`
+		NextReviewDueAt *string `json:"next_review_due_at"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -693,15 +694,22 @@ func (s *Server) handleUpdateConnection(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	if req.NextReviewDueAt != nil && strings.TrimSpace(*req.NextReviewDueAt) != "" {
+		if _, err := time.Parse("2006-01-02", strings.TrimSpace(*req.NextReviewDueAt)); err != nil {
+			writeError(w, http.StatusBadRequest, "next_review_due_at must be YYYY-MM-DD")
+			return
+		}
+	}
 	_, err := s.pool.Exec(r.Context(), `
 		UPDATE connections SET
 			criticality = COALESCE($1, criticality),
 			policy_id = CASE WHEN $2::text IS NULL THEN policy_id ELSE NULLIF($2, '')::uuid END,
 			product_id = COALESCE(NULLIF($3, '')::uuid, product_id),
 			client_notes = COALESCE($4, client_notes),
+			next_review_due_at = CASE WHEN $5::text IS NULL THEN next_review_due_at ELSE NULLIF($5, '')::date::timestamptz END,
 			updated_at = NOW()
-		WHERE id = $5 AND client_org_id = $6
-	`, req.Criticality, req.PolicyID, req.ProductID, req.ClientNotes, id, ac.ActiveOrgID)
+		WHERE id = $6 AND client_org_id = $7
+	`, req.Criticality, req.PolicyID, req.ProductID, req.ClientNotes, req.NextReviewDueAt, id, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
