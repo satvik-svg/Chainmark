@@ -32,8 +32,9 @@ type Server struct {
 	rlMu       sync.Mutex
 	loginHits  map[string][]time.Time
 	// dummyPasswordHash lets failed logins for unknown emails cost the same
-	// hashing time as wrong passwords for real accounts.
-	dummyPasswordHash string
+	// hashing time as wrong passwords for real accounts. It is computed on the
+	// first login rather than at startup, where it slowed every cold start.
+	dummyPasswordHash func() string
 }
 
 type authCtxKey struct{}
@@ -58,7 +59,10 @@ func New(cfg *config.Config, pool *pgxpool.Pool, dispatcher *jobs.Dispatcher) *S
 		dispatcher: dispatcher,
 		loginHits:  map[string][]time.Time{},
 	}
-	s.dummyPasswordHash, _ = crypto.HashPassword("chainmark-timing-equaliser")
+	s.dummyPasswordHash = sync.OnceValue(func() string {
+		hash, _ := crypto.HashPassword("chainmark-timing-equaliser")
+		return hash
+	})
 	s.router = s.buildRouter()
 	return s
 }

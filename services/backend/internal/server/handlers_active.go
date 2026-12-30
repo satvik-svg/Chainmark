@@ -962,21 +962,32 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 	ac := getAuth(r)
 	ctx := r.Context()
 	var totalVendors, privateVendors, networkVendors, openRisks, highRisks, openRemediations, expiringDocs, totalScans int
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE client_org_id = $1`, ac.ActiveOrgID).Scan(&totalVendors)
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE client_org_id = $1 AND mode = 'private_only'`, ac.ActiveOrgID).Scan(&privateVendors)
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM connections WHERE client_org_id = $1 AND mode = 'network_connected'`, ac.ActiveOrgID).Scan(&networkVendors)
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM risks WHERE client_org_id = $1 AND status = 'open'`, ac.ActiveOrgID).Scan(&openRisks)
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM risks WHERE client_org_id = $1 AND status = 'open' AND risk_score >= 15`, ac.ActiveOrgID).Scan(&highRisks)
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM remediation_requests rr JOIN connections c ON c.id = rr.connection_id WHERE c.client_org_id = $1 AND rr.status IN ('open','in_progress')`, ac.ActiveOrgID).Scan(&openRemediations)
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE owner_org_id = $1 AND expires_at IS NOT NULL AND expires_at <= CURRENT_DATE + INTERVAL '30 days'`, ac.ActiveOrgID).Scan(&expiringDocs)
-	_ = s.pool.QueryRow(ctx, `SELECT count(*) FROM external_scan_results r JOIN external_assets a ON a.id = r.asset_id JOIN connections c ON c.supplier_org_id = a.supplier_org_id WHERE c.client_org_id = $1`, ac.ActiveOrgID).Scan(&totalScans)
-
 	var avgScore float64
-	_ = s.pool.QueryRow(ctx, `
-		SELECT COALESCE(AVG(cr.compliance_score), 0)
-		FROM connection_reviews cr JOIN connections c ON c.id = cr.connection_id
-		WHERE c.client_org_id = $1
-	`, ac.ActiveOrgID).Scan(&avgScore)
+	// One statement, so the dashboard costs one database round trip, not nine.
+	if err := s.pool.QueryRow(ctx, `
+		SELECT v.total, v.private, v.network, k.open, k.high,
+		       (SELECT count(*) FROM remediation_requests rr JOIN connections c ON c.id = rr.connection_id
+		        WHERE c.client_org_id = $1 AND rr.status IN ('open','in_progress')),
+		       (SELECT count(*) FROM documents
+		        WHERE owner_org_id = $1 AND expires_at IS NOT NULL AND expires_at <= CURRENT_DATE + INTERVAL '30 days'),
+		       (SELECT count(*) FROM external_scan_results r
+		        JOIN external_assets a ON a.id = r.asset_id
+		        JOIN connections c ON c.supplier_org_id = a.supplier_org_id
+		        WHERE c.client_org_id = $1),
+		       (SELECT COALESCE(AVG(cr.compliance_score), 0)
+		        FROM connection_reviews cr JOIN connections c ON c.id = cr.connection_id
+		        WHERE c.client_org_id = $1)
+		FROM (SELECT count(*) AS total,
+		             count(*) FILTER (WHERE mode = 'private_only') AS private,
+		             count(*) FILTER (WHERE mode = 'network_connected') AS network
+		      FROM connections WHERE client_org_id = $1) v,
+		     (SELECT count(*) AS open, count(*) FILTER (WHERE risk_score >= 15) AS high
+		      FROM risks WHERE client_org_id = $1 AND status = 'open') k
+	`, ac.ActiveOrgID).Scan(&totalVendors, &privateVendors, &networkVendors, &openRisks, &highRisks,
+		&openRemediations, &expiringDocs, &totalScans, &avgScore); err != nil {
+		writeServerError(w, err, "reporting is temporarily unavailable")
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"total_vendors":        totalVendors,

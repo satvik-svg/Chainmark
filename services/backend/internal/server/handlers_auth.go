@@ -201,6 +201,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Resolved before the lookup, so the one-off cost of creating it never
+	// depends on whether the account exists.
+	dummyHash := s.dummyPasswordHash()
+
 	var userID, pwHash, fullName string
 	var mfaEnabled, emailVerified bool
 	var totpEnc *string
@@ -211,7 +215,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Spend the same hashing time as a real check so response timing does
 		// not reveal which emails have accounts.
-		_ = crypto.VerifyPassword(req.Password, s.dummyPasswordHash)
+		_ = crypto.VerifyPassword(req.Password, dummyHash)
 		writeError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
@@ -279,15 +283,14 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var orgName, orgType, domain string
 	var aiEnabled bool
-	if ac.ActiveOrgID != "" {
-		_ = s.pool.QueryRow(r.Context(), `
-			SELECT name, org_type, COALESCE(primary_domain, ''), ai_enabled FROM organisations WHERE id = $1
-		`, ac.ActiveOrgID).Scan(&orgName, &orgType, &domain, &aiEnabled)
-	}
-	emailVerified := true
-	if ac.UserID != "" {
-		_ = s.pool.QueryRow(r.Context(), `SELECT email_verified_at IS NOT NULL FROM users WHERE id = $1`, ac.UserID).Scan(&emailVerified)
-	}
+	emailVerified := true // API keys have no user, so there is no address to confirm.
+	_ = s.pool.QueryRow(r.Context(), `
+		SELECT COALESCE(o.name, ''), COALESCE(o.org_type, ''), COALESCE(o.primary_domain, ''), COALESCE(o.ai_enabled, FALSE),
+		       $2 = '' OR u.email_verified_at IS NOT NULL
+		FROM (SELECT 1) one
+		LEFT JOIN organisations o ON o.id = NULLIF($1, '')::uuid
+		LEFT JOIN users u ON u.id = NULLIF($2, '')::uuid
+	`, ac.ActiveOrgID, ac.UserID).Scan(&orgName, &orgType, &domain, &aiEnabled, &emailVerified)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
 			"id":             ac.UserID,
