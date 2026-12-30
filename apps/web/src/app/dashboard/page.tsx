@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -35,6 +35,42 @@ import { VendorsModule, type VendorDetailTab, type VendorTarget } from "@/compon
 import { MyProfileModule, PoliciesModule } from "@/components/dashboard/ProfilePoliciesModule";
 import { RiskRegisterModule, SupplyChainMapModule, EmergingThreatsModule } from "@/components/dashboard/RisksNetworkThreatsModule";
 import { CommunitiesFederatedModule, InsightsAuditModule, SettingsIntegrationsModule } from "@/components/dashboard/CommunitiesInsightsSettingsModule";
+
+type OrgNode = { org: any; children: OrgNode[] };
+
+function hasListedParent(o: any, byId: Map<string, any>) {
+  return Boolean(o.parent_org_id) && o.parent_org_id !== o.id && byId.has(o.parent_org_id);
+}
+
+// Nests each subsidiary under its federated parent when the parent is also in
+// the list. Anything a top-level organisation does not reach (a cycle) is
+// listed at the top level, so every organisation is always shown once.
+function buildOrgTree(orgs: any[]): OrgNode[] {
+  const byId = new Map(orgs.map((o) => [o.id, o]));
+  const children = new Map<string, any[]>();
+  for (const o of orgs) {
+    if (hasListedParent(o, byId)) children.set(o.parent_org_id, [...(children.get(o.parent_org_id) || []), o]);
+  }
+  const seen = new Set<string>();
+  const build = (o: any): OrgNode => {
+    seen.add(o.id);
+    const node: OrgNode = { org: o, children: [] };
+    for (const c of children.get(o.id) || []) if (!seen.has(c.id)) node.children.push(build(c));
+    return node;
+  };
+  const roots = orgs.filter((o) => !hasListedParent(o, byId)).map(build);
+  for (const o of orgs) if (!seen.has(o.id)) roots.push(build(o));
+  return roots;
+}
+
+function initialsOf(name: string) {
+  return (name || "C")
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((s) => s[0]?.toUpperCase() || "")
+    .join("");
+}
 
 type NavKey =
   | "directory"
@@ -537,12 +573,57 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
     .map((s: string) => s[0]?.toUpperCase() || "")
     .join("");
 
-  const orgInitials = (session.active_org?.name || "C")
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((s: string) => s[0]?.toUpperCase() || "")
-    .join("");
+  const orgInitials = initialsOf(session.active_org?.name);
+  const orgTree = buildOrgTree(orgs);
+  const activeParentId = orgs.find((o) => o.id === session.active_org?.id)?.parent_org_id;
+  const activeParent = activeParentId ? orgs.find((o) => o.id === activeParentId) : undefined;
+  const workspaceLabel = activeParent ? `Subsidiary of ${activeParent.name}` : supplier ? "Vendor workspace" : "Client workspace";
+
+  const renderOrgNode = (node: OrgNode, depth: number): ReactNode => {
+    const o = node.org;
+    const isCurrent = o.id === session.active_org?.id;
+    const count = node.children.length;
+    return (
+      <div key={o.id}>
+        <button
+          type="button"
+          title={o.name}
+          aria-current={isCurrent ? "true" : undefined}
+          onClick={() => {
+            setSwitcherOpen(false);
+            if (!isCurrent) switchOrg(o.id);
+          }}
+          className={`flex w-full items-center gap-2.5 rounded-[8px] text-left text-[13px] transition-colors ${depth === 0 ? "px-2 py-1.5" : "px-2.5 py-2"} ${
+            isCurrent ? "bg-[#DFE8F6] font-medium text-[#172235]" : "text-[#39475C] hover:bg-[#F1F4F8]"
+          }`}
+        >
+          {depth === 0 && (
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] bg-[#2456A2]/12 font-mono text-[11px] font-semibold text-[#2456A2]">
+              {initialsOf(o.name)}
+            </span>
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="line-clamp-2 break-words">{o.name}</span>
+            {count > 0 && (
+              <span className="block text-[11px] font-normal text-[#546174]">
+                {count} {count === 1 ? "subsidiary" : "subsidiaries"}
+              </span>
+            )}
+          </span>
+          {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-[#2456A2]" strokeWidth={2} />}
+        </button>
+        {count > 0 && (
+          <div
+            role="group"
+            aria-label={`Subsidiaries of ${o.name}`}
+            className={`mt-0.5 space-y-0.5 border-l border-[#172235]/12 pl-2 ${depth === 0 ? "ml-[22px]" : "ml-3"}`}
+          >
+            {node.children.map((c) => renderOrgNode(c, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderSidebar = (isMobile = false) => {
     const collapsed = !isMobile && sidebarCollapsed;
@@ -591,7 +672,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                 setSwitcherOpen((v) => !v);
               }
             }}
-            title={collapsed ? `${session.active_org?.name} (${supplier ? "Vendor" : "Client"})` : undefined}
+            title={`${session.active_org?.name} · ${workspaceLabel}`}
             className={`workspace-switcher-btn flex w-full items-center rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB] text-left transition-colors hover:border-[#2456A2]/40 ${
               collapsed ? "justify-center p-2" : "justify-between gap-2.5 px-3 py-2.5"
             }`}
@@ -604,7 +685,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                 <div className="min-w-0">
                   <div className="truncate text-[13px] font-semibold text-[#172235]">{session.active_org?.name}</div>
                   <div className="truncate text-[11px] text-[#546174]">
-                    {supplier ? "Vendor workspace" : "Client workspace"}
+                    {workspaceLabel}
                     {viewer ? " · Read only" : ""}
                   </div>
                 </div>
@@ -616,7 +697,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           {switcherOpen && !collapsed && (
             <>
               <div className="fixed inset-0 z-30" onClick={() => setSwitcherOpen(false)} />
-              <div className="workspace-popover absolute top-[calc(100%-4px)] right-3 left-3 z-40 rounded-[12px] border border-[#172235]/12 bg-[#FFFFFF] p-2.5 shadow-[0_16px_40px_rgba(15,23,42,0.18)]">
+              <div className="workspace-popover absolute top-[calc(100%-4px)] left-3 z-40 w-[288px] max-w-[calc(100vw-24px)] rounded-[12px] border border-[#172235]/12 bg-[#FFFFFF] p-2.5 shadow-[0_16px_40px_rgba(15,23,42,0.18)]">
                 {org.org_type === "both" && (
                   <div className="mb-2.5">
                     <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Mode</div>
@@ -650,27 +731,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                 )}
 
                 <div className="mb-1 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Organisations</div>
-                <div className="max-h-40 space-y-0.5 overflow-y-auto">
-                  {orgs.map((o) => {
-                    const isCurrent = o.id === session.active_org?.id;
-                    return (
-                      <button
-                        key={o.id}
-                        type="button"
-                        onClick={() => {
-                          setSwitcherOpen(false);
-                          if (!isCurrent) switchOrg(o.id);
-                        }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-[13px] transition-colors ${
-                          isCurrent ? "bg-[#DFE8F6] font-medium text-[#172235]" : "text-[#39475C] hover:bg-[#F1F4F8]"
-                        }`}
-                      >
-                        <span className="truncate">{o.name}</span>
-                        {isCurrent && <Check className="h-3.5 w-3.5 shrink-0 text-[#2456A2]" strokeWidth={2} />}
-                      </button>
-                    );
-                  })}
-                </div>
+                <div className="max-h-72 space-y-0.5 overflow-y-auto">{orgTree.map((node) => renderOrgNode(node, 0))}</div>
 
                 <div className="mt-2 border-t border-[#172235]/8 pt-2">
                   <button

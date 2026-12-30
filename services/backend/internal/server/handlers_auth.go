@@ -311,10 +311,22 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleAvailableOrgs lists the caller's organisations. parent_org_id names the
+// federated parent of a subsidiary so the switcher can nest it, and is set only
+// when the caller also belongs to that parent: it never reveals an organisation
+// the caller cannot already see.
 func (s *Server) handleAvailableOrgs(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	rows, err := s.pool.Query(r.Context(), `
-		SELECT o.id, o.name, o.slug, o.org_type, COALESCE(o.primary_domain, ''), m.role
+		SELECT o.id, o.name, o.slug, o.org_type, COALESCE(o.primary_domain, ''), m.role,
+		       COALESCE((
+		           SELECT f.parent_org_id::text
+		           FROM federated_sub_entities f
+		           JOIN org_memberships pm ON pm.org_id = f.parent_org_id AND pm.user_id = $1
+		           WHERE f.child_org_id = o.id
+		           ORDER BY f.created_at, f.parent_org_id
+		           LIMIT 1
+		       ), '') AS parent_org_id
 		FROM org_memberships m
 		JOIN organisations o ON o.id = m.org_id
 		WHERE m.user_id = $1
@@ -327,11 +339,11 @@ func (s *Server) handleAvailableOrgs(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, name, slug, otype, domain, role string
-		if rows.Scan(&id, &name, &slug, &otype, &domain, &role) == nil {
+		var id, name, slug, otype, domain, role, parentID string
+		if rows.Scan(&id, &name, &slug, &otype, &domain, &role, &parentID) == nil {
 			out = append(out, map[string]any{
 				"id": id, "name": name, "slug": slug, "org_type": otype, "domain": domain, "role": role,
-				"is_active": id == ac.ActiveOrgID,
+				"is_active": id == ac.ActiveOrgID, "parent_org_id": parentID,
 			})
 		}
 	}
