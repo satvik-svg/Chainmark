@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ReactFlow, Background, Controls, Node, Edge, Position } from "@xyflow/react";
 import { Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -11,13 +11,30 @@ const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
 
 const BTN_PRIMARY =
-  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] bg-[#172235] px-4 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]";
+  "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] bg-[#172235] px-4 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98] disabled:opacity-50";
 
-export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void }) {
+function newSubmissionKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    return (ch === "x" ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+export function RiskRegisterModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
   const [risks, setRisks] = useState<any[]>([]);
   const [connections, setConnections] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({ name: "", description: "", connection_id: "", risk_type: "Cybersecurity", likelihood: 4, impact: 4 });
+  const submissionKeyRef = useRef<string>("");
+
+  function updateForm(patch: Partial<typeof form>) {
+    submissionKeyRef.current = "";
+    setForm((prev) => ({ ...prev, ...patch }));
+  }
 
   async function load() {
     try {
@@ -28,14 +45,28 @@ export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void
       setLoading(false);
     }
   }
-  useEffect(() => { load().catch(() => {}); }, []);
+  useEffect(() => { load().catch((e) => onNotify(e.message)); }, []);
 
   async function createRisk(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch("/api/v1/risks", { method: "POST", body: JSON.stringify(form) });
-    setForm({ name: "", description: "", connection_id: "", risk_type: "Cybersecurity", likelihood: 4, impact: 4 });
-    onNotify("Risk logged in register");
-    await load();
+    if (submitting || !form.name.trim()) return;
+    setSubmitting(true);
+    const key = submissionKeyRef.current || (submissionKeyRef.current = newSubmissionKey());
+    try {
+      await apiFetch("/api/v1/risks", {
+        method: "POST",
+        headers: { "Idempotency-Key": key },
+        body: JSON.stringify(form),
+      });
+      submissionKeyRef.current = "";
+      setForm({ name: "", description: "", connection_id: "", risk_type: "Cybersecurity", likelihood: 4, impact: 4 });
+      onNotify("Risk logged in register");
+      await load();
+    } catch (err: any) {
+      onNotify(err.message || "Failed to log risk");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const matrixCounts: Record<string, number> = {};
@@ -54,32 +85,34 @@ export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
+        {!viewer && (
         <form onSubmit={createRisk} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3 lg:col-span-7">
           <div className="text-[15px] font-medium text-[#172235]">Log new risk</div>
-          <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Risk title" className={`w-full ${INPUT_CLS}`} />
-          <textarea rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Operational or regulatory impact" className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
+          <input required value={form.name} onChange={(e) => updateForm({ name: e.target.value })} placeholder="Risk title" className={`w-full ${INPUT_CLS}`} />
+          <textarea rows={2} value={form.description} onChange={(e) => updateForm({ description: e.target.value })} placeholder="Operational or regulatory impact" className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
           <div className="grid gap-3 sm:grid-cols-3">
-            <select value={form.connection_id} onChange={(e) => setForm({ ...form, connection_id: e.target.value })} className={INPUT_CLS}>
+            <select value={form.connection_id} onChange={(e) => updateForm({ connection_id: e.target.value })} className={INPUT_CLS}>
               <option value="">General risk</option>
               {connections.map((c) => <option key={c.id} value={c.id}>{c.supplier_name}</option>)}
             </select>
             <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
               <span>Likelihood</span>
-              <input type="number" min={1} max={5} value={form.likelihood} onChange={(e) => setForm({ ...form, likelihood: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
+              <input type="number" min={1} max={5} value={form.likelihood} onChange={(e) => updateForm({ likelihood: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
             </label>
             <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
               <span>Impact</span>
-              <input type="number" min={1} max={5} value={form.impact} onChange={(e) => setForm({ ...form, impact: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
+              <input type="number" min={1} max={5} value={form.impact} onChange={(e) => updateForm({ impact: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
             </label>
           </div>
           <div className="flex items-center justify-between pt-1">
             <span className="font-mono text-[13px] text-[#39475C]">Computed score: {form.likelihood * form.impact} / 25</span>
-            <button type="submit" className={BTN_PRIMARY}>Log risk</button>
+            <button type="submit" disabled={submitting} className={BTN_PRIMARY}>{submitting ? "Logging..." : "Log risk"}</button>
           </div>
         </form>
+        )}
 
         {/* Quiet 5x5 Heatmap */}
-        <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 lg:col-span-5">
+        <div className={`rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 ${viewer ? "lg:col-span-12" : "lg:col-span-5"}`}>
           <div className="flex items-center justify-between">
             <span className="text-[14px] font-medium text-[#172235]">Open risk matrix</span>
             <span className="font-mono text-[11px] text-[#546174]">Likelihood × Impact</span>
@@ -150,7 +183,7 @@ export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void
                 </td>
                 <td className="px-5 py-3.5"><StatusIndicator status={rk.status} /></td>
                 <td className="px-5 py-3.5 text-right">
-                  {rk.status !== "closed" && (
+                  {!viewer && rk.status !== "closed" && (
                     <button
                       onClick={async () => {
                         await apiFetch(`/api/v1/risks/${rk.id}`, { method: "PATCH", body: JSON.stringify({ status: "closed" }) });
@@ -172,7 +205,7 @@ export function RiskRegisterModule({ onNotify }: { onNotify: (m: string) => void
   );
 }
 
-export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => void }) {
+export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
   const [graph, setGraph] = useState<any>({ nodes: [], edges: [], concentration_risks: [] });
   const [loading, setLoading] = useState(true);
   const [subForm, setSubForm] = useState({ supplier_name: "", supplier_domain: "", service_description: "Core Cloud Infrastructure", criticality: "critical" });
@@ -316,6 +349,7 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
         )}
       </div>
 
+      {!viewer && (
       <form onSubmit={addMyCriticalSupplier} className="flex flex-wrap items-center gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
         <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="Declare critical sub-supplier (e.g. Cloudflare)" className={`flex-1 ${INPUT_CLS}`} />
         <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="Domain" className={`w-48 ${INPUT_CLS}`} />
@@ -324,11 +358,22 @@ export function SupplyChainMapModule({ onNotify }: { onNotify: (m: string) => vo
           Add dependency
         </button>
       </form>
+      )}
     </div>
   );
 }
 
-export function EmergingThreatsModule({ onNotify }: { onNotify: (m: string) => void }) {
+export function EmergingThreatsModule({
+  supplier = false,
+  viewer = false,
+  activityTick = 0,
+  onNotify,
+}: {
+  supplier?: boolean;
+  viewer?: boolean;
+  activityTick?: number;
+  onNotify: (m: string) => void;
+}) {
   const [threats, setThreats] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
@@ -349,7 +394,7 @@ update()
 window.addEventListener("focus",update)
 const timer=setInterval(update,30000)
 return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
-},[selected])
+},[selected, activityTick])
 
   async function loadMetrics(id: string) {
 
@@ -383,10 +428,13 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
       <div>
         <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">Threats</h1>
         <p className="mt-1 text-[14px] text-[#546174]">
-          Alert connected suppliers and track incident responses.
+          {supplier
+            ? "Review security alerts from your clients and submit your organisation's response."
+            : "Alert connected suppliers and track incident responses."}
         </p>
       </div>
 
+      {!supplier && !viewer && (
       <form onSubmit={publish} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
         <div className="text-[15px] font-medium text-[#172235]">Publish supply-chain threat alert</div>
         <div className="grid gap-3 sm:grid-cols-3">
@@ -398,6 +446,7 @@ return ()=>{window.removeEventListener("focus",update);clearInterval(timer)}
           Publish alert
         </button>
       </form>
+      )}
 
       <div className="space-y-4">
         {loading && threats.length === 0 && (

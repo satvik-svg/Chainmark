@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Send, RefreshCw, ExternalLink, ArrowLeft, X } from "lucide-react";
 import { apiFetch, gradeTextClass, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 import { Skeleton, VendorDetailSkeleton } from "@/components/ui/Skeleton";
+
+export type VendorDetailTab = "compliance" | "docs" | "scanner" | "remediations" | "custom" | "approval" | "subsuppliers";
+export type VendorTarget = { connectionId?: string; tab?: VendorDetailTab; taskId?: string; nonce: number };
+
+const EMPTY_ADD_FORM = { name: "", domain: "", trust_centre_url: "", invite_email: "", criticality: "high", policy_id: "" };
 
 const INPUT_CLS =
   "h-9 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none";
@@ -15,32 +20,64 @@ const BTN_PRIMARY =
 const BTN_SECONDARY =
   "inline-flex min-h-9 items-center whitespace-nowrap justify-center gap-1.5 rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235] transition-[background-color,transform] duration-150 hover:bg-[#CCD7E8] active:scale-[0.98] disabled:opacity-50";
 
-export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onNotify }: {supplier:boolean;viewer:boolean; activeOrgId?: string; openAddTrigger?: number; onNotify: (m: string) => void }) {
+export function VendorsModule({
+  supplier,
+  viewer,
+  activeOrgId,
+  openAddTrigger,
+  onAddTriggerHandled,
+  target,
+  onSelectConnection,
+  activityTick = 0,
+  onNotify,
+}: {
+  supplier: boolean;
+  viewer: boolean;
+  activeOrgId?: string;
+  openAddTrigger?: number;
+  onAddTriggerHandled?: () => void;
+  target?: VendorTarget | null;
+  onSelectConnection?: (id: string | null, tab?: VendorDetailTab) => void;
+  activityTick?: number;
+  onNotify: (m: string) => void;
+}) {
   const side=supplier?"supplier":"client";
   const [connections, setConnections] = useState<any[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => target?.connectionId || null);
   const [addMode, setAddMode] = useState<null | "private" | "invite">(null);
-  const [form, setForm] = useState({ name: "", domain: "", trust_centre_url: "", invite_email: "", criticality: "high", policy_id: "" });
+  const [form, setForm] = useState(EMPTY_ADD_FORM);
   const [loading, setLoading] = useState(false);
   const [listLoading, setListLoading] = useState(true);
+  const lastScopeRef = useRef(`${side}:${activeOrgId || ""}`);
+
+  function closeAddModal() {
+    setAddMode(null);
+    setForm(EMPTY_ADD_FORM);
+  }
 
   useEffect(() => {
     if (openAddTrigger && !supplier && !viewer) {
       setSelectedId(null);
       setAddMode("private");
+      onAddTriggerHandled?.();
     }
-  }, [openAddTrigger, supplier, viewer]);
+  }, [openAddTrigger, supplier, viewer, onAddTriggerHandled]);
+
+  useEffect(() => {
+    if (!target) return;
+    setSelectedId(target.connectionId || null);
+  }, [target?.nonce]);
 
   useEffect(() => {
     if (!addMode) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setAddMode(null); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeAddModal(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [addMode]);
 
-  async function loadList() {
-    setListLoading(true);
+  async function loadList(silent = false) {
+    if (!silent) setListLoading(true);
     try {
       const [cRes, pRes] = await Promise.all([
         apiFetch(`/api/v1/connections?side=${side}`),
@@ -49,16 +86,24 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
       setConnections(cRes.connections || []);
       setPolicies(pRes.policies || []);
     } catch (e: any) {
-      onNotify(e.message || "Failed to load vendors");
+      if (!silent) onNotify(e.message || "Failed to load vendors");
     } finally {
-      setListLoading(false);
+      if (!silent) setListLoading(false);
     }
   }
 
   useEffect(() => {
-    setSelectedId(null);
+    const scopeKey = `${side}:${activeOrgId || ""}`;
+    if (lastScopeRef.current !== scopeKey) {
+      lastScopeRef.current = scopeKey;
+      setSelectedId(target?.connectionId || null);
+    }
     loadList();
   }, [side, activeOrgId]);
+
+  useEffect(() => {
+    if (activityTick > 0) void loadList(true);
+  }, [activityTick]);
 
   async function submitAdd(e: React.FormEvent) {
     e.preventDefault();
@@ -71,6 +116,7 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
         });
         onNotify(`Created silent private vendor record (${res.emails_sent} emails sent)`);
         setSelectedId(res.connection_id);
+        onSelectConnection?.(res.connection_id, "compliance");
       } else {
         const res = await apiFetch("/api/v1/vendors/invite", {
           method: "POST",
@@ -78,9 +124,9 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
         });
         onNotify(res.duplicate_hint || "Network invite sent");
         setSelectedId(res.connection_id);
+        onSelectConnection?.(res.connection_id, "compliance");
       }
-      setAddMode(null);
-      setForm({ name: "", domain: "", trust_centre_url: "", invite_email: "", criticality: "high", policy_id: "" });
+      closeAddModal();
       await loadList();
     } catch (err: any) {
       onNotify(err.message);
@@ -103,6 +149,7 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
   }
 
   if (selectedId) {
+    const targetForCurrent = target?.connectionId === selectedId ? target : null;
     return (
       <VendorDetailWorkspace
         connectionId={selectedId}
@@ -110,7 +157,16 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
         perspective={side}
         clientName={connections.find(c=>c.id===selectedId)?.client_name}
         policies={policies}
-        onBack={() => { setSelectedId(null); loadList(); }}
+        initialTab={targetForCurrent?.tab}
+        focusTaskId={targetForCurrent?.taskId}
+        targetNonce={targetForCurrent?.nonce}
+        activityTick={activityTick}
+        onTabChange={(nextTab) => onSelectConnection?.(selectedId, nextTab)}
+        onBack={() => {
+          setSelectedId(null);
+          onSelectConnection?.(null);
+          loadList();
+        }}
         onNotify={onNotify}
       />
     );
@@ -139,7 +195,7 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
 
       {addMode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setAddMode(null)} />
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={closeAddModal} />
           <div
             role="dialog"
             aria-modal="true"
@@ -158,7 +214,7 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
               </div>
               <button
                 type="button"
-                onClick={() => setAddMode(null)}
+                onClick={closeAddModal}
                 aria-label="Close modal"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
               >
@@ -258,7 +314,7 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
               </div>
 
               <div className="flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
-                <button type="button" onClick={() => setAddMode(null)} className={BTN_SECONDARY}>
+                <button type="button" onClick={closeAddModal} className={BTN_SECONDARY}>
                   Cancel
                 </button>
                 <button disabled={loading} type="submit" className={BTN_PRIMARY}>
@@ -270,8 +326,69 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
         </div>
       )}
 
-      {/* Connections Ledger Table */}
-      <div className="w-full overflow-x-auto rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
+      {/* Mobile Stacked Cards (visible on small screens without horizontal scroll) */}
+      <div className="space-y-3 md:hidden">
+        {listLoading && connections.length === 0 && (
+          <>
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 space-y-3">
+                <Skeleton className="h-4 w-40" />
+                <Skeleton className="h-3 w-28" />
+                <div className="flex items-center justify-between pt-1">
+                  <Skeleton className="h-5 w-24" />
+                  <Skeleton className="h-8 w-16 rounded-[8px]" />
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+        {!listLoading && connections.length === 0 && (
+          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] px-5 py-10 text-center text-[13px] text-[#546174]">
+            {supplier
+              ? "No client requests or active connections yet."
+              : "No vendor connections yet. Add a private vendor or send a network invite to begin."}
+          </div>
+        )}
+        {connections.map((c) => (
+          <div key={c.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="truncate text-[14px] font-medium text-[#172235]">
+                  {side === "client" ? c.supplier_name : c.client_name}{c.product_name && " · " + c.product_name}
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[12px] text-[#546174]">{c.domain || "No domain set"}</div>
+              </div>
+              {side === "supplier" && c.mode !== "network_connected" ? null : (
+                <button
+                  onClick={() => {
+                    const defaultTab = side === "supplier" ? "remediations" : "compliance";
+                    setSelectedId(c.id);
+                    onSelectConnection?.(c.id, defaultTab);
+                  }}
+                  className={BTN_SECONDARY}
+                >
+                  Open
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px]">
+              <StatusIndicator status={c.mode} />
+              <StatusIndicator status={c.criticality} label={formatLabel(c.criticality)} />
+              {c.policy_name && <span className="text-[#39475C]">{c.policy_name}</span>}
+            </div>
+            {side === "supplier" && c.mode === "network_invited" && !viewer && (
+              <div className="flex flex-wrap gap-2 border-t border-[#172235]/8 pt-3">
+                <button onClick={() => respondToClient(c.id, "approve")} className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white">Approve</button>
+                <button onClick={() => respondToClient(c.id, "decline")} className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#39475C]">Decline</button>
+                <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {/* Desktop Connections Ledger Table */}
+      <div className="hidden w-full overflow-x-auto rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] md:block">
         <table className="w-full text-left">
           <thead>
             <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
@@ -302,7 +419,9 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
             {!listLoading && connections.length === 0 && (
               <tr>
                 <td colSpan={5} className="px-5 py-12 text-center text-[13px] text-[#546174]">
-                  No vendor connections yet. Add a private vendor or send a network invite to begin.
+                  {supplier
+                    ? "No client requests or active connections yet."
+                    : "No vendor connections yet. Add a private vendor or send a network invite to begin."}
                 </td>
               </tr>
             )}
@@ -329,7 +448,14 @@ export function VendorsModule({ supplier,viewer,activeOrgId, openAddTrigger, onN
                       <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
                     </div>
                   ) : (
-                    <button onClick={() => setSelectedId(c.id)} className={BTN_SECONDARY}>
+                    <button
+                      onClick={() => {
+                        const defaultTab = side === "supplier" ? "remediations" : "compliance";
+                        setSelectedId(c.id);
+                        onSelectConnection?.(c.id, defaultTab);
+                      }}
+                      className={BTN_SECONDARY}
+                    >
                       Open
                     </button>
                   )}
@@ -347,18 +473,32 @@ function VendorDetailWorkspace({
   connectionId,
   viewer, perspective,clientName,
   policies,
+  initialTab,
+  focusTaskId,
+  targetNonce,
+  activityTick = 0,
+  onTabChange,
   onBack,
   onNotify,
 }: {
   connectionId: string;
   clientName?:string; viewer:boolean; perspective: "client" | "supplier";
   policies: any[];
+  initialTab?: VendorDetailTab;
+  focusTaskId?: string;
+  targetNonce?: number;
+  activityTick?: number;
+  onTabChange?: (tab: VendorDetailTab) => void;
   onBack: () => void;
   onNotify: (m: string) => void;
 }) {
-  const [tab, setTab] = useState<"compliance" | "docs" | "scanner" | "remediations" | "custom" | "approval" | "subsuppliers">(
-    perspective === "supplier" ? "remediations" : "compliance"
-  );
+  const defaultTab: VendorDetailTab = perspective === "supplier" ? "remediations" : "compliance";
+  const normalizeTab = (t?: VendorDetailTab): VendorDetailTab => {
+    if (!t) return defaultTab;
+    if (perspective === "supplier" && t !== "remediations" && t !== "custom") return "remediations";
+    return t;
+  };
+  const [tab, setTab] = useState<VendorDetailTab>(() => normalizeTab(initialTab));
   const [conn, setConn] = useState<any>(null);
   const [report, setReport] = useState<any>(null);
   const [docs, setDocs] = useState<any[]>([]);
@@ -370,6 +510,7 @@ function VendorDetailWorkspace({
   const [messages, setMessages] = useState<any[]>([]);
   const [customAnswers, setCustomAnswers] = useState<any[]>([]);
   const [approvals, setApprovals] = useState<any[]>([]);
+  const [subSuppliers, setSubSuppliers] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
 
   const [docForm, setDocForm] = useState({ file_name: "SOC2-TypeII-2026.txt", doc_category: "soc2", expires_at: "2027-12-31", content_text: "" });
@@ -380,6 +521,10 @@ function VendorDetailWorkspace({
   const [bossForm, setBossForm] = useState({ approver_name: "", approver_email: "" });
   const [createdBossLink, setCreatedBossLink] = useState("");
   const [subForm, setSubForm] = useState({ supplier_name: "", supplier_domain: "", service_description: "Cloud Hosting", criticality: "critical" });
+
+  useEffect(() => {
+    if (initialTab) setTab(normalizeTab(initialTab));
+  }, [initialTab, targetNonce, perspective]);
 
   async function refreshAll() {
     if(perspective==="supplier"){
@@ -410,12 +555,25 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
     setApprovals(apRes.approvals || []);
     if (cRes?.supplier_org_id) {
       apiFetch(`/api/v1/vendors/${cRes.supplier_org_id}/trust-centre`).then(setTrustCentre).catch(() => {});
+      apiFetch(`/api/v1/own-critical-suppliers?org_id=${cRes.supplier_org_id}`)
+        .then((res) => setSubSuppliers(res.critical_suppliers || []))
+        .catch(() => setSubSuppliers([]));
     }
   }
 
   useEffect(() => {
     refreshAll().catch((e) => onNotify(e.message));
   }, [connectionId]);
+
+  useEffect(() => {
+    if (activityTick > 0) refreshAll().catch(() => {});
+  }, [activityTick]);
+
+  useEffect(() => {
+    if (!focusTaskId || tab !== "remediations") return;
+    const el = document.getElementById(`remediation-${focusTaskId}`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [focusTaskId, tab, rems.length]);
 
   async function uploadEvidence(e: React.FormEvent) {
     e.preventDefault();
@@ -633,7 +791,11 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
         ].filter(([k])=>perspective==="client"||["remediations","custom"].includes(k)).map(([k, label]) => (
           <button
             key={k}
-            onClick={() => setTab(k as any)}
+            onClick={() => {
+              const nextTab = k as VendorDetailTab;
+              setTab(nextTab);
+              onTabChange?.(nextTab);
+            }}
             className={`h-8 rounded-[8px] px-3 text-[13px] font-medium transition-colors duration-150 ${
               tab === k
                 ? "bg-[#E1E9F7] text-[#172235] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
@@ -705,6 +867,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
       {tab === "docs" && (
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-6 lg:col-span-6">
+            {!viewer && (
             <form onSubmit={uploadEvidence} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
               <div>
                 <div className="text-[15px] font-medium text-[#172235]">Upload private evidence</div>
@@ -733,17 +896,22 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                 {busy ? "Scanning & indexing..." : "Scan & index evidence"}
               </button>
             </form>
+            )}
 
             <form onSubmit={fetchTC} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
               <div className="text-[15px] font-medium text-[#172235]">Trust centre importer</div>
               {/* Only a private vendor record belongs to you; a network vendor maintains its own trust centre link. */}
-              {conn.mode === "private_only" ? (
+              {!viewer && conn.mode === "private_only" ? (
                 <div className="flex gap-2">
                   <input value={tcURL} onChange={(e) => setTcURL(e.target.value)} placeholder="https://trust.vendor.com" className={`flex-1 ${INPUT_CLS}`} />
                   <button disabled={busy} type="submit" className={BTN_SECONDARY}>Import</button>
                 </div>
               ) : (
-                <p className="text-[13px] text-[#546174]">This vendor manages its own trust centre link on Chainmark. The latest import is shown below.</p>
+                <p className="text-[13px] text-[#546174]">
+                  {viewer
+                    ? "View-only access. The latest trust centre import is shown below."
+                    : "This vendor manages its own trust centre link on Chainmark. The latest import is shown below."}
+                </p>
               )}
               {trustCentre?.found && (
                 <div className="rounded-[8px] border border-[#172235]/8 bg-[#FFFFFF] p-3 text-[12px] text-[#39475C]">
@@ -764,6 +932,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
               <p className="text-[13px] leading-[1.55] text-[#39475C]">
                 Populates your private answer set from clean indexed documents and trust centre records without altering the vendor&apos;s official profile.
               </p>
+              {!viewer && (
               <div className="flex flex-wrap gap-2">
                 <button disabled={busy} onClick={runAIMapping} className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] bg-[#2456A2] px-4 text-[13px] font-medium text-white hover:bg-[#183F80] disabled:opacity-50">
                   Run AI mapping
@@ -772,6 +941,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                   Generate review findings
                 </button>
               </div>
+              )}
 
               {findings.length > 0 && (
                 <div className="space-y-2.5 border-t border-[#172235]/8 pt-4">
@@ -780,6 +950,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                     <div key={f.id} className="rounded-[10px] border border-[#172235]/8 bg-[#FFFFFF] p-3.5 text-[13px]">
                       <div className="flex items-center justify-between gap-2">
                         <StatusIndicator status={f.severity} label={`${formatLabel(f.finding_type)} · ${f.severity}`} mono />
+                        {!viewer && (
                         <div className="flex gap-1.5">
                           {["accepted", "dismissed"].map((fb) => (
                             <button
@@ -799,6 +970,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                             </button>
                           ))}
                         </div>
+                        )}
                       </div>
                       <p className="mt-2 text-[#172235]">{f.summary_text}</p>
                       <p className="mt-1 text-[12px] text-[#546174]">{f.recommended_action}</p>
@@ -841,7 +1013,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
       {/* TAB 3: GO OUTSIDE-IN SCANNER */}
       {tab === "scanner" && (
         <div className="space-y-4">
-          {conn.mode === "private_only" ? (
+          {!viewer && conn.mode === "private_only" ? (
             <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
               <input value={newAssetDomain} onChange={(e) => setNewAssetDomain(e.target.value)} placeholder={conn.domain || "Enter public domain"} className={`flex-1 ${INPUT_CLS}`} />
               <button disabled={busy} onClick={() => scanDomainNow()} className={BTN_PRIMARY}>
@@ -851,7 +1023,9 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
             </div>
           ) : (
             <p className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 text-[13px] text-[#546174]">
-              This vendor declares its own domains. You can re-scan them below; scans also run automatically each week.
+              {viewer
+                ? "View-only access. Latest outside-in scan results are shown below."
+                : "This vendor declares its own domains. You can re-scan them below; scans also run automatically each week."}
             </p>
           )}
           <div className="grid gap-4 md:grid-cols-2">
@@ -864,7 +1038,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                   </div>
                   <div className="flex items-center gap-3">
                     <span className={`font-mono text-[24px] font-medium ${gradeTextClass(s.grade)}`}>{s.grade || "-"}</span>
-                    <button disabled={busy} onClick={() => scanDomainNow(s.asset_id)} className={BTN_SECONDARY}>Re-scan</button>
+                    {!viewer && <button disabled={busy} onClick={() => scanDomainNow(s.asset_id)} className={BTN_SECONDARY}>Re-scan</button>}
                   </div>
                 </div>
                 {s.findings && (
@@ -911,7 +1085,13 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
             )}
 
             {rems.map((r) => (
-              <div key={r.id} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 space-y-2.5 text-[13px]">
+              <div
+                key={r.id}
+                id={`remediation-${r.id}`}
+                className={`rounded-[14px] border bg-[#F1F4F8] p-5 space-y-2.5 text-[13px] ${
+                  focusTaskId === r.id ? "border-[#2456A2] ring-2 ring-[#2456A2]/30" : "border-[#172235]/8"
+                }`}
+              >
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-[#172235]">{r.title}</span>
                   <StatusIndicator status={r.status} />
@@ -998,6 +1178,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                 ))}
               </div>
             </div>
+            {!viewer && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1011,6 +1192,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
               <input value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Write a follow-up question" className={`flex-1 ${INPUT_CLS}`} />
               <button type="submit" className={BTN_PRIMARY}>Send</button>
             </form>
+            )}
           </div>
         </div>
       )}
@@ -1033,6 +1215,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                     {[true, false].map((val) => (
                       <button
                         key={String(val)}
+                        disabled={viewer}
                         onClick={async () => {
                           await apiFetch(`/api/v1/connections/${connectionId}/custom-answers`, {
                             method: "PUT",
@@ -1041,7 +1224,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
                           onNotify("Saved custom answer");
                           await refreshAll();
                         }}
-                        className={`h-8 rounded-[6px] px-3 text-[12px] font-medium ${q.value?.bool === val ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C]"}`}
+                        className={`h-8 rounded-[6px] px-3 text-[12px] font-medium disabled:opacity-50 ${q.value?.bool === val ? "bg-[#172235] text-white" : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C]"}`}
                       >
                         {val ? "Yes" : "No"}
                       </button>
@@ -1057,6 +1240,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
       {/* TAB 6: PUBLIC BOSS APPROVAL */}
       {tab === "approval" && (
         <div className="grid gap-6 lg:grid-cols-2">
+          {!viewer && (
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -1098,18 +1282,26 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
               </div>
             )}
           </form>
+          )}
 
-          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3">
+          <div className={`rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3 ${viewer ? "lg:col-span-2" : ""}`}>
             <div className="text-[15px] font-medium text-[#172235]">Sign-off history</div>
             <div className="divide-y divide-[#172235]/6">
               {approvals.length === 0 && <div className="py-3 text-[13px] text-[#546174]">No approval requests sent yet</div>}
               {approvals.map((a) => (
                 <div key={a.id} className="py-3 text-[13px]">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-medium text-[#172235]">{a.approver_name}</span>
                     <StatusIndicator status={a.status} />
                   </div>
                   <div className="font-mono text-[12px] text-[#546174]">{a.approver_email}</div>
+                  <div className="mt-1 font-mono text-[11px] text-[#546174]">
+                    {a.decided_at
+                      ? `Decided ${new Date(a.decided_at).toLocaleString()}`
+                      : a.created_at
+                      ? `Requested ${new Date(a.created_at).toLocaleString()}`
+                      : ""}
+                  </div>
                   {a.decision_comment && <p className="mt-1 text-[#39475C]">{a.decision_comment}</p>}
                 </div>
               ))}
@@ -1120,28 +1312,72 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
 
       {/* TAB 7: 4TH-PARTY SUB-SUPPLIERS */}
       {tab === "subsuppliers" && (
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            await apiFetch("/api/v1/own-critical-suppliers", { method: "POST", body: JSON.stringify({ ...subForm, org_id: conn.supplier_org_id }) });
-            setSubForm({ supplier_name: "", supplier_domain: "", service_description: "Cloud Hosting", criticality: "critical" });
-            onNotify("Added fourth-party dependency to supply chain map");
-          }}
-          className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4"
-        >
-          <div>
-            <div className="text-[15px] font-medium text-[#172235]">Fourth-party dependencies for {conn.supplier_name}</div>
-            <p className="mt-1 text-[13px] text-[#546174]">
-              List critical sub-processors this vendor relies on.
-            </p>
+        <div className="space-y-4">
+          {!viewer && conn.mode === "private_only" ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setBusy(true);
+                try {
+                  await apiFetch("/api/v1/own-critical-suppliers", { method: "POST", body: JSON.stringify({ ...subForm, org_id: conn.supplier_org_id }) });
+                  setSubForm({ supplier_name: "", supplier_domain: "", service_description: "Cloud Hosting", criticality: "critical" });
+                  onNotify("Added fourth-party dependency to supply chain map");
+                  await refreshAll();
+                } catch (err: any) {
+                  onNotify(err.message || "Could not add fourth-party dependency");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4"
+            >
+              <div>
+                <div className="text-[15px] font-medium text-[#172235]">Fourth-party dependencies for {conn.supplier_name}</div>
+                <p className="mt-1 text-[13px] text-[#546174]">
+                  List critical sub-processors this private vendor record relies on.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="Sub-supplier name (e.g. Amazon Web Services)" className={INPUT_CLS} />
+                <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="Domain (e.g. aws.amazon.com)" className={INPUT_CLS} />
+                <input value={subForm.service_description} onChange={(e) => setSubForm({ ...subForm, service_description: e.target.value })} placeholder="Service role" className={INPUT_CLS} />
+                <button disabled={busy} type="submit" className={BTN_PRIMARY}>{busy ? "Adding..." : "Add fourth-party edge"}</button>
+              </div>
+            </form>
+          ) : (
+            <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-5 text-[13px] text-[#546174]">
+              <div className="text-[15px] font-medium text-[#172235]">Fourth-party dependencies for {conn.supplier_name}</div>
+              <p className="mt-1">
+                {conn.mode === "private_only"
+                  ? "Only editors and administrators can add fourth-party dependencies."
+                  : "This vendor declares and maintains its own fourth-party dependencies from its Supply map. Declared dependencies are shown below."}
+              </p>
+            </div>
+          )}
+
+          <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
+            <div className="flex items-center justify-between">
+              <span className="text-[15px] font-medium text-[#172235]">Declared sub-processors</span>
+              <span className="font-mono text-[12px] text-[#546174]">{subSuppliers.length}</span>
+            </div>
+            <div className="mt-3 divide-y divide-[#172235]/6 text-[13px]">
+              {subSuppliers.length === 0 && (
+                <p className="py-3 text-[#546174]">No fourth-party dependencies declared for this vendor yet.</p>
+              )}
+              {subSuppliers.map((s: any) => (
+                <div key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                  <div>
+                    <div className="font-medium text-[#172235]">{s.supplier_name}</div>
+                    <div className="font-mono text-[12px] text-[#546174]">
+                      {[s.domain, s.service_description].filter(Boolean).join(" · ") || "Sub-processor"}
+                    </div>
+                  </div>
+                  <StatusIndicator status={s.criticality} label={formatLabel(s.criticality)} />
+                </div>
+              ))}
+            </div>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="Sub-supplier name (e.g. Amazon Web Services)" className={INPUT_CLS} />
-            <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="Domain (e.g. aws.amazon.com)" className={INPUT_CLS} />
-            <input value={subForm.service_description} onChange={(e) => setSubForm({ ...subForm, service_description: e.target.value })} placeholder="Service role" className={INPUT_CLS} />
-            <button type="submit" className={BTN_PRIMARY}>Add fourth-party edge</button>
-          </div>
-        </form>
+        </div>
       )}
     </div>
   );

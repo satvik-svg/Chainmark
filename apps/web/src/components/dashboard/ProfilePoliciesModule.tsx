@@ -50,8 +50,21 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
   const [answerSetId, setAnswerSetId] = useState("");
   const [scoping, setScoping] = useState<Record<string, boolean>>({});
   const [answers, setAnswers] = useState<Record<string, any>>({});
+  const [masterAnswers, setMasterAnswers] = useState<Record<string, any>>({});
   const [newProd, setNewProd] = useState({ name: "", category: "SaaS", description: "", regions: "" });
   const [productModalOpen, setProductModalOpen] = useState(false);
+
+  function closeProductModal() {
+    setProductModalOpen(false);
+    setNewProd({ name: "", category: "SaaS", description: "", regions: "" });
+  }
+
+  useEffect(() => {
+    if (!productModalOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeProductModal(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [productModalOpen]);
   const [scopingOpen, setScopingOpen] = useState(false);
   const [activeDomain, setActiveDomain] = useState<string>("ALL");
   const [dirty, setDirty] = useState(false);
@@ -71,7 +84,8 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       apiFetch("/api/v1/framework/active"),
       apiFetch("/api/v1/products"),
       apiFetch(`/api/v1/assessments/official${selectedProduct ? `?product_id=${selectedProduct}` : ""}`),
-    ]).then(([framework, catalog, profile]) => {
+      selectedProduct ? apiFetch("/api/v1/assessments/official").catch(() => null) : Promise.resolve(null),
+    ]).then(([framework, catalog, profile, master]) => {
       if (!current) return;
       if ((profile.product_id || "") !== selectedProduct || (!profile.answer_set_id && !profile.read_only)) {
         throw new Error("Profile unavailable");
@@ -80,6 +94,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       setProducts(catalog.products || []);
       setScoping(profile.scoping || {});
       setAnswers(profile.answers || {});
+      setMasterAnswers(selectedProduct ? (master?.answers || {}) : {});
       setReadOnly(Boolean(profile.read_only));
       setAnswerSetId(profile.answer_set_id || "");
     }).catch(() => {
@@ -112,15 +127,23 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       }
       const g = map.get(domCode)!;
       g.controls.push(c);
-      if (isControlAnswered(c, answers[c.id])) g.answered++;
+      const effective = isControlAnswered(c, answers[c.id]) || (Boolean(selectedProduct) && isControlAnswered(c, masterAnswers[c.id]));
+      if (effective) g.answered++;
     }
     return Array.from(map.values());
-  }, [visibleControls, answers]);
+  }, [visibleControls, answers, masterAnswers, selectedProduct]);
 
-  const totalAnswered = useMemo(
+  const overrideCount = useMemo(
     () => visibleControls.filter((c: any) => isControlAnswered(c, answers[c.id])).length,
     [visibleControls, answers]
   );
+  const inheritedCount = useMemo(
+    () => selectedProduct
+      ? visibleControls.filter((c: any) => !isControlAnswered(c, answers[c.id]) && isControlAnswered(c, masterAnswers[c.id])).length
+      : 0,
+    [visibleControls, answers, masterAnswers, selectedProduct]
+  );
+  const totalAnswered = overrideCount + inheritedCount;
   const progressPct = visibleControls.length ? Math.round((totalAnswered / visibleControls.length) * 100) : 0;
 
   async function saveScoping(next: Record<string, boolean>) {
@@ -206,7 +229,12 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       ? domainGroups
       : activeDomain === "UNANSWERED"
       ? domainGroups
-          .map((g) => ({ ...g, controls: g.controls.filter((c) => !isControlAnswered(c, answers[c.id])) }))
+          .map((g) => ({
+            ...g,
+            controls: g.controls.filter(
+              (c) => !(isControlAnswered(c, answers[c.id]) || (Boolean(selectedProduct) && isControlAnswered(c, masterAnswers[c.id])))
+            ),
+          }))
           .filter((g) => g.controls.length > 0)
       : domainGroups.filter((g) => g.code === activeDomain);
 
@@ -223,9 +251,16 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
         <div className="flex items-center gap-3">
           <div className="text-right">
             <div className="font-mono text-[13px] font-medium tabular-nums text-[#172235]">
-              {totalAnswered} / {visibleControls.length} answered ({progressPct}%)
+              {selectedProduct
+                ? `${totalAnswered} / ${visibleControls.length} covered (${progressPct}%)`
+                : `${totalAnswered} / ${visibleControls.length} answered (${progressPct}%)`}
             </div>
-            <div className="mt-1.5 h-1.5 w-36 overflow-hidden rounded-full bg-[#DFE8F6]">
+            {selectedProduct && (
+              <div className="mt-0.5 text-[11px] text-[#546174]">
+                {overrideCount} product {overrideCount === 1 ? "override" : "overrides"} · {inheritedCount} inherited from company-wide
+              </div>
+            )}
+            <div className="mt-1.5 ml-auto h-1.5 w-36 overflow-hidden rounded-full bg-[#DFE8F6]">
               <div className="h-full rounded-full bg-[#2456A2] transition-[width] duration-300" style={{ width: `${progressPct}%` }} />
             </div>
           </div>
@@ -253,6 +288,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
             disabled={saving}
             value={selectedProduct}
             onChange={(e) => {
+              if (e.target.value === selectedProduct) return;
               setAnswerSetId("");
               setAnswers({});
               setScoping({});
@@ -402,11 +438,16 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
 
                   <div className="divide-y divide-[#172235]/6">
                     {group.controls.map((c: any) => {
-                      const cur = answers[c.id] || { value: {}, notes: "" };
-                      const answered = isControlAnswered(c, cur);
+                      const own = answers[c.id];
+                      const inherited = selectedProduct ? masterAnswers[c.id] : undefined;
+                      const isOverride = isControlAnswered(c, own);
+                      const isInherited = Boolean(selectedProduct) && !isOverride && isControlAnswered(c, inherited);
+                      const cur = own || (isInherited ? inherited : { value: {}, notes: "" });
+                      const answered = isOverride || isInherited;
                       const updateAns = (patch: any) => {
                         setDirty(true);
-                        setAnswers((prev) => ({ ...prev, [c.id]: { ...cur, ...patch } }));
+                        const base = own || { value: cur.value || {}, expiry_date: cur.expiry_date, performed_date: cur.performed_date, notes: "" };
+                        setAnswers((prev) => ({ ...prev, [c.id]: { ...base, ...patch } }));
                       };
 
                       return (
@@ -414,11 +455,17 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
                           <div className="max-w-2xl">
                             <div className="flex flex-wrap items-center gap-2">
                               <span
-                                className={`h-2 w-2 shrink-0 rounded-full ${answered ? "bg-[#4CC38A]" : "bg-[#546174]/35"}`}
-                                title={answered ? "Answered" : "Not answered yet"}
+                                className={`h-2 w-2 shrink-0 rounded-full ${isOverride ? "bg-[#4CC38A]" : isInherited ? "bg-[#2456A2]" : "bg-[#546174]/35"}`}
+                                title={isOverride ? "Answered" : isInherited ? "Inherited from company-wide profile" : "Not answered yet"}
                               />
                               <span className="font-mono text-[12px] text-[#2456A2]">{c.code}</span>
                               <span className="text-[14px] font-medium text-[#172235]">{c.title}</span>
+                              {selectedProduct && isOverride && (
+                                <span className="rounded bg-[#2456A2]/12 px-1.5 py-0.5 font-mono text-[11px] text-[#2456A2]">Product override</span>
+                              )}
+                              {isInherited && (
+                                <span className="rounded bg-[#DFE8F6] px-1.5 py-0.5 font-mono text-[11px] text-[#39475C]">Inherited</span>
+                              )}
                               {cur.evidence_verification_status === "verified" && (
                                 <span className="rounded bg-[#15604D]/10 px-1.5 py-0.5 font-mono text-[11px] text-[#15604D]">Verified</span>
                               )}
@@ -517,7 +564,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       {/* Add Product Modal */}
       {productModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setProductModalOpen(false)} />
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={closeProductModal} />
           <div
             role="dialog"
             aria-modal="true"
@@ -530,7 +577,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
               </div>
               <button
                 type="button"
-                onClick={() => setProductModalOpen(false)}
+                onClick={closeProductModal}
                 aria-label="Close modal"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
               >
@@ -558,7 +605,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
                 <input value={newProd.description} onChange={(e) => setNewProd({ ...newProd, description: e.target.value })} placeholder="Brief product summary" className={`h-10 w-full ${INPUT_CLS}`} />
               </div>
               <div className="flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
-                <button type="button" onClick={() => setProductModalOpen(false)} className={BTN_SECONDARY}>Cancel</button>
+                <button type="button" onClick={closeProductModal} className={BTN_SECONDARY}>Cancel</button>
                 <button type="submit" className={BTN_PRIMARY}>Add product</button>
               </div>
             </form>
@@ -569,7 +616,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
   );
 }
 
-export function PoliciesModule({ onNotify }: { onNotify: (m: string) => void }) {
+export function PoliciesModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
   const [policies, setPolicies] = useState<any[]>([]);
   const [controls, setControls] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -623,6 +670,7 @@ export function PoliciesModule({ onNotify }: { onNotify: (m: string) => void }) 
         </p>
       </div>
 
+      {!viewer && (
       <form onSubmit={createPolicy} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
         <div className="text-[15px] font-medium text-[#172235]">Create policy tier</div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -641,6 +689,7 @@ export function PoliciesModule({ onNotify }: { onNotify: (m: string) => void }) 
 <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">{controls.map(c=><label key={c.id}><input type="checkbox" checked={!optional.includes(c.id)} onChange={e=>setOptional(e.target.checked?optional.filter(id=>id!==c.id):[...optional,c.id])}/> {c.code} · {c.title}</label>)}</div></details>
 <button type="submit" disabled={optional.length===controls.length} className={BTN_PRIMARY}>Create policy</button>
       </form>
+      )}
 
       {loading ? (
         <CardsGridSkeleton count={4} cols="md:grid-cols-2" />

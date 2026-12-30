@@ -59,10 +59,14 @@ const percent = (m?: Match) => (m?.Required ? m.Score + "%" : "—");
 export function Directory({
   org,
   supplier,
+  activityTick = 0,
+  targetTab,
   onNotify,
 }: {
   org: { id: string; name: string; role: string };
   supplier: boolean;
+  activityTick?: number;
+  targetTab?: { tab: string; nonce: number } | null;
   onNotify: (s: string) => void;
 }) {
   const [visibilityChoice, setVisibilityChoice] = useState("");
@@ -76,6 +80,7 @@ export function Directory({
   const [tab, setTab] = useState(supplier ? "Listing" : "Directory");
   const [page, setPage] = useState(0);
   const [rev, refresh] = useState(0);
+  const [silentRev, setSilentRev] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [direct, setDirect] = useState(() =>
@@ -83,6 +88,36 @@ export function Directory({
   );
   const [products, setProducts] = useState<Record<string, string>>({});
   const viewer = org.role === "viewer";
+
+  useEffect(() => {
+    setTab(supplier ? "Listing" : "Directory");
+  }, [supplier]);
+
+  useEffect(() => {
+    if (targetTab?.tab) {
+      setTab(targetTab.tab);
+      setPage(0);
+    }
+  }, [targetTab?.nonce]);
+
+  useEffect(() => {
+    if (activityTick > 0) setSilentRev((n) => n + 1);
+  }, [activityTick]);
+
+  useEffect(() => {
+    const poll = () => {
+      if (!document.hidden) setSilentRev((n) => n + 1);
+    };
+    const timer = window.setInterval(poll, 30000);
+    window.addEventListener("focus", poll);
+    window.addEventListener("online", poll);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", poll);
+      window.removeEventListener("online", poll);
+    };
+  }, []);
+
   useEffect(() => {
     let live = true;
     setData(undefined);
@@ -109,6 +144,25 @@ export function Directory({
       live = false;
     };
   }, [policy, supplier, rev, direct]);
+
+  useEffect(() => {
+    if (silentRev === 0) return;
+    let live = true;
+    apiFetch<Data>(
+      "/api/v1/directory?" +
+        new URLSearchParams({ workspace: supplier ? "supplier" : "buyer", policy, id: direct }),
+    )
+      .then((d) => {
+        if (live) {
+          setData(d);
+          setError("");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [silentRev, policy, supplier, direct]);
   async function save(action: string, body: object, notice: string) {
     setBusy(true);
     try {
@@ -124,7 +178,22 @@ export function Directory({
       setBusy(false);
     }
   }
-  if (!data) return error ? <p role="status">{error}</p> : <DirectorySkeleton />;
+  if (!data) {
+    return error ? (
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#B32837]/30 bg-[#FFF4F4] px-4 py-3 text-[13px] text-[#9E2230]">
+        <span>{error}</span>
+        <button
+          type="button"
+          onClick={() => refresh((n) => n + 1)}
+          className="inline-flex h-8 items-center rounded-[8px] bg-[#172235] px-3 text-[12px] font-medium text-white hover:bg-[#304663]"
+        >
+          Retry
+        </button>
+      </div>
+    ) : (
+      <DirectorySkeleton />
+    );
+  }
   const vendors = data.vendors || [];
   const listing = data.listing;
   const access = (visibilityChoice || listing?.visibility || "private") as keyof typeof visibility;
@@ -143,8 +212,20 @@ export function Directory({
       return (!filter.Category || (p ? p.category : d.category) === filter.Category) &&
         [v.Name, v.Domain, v.Industry, ...fields].join(" ").toLowerCase().includes(needle);
     });
-    const selectedScope = options.find(x => (x.product?.id || "") === (products[v.ID] || ""));
-    return selectedScope ? [selectedScope] : options;
+    if (!options.length) return [];
+    const chosenId = products[v.ID];
+    if (chosenId !== undefined) {
+      const explicit = options.find(x => (x.product?.id || "") === chosenId);
+      if (explicit) return [explicit];
+    }
+    if (needle) {
+      const exactProducts = options.filter(x => x.product && x.product.name.toLowerCase() === needle);
+      if (exactProducts.length) return exactProducts;
+      const namedProducts = options.filter(x => x.product && x.product.name.toLowerCase().includes(needle));
+      if (namedProducts.length) return namedProducts;
+    }
+    const companyScope = options.find(x => !x.product);
+    return companyScope ? [companyScope] : options;
   })
     .filter((v) => {
       const d = v.Details, m = match(v);
@@ -438,7 +519,9 @@ export function Directory({
                   <article key={key(v)}>
                     <div className="row">
                       <h2>{v.Name}{p && " · " + p.name}</h2>
-                      <strong className="match-score" style={{backgroundSize: (m?.Score ?? 0)+"% 3px"}}>{percent(m)} match</strong>
+                      <strong className="match-score" style={{backgroundSize: (m?.Score ?? 0)+"% 3px"}}>
+                        {percent(m)} match · {p ? p.name : "Company profile"}
+                      </strong>
                       <label className="compare">
                         <input
                           type="checkbox"

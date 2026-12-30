@@ -1,5 +1,5 @@
 /** Error thrown by apiFetch: carries the HTTP status and the parsed JSON body. */
-export type ApiError = Error & { status?: number; data?: any };
+export type ApiError = Error & { status?: number; data?: any; isNetworkError?: boolean };
 
 export async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
@@ -10,12 +10,20 @@ export async function apiFetch<T = any>(path: string, init?: RequestInit): Promi
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(path, {
-    ...init,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    throw Object.assign(
+      new Error("Unable to reach Chainmark. Check your internet connection and try again."),
+      { isNetworkError: true },
+    );
+  }
 
   const text = await res.text();
   let data: any = null;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -30,7 +30,8 @@ import { apiFetch, formatLabel } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
 import { CardsGridSkeleton, Skeleton, TableRowsSkeleton, WorkspaceShellSkeleton } from "@/components/ui/Skeleton";
 import { Directory } from "@/components/dashboard/Directory";
-import { VendorsModule } from "@/components/dashboard/VendorsModule";
+import { Notifications, type Activity } from "@/components/dashboard/Notifications";
+import { VendorsModule, type VendorDetailTab, type VendorTarget } from "@/components/dashboard/VendorsModule";
 import { MyProfileModule, PoliciesModule } from "@/components/dashboard/ProfilePoliciesModule";
 import { RiskRegisterModule, SupplyChainMapModule, EmergingThreatsModule } from "@/components/dashboard/RisksNetworkThreatsModule";
 import { CommunitiesFederatedModule, InsightsAuditModule, SettingsIntegrationsModule } from "@/components/dashboard/CommunitiesInsightsSettingsModule";
@@ -49,10 +50,51 @@ type NavKey =
   | "insights"
   | "settings";
 
+const VALID_NAVS = new Set<NavKey>([
+  "directory",
+  "overview",
+  "action_centre",
+  "vendors",
+  "profile",
+  "policies",
+  "risks",
+  "network",
+  "threats",
+  "communities",
+  "insights",
+  "settings",
+]);
+const VALID_VENDOR_TABS = new Set<VendorDetailTab>(["compliance", "docs", "scanner", "remediations", "custom", "approval", "subsuppliers"]);
+
+function readUrlState() {
+  if (typeof window === "undefined") {
+    return { nav: "overview" as NavKey, mode: null as null | "client" | "vendor", conn: "", tab: undefined as VendorDetailTab | undefined };
+  }
+  const sp = new URLSearchParams(window.location.search);
+  const rawNav = sp.get("nav") as NavKey | null;
+  const nav: NavKey = rawNav && VALID_NAVS.has(rawNav) ? rawNav : sp.has("listing") ? "directory" : "overview";
+  const rawMode = sp.get("mode");
+  const mode = rawMode === "vendor" || rawMode === "client" ? rawMode : null;
+  const conn = sp.get("conn") || "";
+  const rawTab = sp.get("tab") as VendorDetailTab | null;
+  const tab = rawTab && VALID_VENDOR_TABS.has(rawTab) ? rawTab : undefined;
+  return { nav, mode, conn, tab };
+}
+
+function modeStorageKey(userId?: string, orgId?: string) {
+  return userId && orgId ? `cm_mode:${userId}:${orgId}` : "";
+}
+
 export default function DashboardPage() {
   const router = useRouter();
-  const [nav,setNav]=useState<NavKey>(()=>typeof window!=="undefined" && new URLSearchParams(window.location.search).has("listing")?"directory":"overview");
- const [selling,setSelling]=useState(false);
+  const initialUrl = readUrlState();
+  const [nav, setNav] = useState<NavKey>(initialUrl.nav);
+  const [selling, setSelling] = useState<boolean>(initialUrl.mode === "vendor");
+  const [vendorTarget, setVendorTarget] = useState<VendorTarget | null>(() =>
+    initialUrl.conn ? { connectionId: initialUrl.conn, tab: initialUrl.tab, nonce: 1 } : null
+  );
+  const [dirTargetTab, setDirTargetTab] = useState<{ tab: string; nonce: number } | null>(null);
+  const [activityTick, setActivityTick] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -68,8 +110,94 @@ export default function DashboardPage() {
   const [newOrgDomain, setNewOrgDomain] = useState("");
   const [newOrgType, setNewOrgType] = useState<"both" | "client" | "supplier">("both");
   const [seeding, setSeeding] = useState(false);
+  const restoredModeOrgRef = useRef<string>("");
+
+  function closeNewOrgModal() {
+    setNewOrgOpen(false);
+    setNewOrgName("");
+    setNewOrgDomain("");
+    setNewOrgType("both");
+  }
+
+  function pushUrlState(nextNav: NavKey, nextSelling: boolean, conn?: string | null, tab?: VendorDetailTab, replace = false) {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    if (nextNav === "overview") sp.delete("nav");
+    else sp.set("nav", nextNav);
+    sp.set("mode", nextSelling ? "vendor" : "client");
+    if (nextNav === "vendors" && conn) {
+      sp.set("conn", conn);
+      if (tab) sp.set("tab", tab);
+      else sp.delete("tab");
+    } else {
+      sp.delete("conn");
+      sp.delete("tab");
+    }
+    if (nextNav !== "directory") sp.delete("listing");
+    const qs = sp.toString();
+    const url = qs ? `/dashboard?${qs}` : "/dashboard";
+    if (url !== window.location.pathname + window.location.search) {
+      window.history[replace ? "replaceState" : "pushState"](null, "", url);
+    }
+  }
+
+  function navigateTo(
+    nextNav: NavKey,
+    opts?: {
+      nextSelling?: boolean;
+      conn?: string | null;
+      tab?: VendorDetailTab;
+      taskId?: string;
+      dirTab?: string;
+      openAddVendor?: boolean;
+      replace?: boolean;
+    },
+  ) {
+    const resolvedSelling = opts?.nextSelling ?? selling;
+    if (opts?.nextSelling !== undefined) {
+      setSelling(opts.nextSelling);
+      const key = modeStorageKey(session?.user?.id, session?.active_org?.id);
+      if (key) {
+        try { localStorage.setItem(key, opts.nextSelling ? "vendor" : "client"); } catch {}
+      }
+    }
+    setNav(nextNav);
+    setMobileMenuOpen(false);
+    if (opts?.openAddVendor) {
+      setVendorTarget(null);
+      setVendorModalTrigger((n) => n + 1);
+    } else if (nextNav === "vendors") {
+      if (opts && ("conn" in opts || "tab" in opts || "taskId" in opts)) {
+        setVendorTarget(opts.conn ? { connectionId: opts.conn, tab: opts.tab, taskId: opts.taskId, nonce: Date.now() } : { connectionId: undefined, nonce: Date.now() });
+      } else {
+        setVendorTarget({ connectionId: undefined, nonce: Date.now() });
+      }
+    }
+    if (opts?.dirTab) {
+      setDirTargetTab({ tab: opts.dirTab, nonce: Date.now() });
+    }
+    pushUrlState(nextNav, resolvedSelling, opts?.conn, opts?.tab, Boolean(opts?.replace));
+  }
+
+  useEffect(() => {
+    const onPopState = () => {
+      const s = readUrlState();
+      setNav(s.nav);
+      if (s.mode) setSelling(s.mode === "vendor");
+      setVendorTarget(s.conn ? { connectionId: s.conn, tab: s.tab, nonce: Date.now() } : { connectionId: undefined, nonce: Date.now() });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => { setToast(""); }, [nav, selling]);
+
+  useEffect(() => {
+    if (!newOrgOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeNewOrgModal(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [newOrgOpen]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -86,8 +214,8 @@ export default function DashboardPage() {
 
   const [loadError, setLoadError] = useState("");
   const [coreLoading, setCoreLoading] = useState(true);
-  async function loadCore() {
-    setCoreLoading(true);
+  async function loadCore(silent = false) {
+    if (!silent) setCoreLoading(true);
     try {
       setLoadError("");
       const sRes = await apiFetch("/api/v1/auth/session");
@@ -104,6 +232,25 @@ export default function DashboardPage() {
       const oRes = await panel("auth/available-orgs", "Organisation list");
       setSession(sRes);
       setOrgs(oRes?.organisations || (sRes?.active_org?.id ? [sRes.active_org] : []));
+      if (sRes?.active_org?.id) {
+        const orgKey = `${sRes.user?.id || ""}:${sRes.active_org.id}`;
+        if (restoredModeOrgRef.current !== orgKey) {
+          restoredModeOrgRef.current = orgKey;
+          const urlNow = readUrlState();
+          let nextSelling = sRes.active_org.org_type === "supplier";
+          if (sRes.active_org.org_type === "both") {
+            if (urlNow.mode) {
+              nextSelling = urlNow.mode === "vendor";
+            } else {
+              try {
+                nextSelling = localStorage.getItem(modeStorageKey(sRes.user?.id, sRes.active_org.id)) === "vendor";
+              } catch {}
+            }
+          }
+          setSelling(nextSelling);
+          pushUrlState(urlNow.nav, nextSelling, urlNow.conn, urlNow.tab, true);
+        }
+      }
       if (!sRes?.active_org?.id) {
         setReporting(null);
         setActionCentre(null);
@@ -121,15 +268,60 @@ export default function DashboardPage() {
       if (unavailable.length) setLoadError("Temporarily unavailable — " + unavailable.join(", "));
     } catch (err: any) {
       if (err.status === 401) router.push("/login");
-      else setLoadError("Workspace unavailable. Please reload to retry.");
+      else setLoadError(err?.message || "Workspace unavailable. Please try again.");
     } finally {
-      setCoreLoading(false);
+      if (!silent) setCoreLoading(false);
     }
   }
 
   useEffect(() => {
     loadCore();
   }, [nav]);
+
+  const handleLiveRefresh = useCallback(() => {
+    setActivityTick((n) => n + 1);
+    void loadCore(true);
+  }, []);
+
+  const handleAddTriggerHandled = useCallback(() => {
+    setVendorModalTrigger(0);
+  }, []);
+
+  const handleSelectConnection = useCallback((id: string | null, tab?: VendorDetailTab) => {
+    pushUrlState("vendors", selling, id, tab);
+  }, [selling]);
+
+  function handleNotificationNavigate(item: Activity) {
+    const activeOrgType = session?.active_org?.org_type;
+    const nextSelling = activeOrgType === "both" ? item.supplier : activeOrgType === "supplier";
+    switch (item.destination) {
+      case "remediations":
+      case "due":
+      case "overdue":
+        navigateTo("vendors", { nextSelling, conn: item.connection_id, tab: "remediations", taskId: item.task_id });
+        break;
+      case "docs":
+        navigateTo("vendors", { nextSelling, conn: item.connection_id, tab: "docs" });
+        break;
+      case "approval":
+        navigateTo("vendors", { nextSelling, conn: item.connection_id, tab: "approval" });
+        break;
+      case "connections":
+        navigateTo("vendors", { nextSelling, conn: item.connection_id, tab: nextSelling ? "remediations" : "compliance" });
+        break;
+      case "requests":
+        navigateTo("vendors", { nextSelling: true, conn: null });
+        break;
+      case "enquiries":
+        navigateTo(nextSelling ? "overview" : "directory", { nextSelling, dirTab: "Enquiries" });
+        break;
+      case "threats":
+        navigateTo("threats", { nextSelling });
+        break;
+      default:
+        navigateTo("action_centre", { nextSelling });
+    }
+  }
 
   async function switchOrg(orgId: string) {
 
@@ -238,8 +430,17 @@ export default function DashboardPage() {
   if (!session) {
     if (loadError) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] text-[14px] text-[#546174]">
-          {loadError}
+        <div className="flex min-h-screen items-center justify-center bg-[#F8F9FB] p-6">
+          <div role="alert" className="flex max-w-[440px] flex-col items-center gap-4 rounded-[14px] border border-[#B32837]/30 bg-[#FFFFFF] p-6 text-center text-[14px] text-[#172235] shadow-sm">
+            <p>{loadError}</p>
+            <button
+              type="button"
+              onClick={() => loadCore()}
+              className="inline-flex h-9 items-center rounded-[8px] bg-[#172235] px-4 text-[13px] font-medium text-white hover:bg-[#304663]"
+            >
+              Retry
+            </button>
+          </div>
         </div>
       );
     }
@@ -281,14 +482,16 @@ export default function DashboardPage() {
     );
   }
 
-  const inboxCount =
-    (actionCentre?.remediations?.length || 0) +
-    (actionCentre?.pending_connections?.length || 0) +
-    (actionCentre?.merge_requests?.length || 0);
-
   const org=session.active_org;
-const supplier=org.org_type==="supplier" || (org.org_type==="both"&&selling);
-const viewer=org.role==="viewer";
+  const supplier=org.org_type==="supplier" || (org.org_type==="both"&&selling);
+  const viewer=org.role==="viewer";
+  const visibleRemediations = (actionCentre?.remediations || []).filter((r: any) =>
+    supplier ? r.perspective === "supplier" : r.perspective !== "supplier"
+  );
+  const inboxCount =
+    visibleRemediations.length +
+    (supplier ? (actionCentre?.pending_connections?.length || 0) : 0) +
+    (actionCentre?.merge_requests?.length || 0);
 const navGroups: { label: string; items: { key: NavKey; label: string; icon: any; count?: number }[] }[] = [
     {
       label: "Workspace",
@@ -421,9 +624,8 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                       <button
                         type="button"
                         onClick={() => {
-                          setSelling(false);
-                          setNav("overview");
                           setSwitcherOpen(false);
+                          navigateTo("overview", { nextSelling: false });
                         }}
                         className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
                           !supplier ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
@@ -434,9 +636,8 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                       <button
                         type="button"
                         onClick={() => {
-                          setSelling(true);
-                          setNav("overview");
                           setSwitcherOpen(false);
+                          navigateTo("overview", { nextSelling: true });
                         }}
                         className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
                           supplier ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
@@ -503,7 +704,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                       key={item.key}
                       title={collapsed ? item.label : undefined}
                       aria-current={active ? "page" : undefined}
-                      onClick={() => { setNav(item.key); setMobileMenuOpen(false); }}
+                      onClick={() => navigateTo(item.key)}
                       className={`flex h-9 w-full items-center rounded-[8px] text-[14px] transition-colors duration-150 ${
                         collapsed ? "justify-center px-0" : "justify-between px-2.5"
                       } ${
@@ -534,7 +735,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           <button
             title={collapsed ? "Settings" : undefined}
             aria-current={nav === "settings" ? "page" : undefined}
-            onClick={() => { setNav("settings"); setMobileMenuOpen(false); }}
+            onClick={() => navigateTo("settings")}
             className={`flex h-9 w-full items-center rounded-[8px] text-[14px] transition-colors duration-150 ${
               collapsed ? "justify-center px-0" : "gap-2.5 px-2.5"
             } ${
@@ -626,10 +827,16 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-3">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <Notifications
+              org={org.id}
+              email={Boolean(session.email_delivery_enabled && session.user?.email_verified)}
+              navigate={handleNotificationNavigate}
+              refresh={handleLiveRefresh}
+            />
             {!supplier && !viewer && (nav === "overview" || nav === "directory") && (
               <button
-                onClick={() => { setNav("vendors"); setVendorModalTrigger((n) => n + 1); }}
+                onClick={() => navigateTo("vendors", { openAddVendor: true })}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[#172235] px-3.5 text-[13px] font-medium text-white transition-[background-color,transform] duration-150 hover:bg-[#304663] active:scale-[0.98]"
               >
                 <Plus className="h-3.5 w-3.5" strokeWidth={1.6} />
@@ -654,7 +861,18 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
             </div>
           )}
 
-          {loadError && <p role="alert">{loadError}</p>}
+          {loadError && (
+            <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#B32837]/30 bg-[#FFF4F4] px-4 py-3 text-[13px] text-[#9E2230]">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={() => loadCore()}
+                className="inline-flex h-8 items-center rounded-[8px] bg-[#172235] px-3 text-[12px] font-medium text-white hover:bg-[#304663]"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           {session.email_delivery_enabled && session.user?.email_verified === false && (
             <div role="status" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#8B5100]/30 bg-[#8B5100]/8 px-4 py-3 text-[13px] text-[#172235]">
               <span>
@@ -676,7 +894,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               </button>
             </div>
           )}
-          {((supplier&&nav==="overview")||nav==="directory")&&<Directory supplier={supplier} org={org} onNotify={notify}/>}
+          {((supplier&&nav==="overview")||nav==="directory")&&<Directory supplier={supplier} org={org} activityTick={activityTick} targetTab={dirTargetTab} onNotify={notify}/>}
  {nav === "overview" && !supplier && (
             <div className="space-y-6">
               <div className="overview-banner flex flex-wrap items-baseline justify-between gap-3">
@@ -752,7 +970,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                       </p>
                       <div className="mt-6 flex flex-wrap gap-3">
                         <button
-                          onClick={() => setNav("directory")}
+                          onClick={() => navigateTo("directory")}
                           className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] bg-[#172235] px-4 text-[14px] font-medium text-white hover:bg-[#304663]"
                         >
                           <Search className="h-4 w-4" strokeWidth={1.6} />
@@ -760,7 +978,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                         </button>
                         {!viewer && (
                           <button
-                            onClick={() => { setNav("vendors"); setVendorModalTrigger((n) => n + 1); }}
+                            onClick={() => navigateTo("vendors", { openAddVendor: true })}
                             className="inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-[8px] border border-[#172235]/14 bg-[#F1F4F8] px-4 text-[14px] font-medium text-[#172235] hover:bg-[#DFE8F6]"
                           >
                             <Plus className="h-4 w-4" strokeWidth={1.6} />
@@ -820,7 +1038,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                       <div className="flex items-center justify-between">
                         <span className="text-[15px] font-medium text-[#172235]">Recent vendors</span>
                         <button
-                          onClick={() => setNav("vendors")}
+                          onClick={() => navigateTo("vendors")}
                           className="inline-flex items-center gap-1 text-[13px] text-[#39475C] hover:text-[#172235]"
                         >
                           View all <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -830,8 +1048,8 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                         {connections.slice(0, 5).map((c) => (
                           <button
                             key={c.id}
-                            onClick={() => setNav("vendors")}
-                            className="flex w-full items-center justify-between gap-2 py-3 text-left"
+                            onClick={() => navigateTo("vendors", { conn: c.id, tab: "compliance" })}
+                            className="flex w-full items-center justify-between gap-2 py-3 text-left transition-colors hover:bg-[#E1E9F7]/40"
                           >
                             <div className="min-w-0">
                               <div className="truncate text-[14px] font-medium text-[#172235]">{c.supplier_name}</div>
@@ -844,13 +1062,13 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                     </div>
                     <div className="mt-5 grid grid-cols-2 gap-2 border-t border-[#172235]/8 pt-4">
                       <button
-                        onClick={() => setNav("network")}
+                        onClick={() => navigateTo("network")}
                         className="rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 py-2 text-left text-[13px] text-[#39475C] hover:bg-[#DFE8F6] hover:text-[#172235]"
                       >
                         4th-party map
                       </button>
                       <button
-                        onClick={() => setNav("insights")}
+                        onClick={() => navigateTo("insights")}
                         className="rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 py-2 text-left text-[13px] text-[#39475C] hover:bg-[#DFE8F6] hover:text-[#172235]"
                       >
                         Audit export
@@ -868,7 +1086,11 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
             <div className="space-y-6">
               <div>
                 <h1 className="text-[26px] font-medium tracking-[-0.02em] text-[#172235] sm:text-[30px]">Action centre</h1>
-                <p className="mt-1 text-[14px] text-[#39475C]">Items awaiting your team across all vendors</p>
+                <p className="mt-1 text-[14px] text-[#39475C]">
+                  {supplier
+                    ? "Manage security requests, connections, and remediation tasks from your clients"
+                    : "Items awaiting your team across all vendors"}
+                </p>
               </div>
               {coreLoading && !actionCentre ? (
                 <CardsGridSkeleton count={2} cols="lg:grid-cols-2" />
@@ -876,17 +1098,26 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               <div className="grid gap-6 lg:grid-cols-2">
                 <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
                   <div className="flex items-center justify-between">
-                    <span className="text-[15px] font-medium text-[#172235]">Open remediations</span>
-                    <span className="font-mono text-[12px] text-[#546174]">{actionCentre?.remediations?.length || 0}</span>
+                    <span className="text-[15px] font-medium text-[#172235]">
+                      {supplier ? "Client remediation requests" : "Open remediations"}
+                    </span>
+                    <span className="font-mono text-[12px] text-[#546174]">{visibleRemediations.length}</span>
                   </div>
                   <div className="mt-4 divide-y divide-[#172235]/6">
-                    {(actionCentre?.remediations || []).length === 0 && (
+                    {visibleRemediations.length === 0 && (
                       <p className="py-4 text-[14px] text-[#546174]">No open remediation tasks</p>
                     )}
-                    {(actionCentre?.remediations || []).map((r: any) => (
+                    {visibleRemediations.map((r: any) => (
                       <button
                         key={r.id}
-                        onClick={() => setNav("vendors")}
+                        onClick={() =>
+                          navigateTo("vendors", {
+                            nextSelling: org.org_type === "both" ? r.perspective === "supplier" : supplier,
+                            conn: r.connection_id,
+                            tab: "remediations",
+                            taskId: r.id,
+                          })
+                        }
                         className="flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:bg-[#E1E9F7]/40"
                       >
                         <div className="min-w-0">
@@ -902,9 +1133,10 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                 </div>
 
                 <div className="space-y-6">
+                  {supplier && (
                   <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
                     <div className="flex items-center justify-between">
-                      <span className="text-[15px] font-medium text-[#172235]">Incoming requests</span>
+                      <span className="text-[15px] font-medium text-[#172235]">Incoming client requests</span>
                       <span className="font-mono text-[12px] text-[#546174]">{actionCentre?.pending_connections?.length || 0}</span>
                     </div>
                     <div className="mt-4 divide-y divide-[#172235]/6">
@@ -914,13 +1146,17 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                       {(actionCentre?.pending_connections || []).map((p: any) => (
                         <div key={p.connection_id} className="flex items-center justify-between py-3">
                           <span className="text-[14px] font-medium text-[#172235]">{p.client_name}</span>
-                          <button onClick={() => setNav("vendors")} className="h-8 rounded-[6px] border border-[#172235]/14 bg-[#DFE8F6] px-3 text-[13px] font-medium text-[#172235]">
+                          <button
+                            onClick={() => navigateTo("vendors", { nextSelling: true, conn: null })}
+                            className="h-8 rounded-[6px] border border-[#172235]/14 bg-[#DFE8F6] px-3 text-[13px] font-medium text-[#172235]"
+                          >
                             Review
                           </button>
                         </div>
                       ))}
                     </div>
                   </div>
+                  )}
 
                   <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6">
                     <div className="flex items-center justify-between">
@@ -945,15 +1181,27 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
             </div>
           )}
 
-          {nav === "vendors" && <VendorsModule supplier={supplier} viewer={viewer} activeOrgId={session.active_org?.id} openAddTrigger={vendorModalTrigger} onNotify={notify} />}
+          {nav === "vendors" && (
+            <VendorsModule
+              supplier={supplier}
+              viewer={viewer}
+              activeOrgId={session.active_org?.id}
+              openAddTrigger={vendorModalTrigger}
+              onAddTriggerHandled={handleAddTriggerHandled}
+              target={vendorTarget}
+              onSelectConnection={handleSelectConnection}
+              activityTick={activityTick}
+              onNotify={notify}
+            />
+          )}
           {nav === "profile" && <MyProfileModule onNotify={notify} />}
-          {nav === "policies" && <PoliciesModule onNotify={notify} />}
-          {nav === "risks" && <RiskRegisterModule onNotify={notify} />}
-          {nav === "network" && <SupplyChainMapModule onNotify={notify} />}
-          {nav === "threats" && <EmergingThreatsModule onNotify={notify} />}
+          {nav === "policies" && <PoliciesModule viewer={viewer} onNotify={notify} />}
+          {nav === "risks" && <RiskRegisterModule viewer={viewer} onNotify={notify} />}
+          {nav === "network" && <SupplyChainMapModule viewer={viewer} onNotify={notify} />}
+          {nav === "threats" && <EmergingThreatsModule supplier={supplier} viewer={viewer} activityTick={activityTick} onNotify={notify} />}
           {nav === "communities" && <CommunitiesFederatedModule onNotify={notify} />}
           {nav === "insights" && <InsightsAuditModule onNotify={notify} />}
-          {nav === "settings" && <SettingsIntegrationsModule onNotify={notify} />}
+          {nav === "settings" && <SettingsIntegrationsModule viewer={viewer} onNotify={notify} />}
         </main>
         </div>
       </div>
@@ -961,7 +1209,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
       {/* Create Organisation Modal */}
       {newOrgOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setNewOrgOpen(false)} />
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={closeNewOrgModal} />
           <div
             role="dialog"
             aria-modal="true"
@@ -974,7 +1222,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               </div>
               <button
                 type="button"
-                onClick={() => setNewOrgOpen(false)}
+                onClick={closeNewOrgModal}
                 aria-label="Close modal"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[#546174] hover:bg-[#F1F4F8] hover:text-[#172235]"
               >
@@ -1031,7 +1279,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
               <div className="flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
                 <button
                   type="button"
-                  onClick={() => setNewOrgOpen(false)}
+                  onClick={closeNewOrgModal}
                   className="inline-flex h-9 items-center rounded-[8px] border border-[#172235]/12 bg-[#E1E9F7] px-3.5 text-[13px] font-medium text-[#172235] hover:bg-[#CCD7E8]"
                 >
                   Cancel

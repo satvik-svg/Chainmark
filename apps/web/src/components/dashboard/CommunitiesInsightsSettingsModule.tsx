@@ -367,7 +367,7 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
   );
 }
 
-export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string) => void }) {
+export function SettingsIntegrationsModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
   const [org, setOrg] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [mfaSetup, setMfaSetup] = useState<any>(null);
@@ -432,6 +432,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
 
   const myRole: string = me?.active_org?.role || "";
   const isAdmin = myRole === "owner" || myRole === "admin";
+  const isViewer = viewer || myRole === "viewer";
   const mfaEnabled = !!me?.user?.mfa_enabled;
   const slackIntegration = integrations.find((i) => i.provider === "slack");
   const jiraIntegration = integrations.find((i) => i.provider === "jira");
@@ -600,7 +601,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
             className="flex gap-2"
           >
             <input required value={whForm.target_url} onChange={(e) => setWhForm({ ...whForm, target_url: e.target.value })} placeholder="https://erp.company.com/hooks/chainmark" className={`flex-1 ${INPUT_CLS}`} />
-            <button type="submit" className={BTN_PRIMARY}>Add</button>
+            <button type="submit" disabled={!isAdmin} title={isAdmin ? undefined : "Only owners and admins can manage webhooks"} className={BTN_PRIMARY}>Add</button>
           </form>
           {createdSecret && <div className="rounded-[8px] border border-[#8B5100]/30 bg-[#FFFFFF] p-2.5 font-mono text-[11px] text-[#875007]">Signing secret: {createdSecret}</div>}
           <div className="divide-y divide-[#172235]/6">
@@ -624,6 +625,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
               ))}
             </select>
             <button
+              disabled={isViewer}
+              title={isViewer ? "Viewers have read-only access" : undefined}
               onClick={() => run(async () => {
                 const res = await apiFetch("/api/v1/auth/api-keys", { method: "POST", body: JSON.stringify({ name: newKeyName, role: newKeyRole }) });
                 setCreatedApiKey(res.api_key);
@@ -658,6 +661,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
               <input value={sso.issuer_or_metadata} onChange={(e) => setSso({ ...sso, issuer_or_metadata: e.target.value })} placeholder="Issuer URL / Metadata" className={INPUT_CLS} />
             </div>
             <button
+              disabled={!isAdmin}
+              title={isAdmin ? undefined : "Only owners and admins can configure SSO"}
               onClick={async () => {
                 try {
                   await apiFetch("/api/v1/sso/config", { method: "PUT", body: JSON.stringify({ ...sso, allowed_domains: [] }) });
@@ -690,7 +695,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
           >
             <input required value={cqForm.title} onChange={(e) => setCqForm({ ...cqForm, title: e.target.value })} placeholder="Short title" className={`w-full ${INPUT_CLS}`} />
             <input required value={cqForm.question_text} onChange={(e) => setCqForm({ ...cqForm, question_text: e.target.value })} placeholder="Question prompt" className={`w-full ${INPUT_CLS}`} />
-            <button type="submit" className={BTN_PRIMARY}>Add question</button>
+            <button type="submit" disabled={isViewer} title={isViewer ? "Viewers have read-only access" : undefined} className={BTN_PRIMARY}>Add question</button>
           </form>
           <div className="divide-y divide-[#172235]/6">
             {customQs.map((q) => (
@@ -774,7 +779,7 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
               <option value="analyst">Analyst</option>
               <option value="viewer">Viewer</option>
             </select>
-            <button type="submit" className={BTN_PRIMARY}>Add teammate</button>
+            <button type="submit" disabled={!isAdmin} title={isAdmin ? undefined : "Only owners and admins can invite teammates"} className={BTN_PRIMARY}>Add teammate</button>
           </form>
           <div className="divide-y divide-[#172235]/6">
             {teamUsers.map((u) => (
@@ -783,8 +788,8 @@ export function SettingsIntegrationsModule({ onNotify }: { onNotify: (m: string)
                   <span className="font-medium text-[#172235]">{u.full_name}</span>{" "}
                   <span className="font-mono text-[12px] text-[#546174]">({u.email})</span>
                 </div>
-                {u.role === "owner" ? (
-                  <span className="font-mono text-[12px] text-[#2456A2]">owner</span>
+                {u.role === "owner" || !isAdmin ? (
+                  <span className="font-mono text-[12px] text-[#2456A2]">{u.role}</span>
                 ) : (
                   <select
                     value={u.role}
