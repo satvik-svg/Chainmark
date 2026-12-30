@@ -234,23 +234,27 @@ export function SupplyMapSkeleton() {
 export function SettingsSkeleton() {
   return (
     <div className="space-y-6">
-      <div className="rounded-[16px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-2">
-        <Skeleton className="h-7 w-56" />
+      <div className="space-y-2">
+        <Skeleton className="h-8 w-40" />
         <Skeleton className="h-4 w-80 max-w-full" />
       </div>
-      <div className="grid gap-6 lg:grid-cols-2">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
-            <div className="flex items-center gap-3">
-              <Skeleton className="h-8 w-8 rounded-[10px]" />
-              <Skeleton className="h-5 w-44" />
-            </div>
-            <Skeleton className="h-9 w-full" />
-            <Skeleton className="h-9 w-full" />
-            <Skeleton className="h-9 w-28" />
+      {[1, 3, 4, 2].map((rows, group) => (
+        <div key={group} className="grid gap-2 lg:grid-cols-[160px_minmax(0,1fr)] lg:gap-6">
+          <Skeleton className="h-4 w-24 lg:mt-5" />
+          <div className="divide-y divide-[#172235]/8 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
+            {Array.from({ length: rows }).map((_, i) => (
+              <div key={i} className="flex h-16 items-center gap-3 px-5">
+                <Skeleton className="h-4 w-4" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-3.5 w-32" />
+                  <Skeleton className="h-3 w-64 max-w-full" />
+                </div>
+                <Skeleton className="h-3.5 w-20" />
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
+        </div>
+      ))}
     </div>
   );
 }

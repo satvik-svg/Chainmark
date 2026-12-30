@@ -1,0 +1,876 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  Bell,
+  ChevronDown,
+  GitMerge,
+  KeyRound,
+  LogIn,
+  type LucideIcon,
+  MessageSquareText,
+  ScanText,
+  Smartphone,
+  Ticket,
+  Users,
+  Webhook,
+} from "lucide-react";
+import { apiFetch, formatLabel } from "@/lib/api";
+import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, CopyValue, Field, INPUT_CLS, LoadError, PageHeader } from "@/components/ui/Controls";
+import { SettingsSkeleton } from "@/components/ui/Skeleton";
+
+const SOURCES = {
+  session: "/api/v1/auth/session",
+  org: "/api/v1/org",
+  users: "/api/v1/org/users",
+  sso: "/api/v1/sso/config",
+  integrations: "/api/v1/integrations",
+  webhooks: "/api/v1/webhooks",
+  apiKeys: "/api/v1/auth/api-keys",
+  questions: "/api/v1/custom-questions",
+  merges: "/api/v1/merge-requests",
+} as const;
+type Source = keyof typeof SOURCES;
+/** null means the request failed, which must not read as "nothing set up". */
+type Data = Record<Source, any | null>;
+type Reload = (...sources: Source[]) => Promise<void>;
+
+type Tone = "on" | "off" | "attention" | "failed";
+type Status = { label: string; tone: Tone };
+
+const DOT: Record<Tone, string> = {
+  on: "bg-[var(--positive)]",
+  off: "bg-[var(--reply-none)]",
+  attention: "bg-[var(--warning)]",
+  failed: "bg-[var(--negative)]",
+};
+const FAILED: Status = { label: "Could not load", tone: "failed" };
+
+const ROLES = [
+  { value: "admin", label: "Admin", about: "can change settings and people" },
+  { value: "analyst", label: "Analyst", about: "can review vendors and edit records" },
+  { value: "viewer", label: "Viewer", about: "can only look" },
+];
+const KEY_ROLE_LABEL: Record<string, string> = { viewer: "Read only", analyst: "Read and write", admin: "Admin" };
+const ROLE_RANK: Record<string, number> = { viewer: 0, analyst: 1, admin: 2, owner: 3 };
+
+const countLabel = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const shortDate = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+
+/** Runs one request at a time and keeps the reason when it fails. */
+function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function run(action: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (e: any) {
+      setError(e?.message || "That did not work. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { busy, error, run };
+}
+
+export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
+  const [data, setData] = useState<Data | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  // A panel stays mounted after it was opened, so a half-filled form or a
+  // secret that is shown once is still there when it is opened again.
+  const [visited, setVisited] = useState<string[]>([]);
+
+  const reload: Reload = async (...sources) => {
+    const results = await Promise.all(sources.map((s) => apiFetch(SOURCES[s]).catch(() => null)));
+    setData((prev) => ({ ...(prev as Data), ...Object.fromEntries(sources.map((s, i) => [s, results[i]])) }));
+  };
+  useEffect(() => { reload(...(Object.keys(SOURCES) as Source[])); }, []);
+
+  if (!data) return <SettingsSkeleton />;
+
+  const role: string = data.session?.active_org?.role || "";
+  const isAdmin = role === "owner" || role === "admin";
+  const isViewer = viewer || role === "viewer";
+  const failed = (Object.keys(SOURCES) as Source[]).filter((s) => data[s] === null);
+
+  const users: any[] = data.users?.users || [];
+  const integrations: any[] = data.integrations?.integrations || [];
+  const slack = integrations.find((i) => i.provider === "slack");
+  const jira = integrations.find((i) => i.provider === "jira");
+  const webhooks: any[] = data.webhooks?.webhooks || [];
+  const failedWebhooks = webhooks.filter((w) => w.last_delivered_at && !(w.last_status_code >= 200 && w.last_status_code < 300));
+  const apiKeys: any[] = data.apiKeys?.api_keys || [];
+  const questions: any[] = data.questions?.custom_questions || [];
+  const merges: any[] = data.merges?.merge_requests || [];
+  const mergesForMe = merges.filter((m) => m.can_approve);
+  const mergesPending = merges.filter((m) => m.status === "pending");
+  const mfaOn = !!data.session?.user?.mfa_enabled;
+
+  const when = (source: Source, status: Status): Status => (data[source] === null ? FAILED : status);
+  const counted = (n: number, one: string): Status => ({ label: n ? countLabel(n, one) : "None", tone: n ? "on" : "off" });
+
+  const row = (id: string, icon: LucideIcon, title: string, about: string, status: Status, panel: React.ReactNode) => (
+    <Row
+      key={id}
+      id={id}
+      icon={icon}
+      title={title}
+      about={about}
+      status={status}
+      open={openId === id}
+      onToggle={() => {
+        setOpenId(openId === id ? null : id);
+        if (!visited.includes(id)) setVisited([...visited, id]);
+      }}
+    >
+      {visited.includes(id) && panel}
+    </Row>
+  );
+
+  return (
+    <div className="space-y-5">
+      <PageHeader title="Settings" description="The right side shows what is on and what is not set up. Open a row to change it." />
+
+      {failed.length > 0 && (
+        <LoadError message="Some settings could not be loaded. Those rows say so." onRetry={() => reload(...failed)} />
+      )}
+
+      <Group title="Your account">
+        {row(
+          "mfa", Smartphone, "Two-factor sign-in", "Ask for a code from your phone each time you sign in",
+          when("session", mfaOn ? { label: "On", tone: "on" } : { label: "Off", tone: "attention" }),
+          <MfaPanel enabled={mfaOn} onNotify={onNotify} reload={reload} />,
+        )}
+      </Group>
+
+      <Group title="Organisation">
+        {row(
+          "team", Users, "Team members", "Who can open this workspace and what they can do",
+          when("users", { label: countLabel(users.length, "person", "people"), tone: "on" }),
+          <TeamPanel users={users} myId={data.session?.user?.id} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
+          "sso", LogIn, "Single sign-on", "Details of your company login, such as Okta or Entra ID",
+          when("sso", data.sso?.configured ? { label: "Details saved", tone: "on" } : { label: "Not set up", tone: "off" }),
+          <SsoPanel config={data.sso} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+        )}
+        <AiRow org={data.org} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />
+      </Group>
+
+      <Group title="Connected tools">
+        {row(
+          "slack", Bell, "Slack or Teams alerts", "Post Chainmark alerts in a channel",
+          when("integrations", slack?.enabled && slack.credentials_set ? { label: "Connected", tone: "on" } : { label: "Not set up", tone: "off" }),
+          <SlackPanel saved={!!slack?.credentials_set} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
+          "jira", Ticket, "Jira", "Turn fixes you ask vendors for into Jira tickets",
+          when("integrations", jira?.enabled && jira.credentials_set ? { label: "Connected", tone: "on" } : { label: "Not set up", tone: "off" }),
+          <JiraPanel jira={jira} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
+          "webhooks", Webhook, "Webhooks", "Tell your own systems when something changes",
+          when("webhooks", failedWebhooks.length ? { label: "Last delivery failed", tone: "attention" } : counted(webhooks.length, "webhook")),
+          <WebhooksPanel webhooks={webhooks} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
+          "keys", KeyRound, "API keys", "Let your own scripts use Chainmark",
+          when("apiKeys", counted(apiKeys.length, "key")),
+          <ApiKeysPanel keys={apiKeys} role={role} isViewer={isViewer} onNotify={onNotify} reload={reload} />,
+        )}
+      </Group>
+
+      <Group title="Vendor data">
+        {row(
+          "questions", MessageSquareText, "Your own questions", "Extra questions that only your vendors are asked",
+          when("questions", counted(questions.length, "question")),
+          <QuestionsPanel questions={questions} isViewer={isViewer} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
+          "merges", GitMerge, "Duplicate vendors", "Join two records of the same company",
+          when(
+            "merges",
+            mergesForMe.length
+              ? { label: `${mergesForMe.length} waiting for you`, tone: "attention" }
+              : { label: mergesPending.length ? `${mergesPending.length} waiting` : "None waiting", tone: "off" },
+          ),
+          <MergesPanel merges={merges} myOrgId={data.session?.active_org?.id} onNotify={onNotify} reload={reload} />,
+        )}
+      </Group>
+    </div>
+  );
+}
+
+function Group({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="grid gap-2 lg:grid-cols-[160px_minmax(0,1fr)] lg:gap-6">
+      <h2 className="text-[14px] font-medium tracking-normal! text-[#172235] lg:pt-5">{title}</h2>
+      <div className={`${CARD_CLS} divide-y divide-[#172235]/8 overflow-hidden`}>{children}</div>
+    </section>
+  );
+}
+
+const ROW_GRID = "grid w-full grid-cols-[16px_minmax(0,1fr)_auto_36px] items-center gap-x-3 px-4 py-2.5 text-left sm:px-5";
+
+function RowText({ icon: Icon, title, about }: { icon: LucideIcon; title: string; about: string }) {
+  return (
+    <>
+      <Icon aria-hidden="true" className="h-4 w-4 text-[#546174]" strokeWidth={1.5} />
+      <span className="min-w-0">
+        <span className="block text-[14px] font-medium leading-5 text-[#172235]">{title}</span>
+        <span className="block text-[13px] font-normal leading-5 text-[#546174]">{about}</span>
+      </span>
+    </>
+  );
+}
+
+function StatusText({ status }: { status: Status }) {
+  return (
+    <span className="flex items-center gap-2 text-[13px] font-normal text-[#39475C]">
+      <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT[status.tone]}`} />
+      <span className="max-w-[88px] text-left leading-4 sm:max-w-none">{status.label}</span>
+    </span>
+  );
+}
+
+function Row({
+  id,
+  icon,
+  title,
+  about,
+  status,
+  open,
+  onToggle,
+  children,
+}: {
+  id: string;
+  icon: LucideIcon;
+  title: string;
+  about: string;
+  status: Status;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <h3 className="tracking-normal!">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={`setting-${id}`}
+          onClick={onToggle}
+          className={`flat ${ROW_GRID} transition-colors duration-150 hover:bg-[#DFE8F6]/50`}
+        >
+          <RowText icon={icon} title={title} about={about} />
+          <StatusText status={status} />
+          <ChevronDown
+            aria-hidden="true"
+            className={`h-4 w-4 justify-self-end text-[#546174] transition-transform duration-150 ${open ? "rotate-180" : ""}`}
+            strokeWidth={1.5}
+          />
+        </button>
+      </h3>
+      <div id={`setting-${id}`} hidden={!open} className="px-4 pb-5 pt-2 sm:pl-12 sm:pr-5">
+        <div className="max-w-[720px] space-y-4 text-[13px] text-[#39475C]">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function AdminOnly({ show, children = "Only owners and admins can change this" }: { show: boolean; children?: React.ReactNode }) {
+  return show ? <p className="text-[#546174]">{children}</p> : null;
+}
+
+function ActionError({ message }: { message: string }) {
+  return message ? <p role="alert" className="text-[#B32837]">{message}</p> : null;
+}
+
+/** Asks once more before something that cannot be undone. */
+function ConfirmButton({ label, confirm, disabled, onConfirm }: { label: string; confirm: string; disabled?: boolean; onConfirm: () => void }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return <button type="button" disabled={disabled} onClick={() => setAsking(true)} className={BTN_QUIET}>{label}</button>;
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        autoFocus
+        disabled={disabled}
+        onClick={() => { setAsking(false); onConfirm(); }}
+        className={BTN_PRIMARY}
+      >
+        {confirm}
+      </button>
+      <button type="button" onClick={() => setAsking(false)} className={BTN_QUIET}>Cancel</button>
+    </span>
+  );
+}
+
+type PanelProps = { onNotify: (m: string) => void; reload: Reload };
+
+function MfaPanel({ enabled, onNotify, reload }: PanelProps & { enabled: boolean }) {
+  const [currentCode, setCurrentCode] = useState("");
+  const [setup, setSetup] = useState<{ secret: string; otpauth_url: string } | null>(null);
+  const [code, setCode] = useState("");
+  const { busy, error, run } = useAction();
+  const digits = (v: string) => v.replace(/\D/g, "").slice(0, 6);
+  const codeInput = `w-[160px] font-mono tabular-nums ${INPUT_CLS}`;
+
+  if (setup) {
+    return (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(async () => {
+            await apiFetch("/api/v1/auth/mfa/totp/verify", { method: "POST", body: JSON.stringify({ code }) });
+            onNotify("Two-factor sign-in is on. Your other devices were signed out.");
+            setSetup(null);
+            setCode("");
+            await reload("session", "users");
+          });
+        }}
+        className="space-y-4"
+      >
+        <CopyValue
+          label="1. Add this key to your authenticator app"
+          value={setup.secret}
+          note="In Google Authenticator, Microsoft Authenticator or 1Password, choose to enter a setup key"
+        />
+        <a href={setup.otpauth_url} className="inline-block font-medium text-[#2456A2] hover:underline lg:hidden">On this phone? Open your authenticator app</a>
+        <Field label="2. Enter the 6-digit code the app shows">
+          <input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" title="6 digits" value={code} onChange={(e) => setCode(digits(e.target.value))} className={codeInput} />
+        </Field>
+        <ActionError message={error} />
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={busy || code.length !== 6} className={BTN_PRIMARY}>Turn on</button>
+          <button type="button" onClick={() => { setSetup(null); setCode(""); }} className={BTN_SECONDARY}>Cancel</button>
+        </div>
+      </form>
+    );
+  }
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          const res = await apiFetch("/api/v1/auth/mfa/totp/setup", { method: "POST", body: JSON.stringify(enabled ? { current_code: currentCode } : {}) });
+          setCurrentCode("");
+          setSetup(res);
+        });
+      }}
+      className="space-y-4"
+    >
+      {enabled ? (
+        <>
+          <p>Changed your phone? Enter a code from the old app, then add the new one.</p>
+          <Field label="Current 6-digit code">
+            <input required inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" title="6 digits" value={currentCode} onChange={(e) => setCurrentCode(digits(e.target.value))} className={codeInput} />
+          </Field>
+        </>
+      ) : (
+        <p>A stolen password is then not enough to get into your account. You need an authenticator app on your phone.</p>
+      )}
+      <ActionError message={error} />
+      <button type="submit" disabled={busy || (enabled && currentCode.length !== 6)} className={BTN_PRIMARY}>
+        {enabled ? "Replace authenticator" : "Set up"}
+      </button>
+    </form>
+  );
+}
+
+function TeamPanel({ users, myId, isAdmin, onNotify, reload }: PanelProps & { users: any[]; myId?: string; isAdmin: boolean }) {
+  const [form, setForm] = useState({ email: "", role: "analyst" });
+  const { busy, error, run } = useAction();
+  return (
+    <>
+      <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
+        {users.map((u) => (
+          <li key={u.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2.5 sm:grid-cols-[minmax(0,1fr)_130px_130px]">
+            <div className="min-w-0">
+              <div className="truncate font-medium text-[#172235]">{u.full_name}{u.id === myId ? " (you)" : ""}</div>
+              <div className="truncate text-[#546174]">{u.email}</div>
+            </div>
+            <span className="col-start-1 row-start-2 text-[#546174] sm:col-start-auto sm:row-start-auto">Two-factor {u.mfa_enabled ? "on" : "off"}</span>
+            {u.role === "owner" || !isAdmin ? (
+              <span className="text-[#172235]">{formatLabel(u.role)}</span>
+            ) : (
+              <select
+                aria-label={`Role of ${u.full_name}`}
+                value={u.role}
+                disabled={busy}
+                onChange={(e) => {
+                  const role = e.target.value;
+                  run(async () => {
+                    await apiFetch(`/api/v1/org/users/${u.id}/role`, { method: "PATCH", body: JSON.stringify({ role }) });
+                    onNotify("Role updated");
+                    await reload("users", "session");
+                  });
+                }}
+                className={INPUT_CLS}
+              >
+                {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
+            )}
+          </li>
+        ))}
+      </ul>
+      {isAdmin && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              await apiFetch("/api/v1/org/users/invite", { method: "POST", body: JSON.stringify(form) });
+              setForm({ email: "", role: "analyst" });
+              onNotify("Teammate added");
+              await reload("users");
+            });
+          }}
+          className="grid items-start gap-3 sm:grid-cols-[minmax(0,1fr)_130px_auto]"
+        >
+          <Field label="Add a teammate" hint="They need a Chainmark account first. Use the email they signed up with.">
+            <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="name@company.com" className={INPUT_CLS} />
+          </Field>
+          <Field label="Role">
+            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className={INPUT_CLS}>
+              {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+            </select>
+          </Field>
+          <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>Add</button>
+        </form>
+      )}
+      <ActionError message={error} />
+      <p className="text-[#546174]">{ROLES.map((r) => `${r.label} ${r.about}`).join(" · ")}</p>
+      <AdminOnly show={!isAdmin}>Only owners and admins can add people or change roles</AdminOnly>
+    </>
+  );
+}
+
+function SsoPanel({ config, isAdmin, onNotify, reload }: PanelProps & { config: any; isAdmin: boolean }) {
+  const [form, setForm] = useState({ provider: config?.provider || "oidc", issuer_or_metadata: config?.issuer_or_metadata || "" });
+  const { busy, error, run } = useAction();
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          await apiFetch("/api/v1/sso/config", {
+            method: "PUT",
+            // The saved values this form does not show are sent back unchanged.
+            body: JSON.stringify({
+              enforced: config?.enforced || false,
+              default_role: config?.default_role || "analyst",
+              client_id: config?.client_id || "",
+              allowed_domains: config?.allowed_domains || [],
+              ...form,
+            }),
+          });
+          onNotify("Single sign-on details saved");
+          await reload("sso");
+        });
+      }}
+      className="space-y-4"
+    >
+      <p>Save the details here so they are ready. Signing in through your company login is not available yet, so people keep using their email and password.</p>
+      <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-[130px_minmax(0,1fr)]">
+        <Field label="Type">
+          <select value={form.provider} onChange={(e) => setForm({ ...form, provider: e.target.value })} className={INPUT_CLS}>
+            <option value="oidc">OIDC</option>
+            <option value="saml">SAML 2.0</option>
+          </select>
+        </Field>
+        <Field label={form.provider === "saml" ? "Metadata address" : "Issuer address"} hint="Your identity provider shows this in its app settings">
+          <input required value={form.issuer_or_metadata} onChange={(e) => setForm({ ...form, issuer_or_metadata: e.target.value })} placeholder="https://company.okta.com" className={INPUT_CLS} />
+        </Field>
+      </fieldset>
+      <ActionError message={error} />
+      {isAdmin && <button type="submit" disabled={busy} className={BTN_PRIMARY}>Save details</button>}
+      <AdminOnly show={!isAdmin} />
+    </form>
+  );
+}
+
+/** One switch is the whole setting, so it sits on the row itself. */
+function AiRow({ org, isAdmin, onNotify, reload }: PanelProps & { org: any | null; isAdmin: boolean }) {
+  const { busy, error, run } = useAction();
+  const on = !!org?.ai_enabled;
+  return (
+    <div>
+      <div className={ROW_GRID}>
+        <RowText
+          icon={ScanText}
+          title="AI features"
+          about={isAdmin ? "AI reads vendor documents and drafts reviews" : "AI reads vendor documents and drafts reviews. Only owners and admins can change this."}
+        />
+        <StatusText status={org ? { label: on ? "On" : "Off", tone: on ? "on" : "off" } : FAILED} />
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label="AI features"
+          disabled={!org || !isAdmin || busy}
+          onClick={() => run(async () => {
+            await apiFetch("/api/v1/org", { method: "PATCH", body: JSON.stringify({ ai_enabled: !on }) });
+            onNotify(`AI features are ${on ? "off" : "on"}`);
+            await reload("org");
+          })}
+          className="flat flex h-10 w-9 items-center justify-self-end disabled:opacity-50"
+        >
+          <span aria-hidden="true" className={`flex h-5 w-9 items-center rounded-full p-0.5 transition-colors duration-150 ${on ? "bg-[var(--accent)]" : "bg-[#7B899D]"}`}>
+            <span className={`h-4 w-4 rounded-full bg-white transition-transform duration-150 ${on ? "translate-x-4" : ""}`} />
+          </span>
+        </button>
+      </div>
+      {error && <div className="px-4 pb-3 text-[13px] sm:pl-12"><ActionError message={error} /></div>}
+    </div>
+  );
+}
+
+function SlackPanel({ saved, isAdmin, onNotify, reload }: PanelProps & { saved: boolean; isAdmin: boolean }) {
+  const [url, setUrl] = useState("");
+  const { busy, error, run } = useAction();
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          await apiFetch("/api/v1/integrations/slack", { method: "PUT", body: JSON.stringify({ config: { webhook_url: url }, enabled: true }) });
+          setUrl("");
+          onNotify("Alerts connected");
+          await reload("integrations");
+        });
+      }}
+      className="space-y-4"
+    >
+      <p>You get a message when a vendor is approved or rejected, a risk opens, a certificate expires, or a vendor says a threat affects them.</p>
+      <fieldset disabled={!isAdmin}>
+        <Field
+          label={saved ? "Replace the webhook address" : "Webhook address"}
+          hint={saved ? "One is saved. It stays hidden because anyone who has it can post in your channel." : "In Slack or Teams, add an incoming webhook to the channel and copy its address"}
+        >
+          <input required type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://hooks.slack.com/services/…" className={INPUT_CLS} />
+        </Field>
+      </fieldset>
+      <ActionError message={error} />
+      {isAdmin && <button type="submit" disabled={busy} className={BTN_PRIMARY}>{saved ? "Replace" : "Connect"}</button>}
+      <AdminOnly show={!isAdmin} />
+    </form>
+  );
+}
+
+function JiraPanel({ jira, isAdmin, onNotify, reload }: PanelProps & { jira: any; isAdmin: boolean }) {
+  const [form, setForm] = useState({
+    base_url: jira?.config?.base_url || "",
+    project_key: jira?.config?.project_key || "",
+    email: jira?.config?.email || "",
+    api_token: "",
+  });
+  const [inbound, setInbound] = useState<any>(null);
+  const { busy, error, run } = useAction();
+  const createInboundSecret = () => run(async () => {
+    setInbound(await apiFetch("/api/v1/integrations/jira/inbound-secret", { method: "POST" }));
+    await reload("integrations");
+  });
+  return (
+    <>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(async () => {
+            const { api_token, ...config } = form;
+            await apiFetch("/api/v1/integrations/jira", { method: "PUT", body: JSON.stringify({ config, credentials: api_token, enabled: true }) });
+            setForm({ ...form, api_token: "" });
+            onNotify("Jira connected");
+            await reload("integrations");
+          });
+        }}
+        className="space-y-4"
+      >
+        <fieldset disabled={!isAdmin} className="grid gap-3 sm:grid-cols-2">
+          <Field label="Jira address">
+            <input required type="url" value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://company.atlassian.net" className={INPUT_CLS} />
+          </Field>
+          <Field label="Project key">
+            <input required value={form.project_key} onChange={(e) => setForm({ ...form, project_key: e.target.value })} placeholder="SEC" className={INPUT_CLS} />
+          </Field>
+          <Field label="Jira account email">
+            <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="name@company.com" className={INPUT_CLS} />
+          </Field>
+          <Field label="API token" hint={jira?.credentials_set ? "One is saved. Leave empty to keep it." : "Create one in your Atlassian account under Security"}>
+            <input required={!jira?.credentials_set} type="password" autoComplete="off" value={form.api_token} onChange={(e) => setForm({ ...form, api_token: e.target.value })} className={INPUT_CLS} />
+          </Field>
+        </fieldset>
+        {isAdmin && <button type="submit" disabled={busy} className={BTN_PRIMARY}>{jira ? "Save changes" : "Connect"}</button>}
+      </form>
+      {jira && (
+        <div className="space-y-3 border-t border-[#172235]/8 pt-4">
+          <div>
+            <div className="font-medium text-[#172235]">Send updates back from Jira</div>
+            <p className="mt-0.5">When a ticket is done in Jira, the fix is marked done here too. Jira needs a secret for this.</p>
+          </div>
+          {isAdmin && (jira.inbound_secret_set ? (
+            <ConfirmButton label="Make a new secret" confirm="Replace the old secret" disabled={busy} onConfirm={createInboundSecret} />
+          ) : (
+            <button type="button" disabled={busy} onClick={createInboundSecret} className={BTN_SECONDARY}>Create secret</button>
+          ))}
+          {inbound && (
+            <div className="space-y-2">
+              <CopyValue label="Webhook address to add in Jira" value={inbound.webhook_url} />
+              <CopyValue label={`Secret, sent as the header ${inbound.header}`} value={inbound.secret} note="Shown once, so copy it now. If Jira cannot send headers, add ?secret= and this value to the address." />
+            </div>
+          )}
+        </div>
+      )}
+      <ActionError message={error} />
+      <AdminOnly show={!isAdmin} />
+    </>
+  );
+}
+
+function WebhooksPanel({ webhooks, isAdmin, onNotify, reload }: PanelProps & { webhooks: any[]; isAdmin: boolean }) {
+  const [form, setForm] = useState({ name: "", target_url: "" });
+  const [secret, setSecret] = useState("");
+  const { busy, error, run } = useAction();
+  return (
+    <>
+      <p>Chainmark calls the address when a vendor is approved or rejected, a risk opens, a certificate expires, or a vendor says a threat affects them.</p>
+      {webhooks.length > 0 && (
+        <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
+          {webhooks.map((w) => {
+            const delivered = w.last_status_code >= 200 && w.last_status_code < 300;
+            return (
+              <li key={w.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5">
+                <div className="min-w-0 flex-1 basis-[240px]">
+                  <div className="font-medium text-[#172235]">{w.name}</div>
+                  <div className="break-all font-mono text-[12px] text-[#546174]">{w.target_url}</div>
+                  <div className={w.last_delivered_at && !delivered ? "text-[#B32837]" : "text-[#546174]"}>
+                    {!w.last_delivered_at
+                      ? "Nothing sent yet"
+                      : delivered
+                        ? `Last sent ${shortDate(w.last_delivered_at)}`
+                        : `Last delivery failed on ${shortDate(w.last_delivered_at)} (${w.last_status_code ? `the address answered ${w.last_status_code}` : "the address did not answer"})`}
+                  </div>
+                </div>
+                {isAdmin && (
+                  <ConfirmButton
+                    label="Delete"
+                    confirm="Delete webhook"
+                    disabled={busy}
+                    onConfirm={() => run(async () => {
+                      await apiFetch(`/api/v1/webhooks/${w.id}`, { method: "DELETE" });
+                      onNotify("Webhook deleted");
+                      await reload("webhooks");
+                    })}
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {secret && <CopyValue label="Signing secret for the new webhook" value={secret} note="Shown once, so copy it now. Use it to check that a message really came from Chainmark." />}
+      {isAdmin && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              const res = await apiFetch("/api/v1/webhooks", { method: "POST", body: JSON.stringify(form) });
+              setSecret(res.signing_secret);
+              setForm({ name: "", target_url: "" });
+              onNotify("Webhook added");
+              await reload("webhooks");
+            });
+          }}
+          className="grid items-start gap-3 sm:grid-cols-[180px_minmax(0,1fr)_auto]"
+        >
+          <Field label="Name">
+            <input required maxLength={80} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Procurement system" className={INPUT_CLS} />
+          </Field>
+          <Field label="Address to call">
+            <input required type="url" value={form.target_url} onChange={(e) => setForm({ ...form, target_url: e.target.value })} placeholder="https://erp.company.com/hooks/chainmark" className={INPUT_CLS} />
+          </Field>
+          <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>Add</button>
+        </form>
+      )}
+      <ActionError message={error} />
+      <AdminOnly show={!isAdmin} />
+    </>
+  );
+}
+
+function ApiKeysPanel({ keys, role, isViewer, onNotify, reload }: PanelProps & { keys: any[]; role: string; isViewer: boolean }) {
+  const [name, setName] = useState("");
+  const [keyRole, setKeyRole] = useState("analyst");
+  const [created, setCreated] = useState("");
+  const { busy, error, run } = useAction();
+  // A key can never do more than the person who makes it.
+  const allowed = ["viewer", "analyst", "admin"].filter((r) => ROLE_RANK[r] <= (ROLE_RANK[role] ?? 0));
+  return (
+    <>
+      {keys.length > 0 && (
+        <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
+          {keys.map((k) => (
+            <li key={k.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5">
+              <div className="min-w-0">
+                <div className="font-medium text-[#172235]">{k.name} <code className="font-mono text-[12px] font-normal text-[#546174]">{k.key_prefix}…</code></div>
+                <div className="text-[#546174]">
+                  {[
+                    KEY_ROLE_LABEL[k.role] || formatLabel(k.role),
+                    k.created_by_name && `made by ${k.created_by_name}`,
+                    k.last_used_at ? `last used ${shortDate(k.last_used_at)}` : "never used",
+                  ].filter(Boolean).join(" · ")}
+                </div>
+              </div>
+              {k.can_revoke && (
+                <ConfirmButton
+                  label="Revoke"
+                  confirm="Revoke key"
+                  disabled={busy}
+                  onConfirm={() => run(async () => {
+                    await apiFetch(`/api/v1/auth/api-keys/${k.id}`, { method: "DELETE" });
+                    onNotify("API key revoked");
+                    await reload("apiKeys");
+                  })}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {created && <CopyValue label="Your new key" value={created} note="Shown once, so copy it now and keep it like a password" />}
+      {!isViewer && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              const res = await apiFetch("/api/v1/auth/api-keys", { method: "POST", body: JSON.stringify({ name, role: keyRole }) });
+              setCreated(res.api_key);
+              setName("");
+              onNotify("API key created");
+              await reload("apiKeys");
+            });
+          }}
+          className="grid items-start gap-3 sm:grid-cols-[minmax(0,1fr)_160px_auto]"
+        >
+          <Field label="What is the key for?">
+            <input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder="Nightly vendor export" className={INPUT_CLS} />
+          </Field>
+          <Field label="What can it do?">
+            <select value={keyRole} onChange={(e) => setKeyRole(e.target.value)} className={INPUT_CLS}>
+              {allowed.map((r) => <option key={r} value={r}>{KEY_ROLE_LABEL[r]}</option>)}
+            </select>
+          </Field>
+          <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>Create key</button>
+        </form>
+      )}
+      <ActionError message={error} />
+      <AdminOnly show={isViewer}>Viewers cannot create keys</AdminOnly>
+    </>
+  );
+}
+
+function QuestionsPanel({ questions, isViewer, onNotify, reload }: PanelProps & { questions: any[]; isViewer: boolean }) {
+  const [form, setForm] = useState({ title: "", question_text: "" });
+  const { busy, error, run } = useAction();
+  return (
+    <>
+      <p>They appear on each of your vendors under Custom questions, where you or the vendor can answer. Other clients never see them.</p>
+      {questions.length > 0 && (
+        <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
+          {questions.map((q) => (
+            <li key={q.id} className="py-2.5">
+              <div className="font-medium text-[#172235]">{q.title}</div>
+              <div className="text-[#546174]">{q.question_text}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!isViewer && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              await apiFetch("/api/v1/custom-questions", { method: "POST", body: JSON.stringify({ ...form, control_type: "yes_compliant", required: true }) });
+              setForm({ title: "", question_text: "" });
+              onNotify("Question added");
+              await reload("questions");
+            });
+          }}
+          className="grid items-start gap-3 sm:grid-cols-[180px_minmax(0,1fr)_auto]"
+        >
+          <Field label="Short name">
+            <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="UK staff only" className={INPUT_CLS} />
+          </Field>
+          <Field label="Question" hint="Ask it so that yes is the good answer">
+            <input required value={form.question_text} onChange={(e) => setForm({ ...form, question_text: e.target.value })} placeholder="Is our data handled only by staff in the UK?" className={INPUT_CLS} />
+          </Field>
+          <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>Add</button>
+        </form>
+      )}
+      <ActionError message={error} />
+      <AdminOnly show={isViewer}>Viewers cannot add questions</AdminOnly>
+    </>
+  );
+}
+
+function MergesPanel({ merges, myOrgId, onNotify, reload }: PanelProps & { merges: any[]; myOrgId?: string }) {
+  const { busy, error, run } = useAction();
+  const resolve = (id: string, decision: "approved" | "rejected", done: (res: any) => string) => run(async () => {
+    const res = await apiFetch(`/api/v1/merge-requests/${id}/resolve`, { method: "POST", body: JSON.stringify({ decision }) });
+    onNotify(done(res));
+    await reload("merges");
+  });
+  return (
+    <>
+      <p>When the same company has two records, someone can ask to join them. Nothing is joined until the company that keeps the record says yes.</p>
+      {merges.length === 0 && <p className="text-[#546174]">No requests so far</p>}
+      {merges.length > 0 && (
+        <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
+          {merges.map((m) => {
+            const mine = m.requesting_org_id === myOrgId;
+            return (
+              <li key={m.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2.5">
+                <div className="min-w-0 flex-1 basis-[240px]">
+                  <div className="font-medium text-[#172235]">Join {m.source_org_name} into {m.target_org_name}</div>
+                  <div className="text-[#546174]">
+                    {[
+                      m.detection_reason,
+                      m.requesting_org_name && `asked by ${mine ? "you" : m.requesting_org_name}`,
+                      m.status === "approved" && `${countLabel(m.moved_connections, "connection")} moved`,
+                    ].filter(Boolean).join(" · ")}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {m.can_approve && (
+                    <ConfirmButton
+                      label="Approve"
+                      confirm="Join the records"
+                      disabled={busy}
+                      onConfirm={() => resolve(m.id, "approved", (res) => `Records joined, ${countLabel(res.moved_connections, "connection")} moved`)}
+                    />
+                  )}
+                  {m.can_reject && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => resolve(m.id, "rejected", () => (mine ? "Request withdrawn" : "Request rejected"))}
+                      className={BTN_QUIET}
+                    >
+                      {mine ? "Withdraw" : "Reject"}
+                    </button>
+                  )}
+                  {!m.can_approve && <span className="text-[#39475C]">{m.status === "pending" ? "Waiting" : formatLabel(m.status)}</span>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <ActionError message={error} />
+    </>
+  );
+}

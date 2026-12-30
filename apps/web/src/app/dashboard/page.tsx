@@ -52,6 +52,7 @@ const loadProfile = () => import("@/components/dashboard/ProfilePoliciesModule")
 const loadPolicies = () => import("@/components/dashboard/PoliciesModule");
 const loadRisks = () => import("@/components/dashboard/RisksNetworkThreatsModule");
 const loadThreats = () => import("@/components/dashboard/ThreatsModule");
+const loadSettings = () => import("@/components/dashboard/SettingsModule");
 const loadCommunities = () => import("@/components/dashboard/CommunitiesInsightsSettingsModule");
 
 const Directory = dynamic(() => loadDirectory().then((m) => m.Directory), { loading: () => <DirectorySkeleton /> });
@@ -63,11 +64,11 @@ const SupplyChainMapModule = dynamic(() => loadRisks().then((m) => m.SupplyChain
 const EmergingThreatsModule = dynamic(() => loadThreats().then((m) => m.EmergingThreatsModule), { loading: () => <CardsGridSkeleton /> });
 const CommunitiesFederatedModule = dynamic(() => loadCommunities().then((m) => m.CommunitiesFederatedModule), { loading: () => <CardsGridSkeleton /> });
 const InsightsAuditModule = dynamic(() => loadCommunities().then((m) => m.InsightsAuditModule), { loading: () => <TableRowsSkeleton /> });
-const SettingsIntegrationsModule = dynamic(() => loadCommunities().then((m) => m.SettingsIntegrationsModule), { loading: () => <SettingsSkeleton /> });
+const SettingsModule = dynamic(() => loadSettings().then((m) => m.SettingsModule), { loading: () => <SettingsSkeleton /> });
 
 function preloadSections() {
   // A failed preload is retried when the section is opened.
-  for (const load of [loadVendors, loadDirectory, loadProfile, loadPolicies, loadRisks, loadThreats, loadCommunities]) load().catch(() => {});
+  for (const load of [loadVendors, loadDirectory, loadProfile, loadPolicies, loadRisks, loadThreats, loadCommunities, loadSettings]) load().catch(() => {});
 }
 
 type OrgNode = { org: any; children: OrgNode[] };
@@ -1327,7 +1328,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           {nav === "threats" && <EmergingThreatsModule supplier={supplier} viewer={viewer} isPlatformAdmin={!!session.user?.is_platform_admin} activityTick={activityTick} onNotify={notify} />}
           {nav === "communities" && <CommunitiesFederatedModule onNotify={notify} />}
           {nav === "insights" && <InsightsAuditModule onNotify={notify} />}
-          {nav === "settings" && <SettingsIntegrationsModule viewer={viewer} onNotify={notify} />}
+          {nav === "settings" && <SettingsModule viewer={viewer} onNotify={notify} />}
         </main>
         </div>
       </div>

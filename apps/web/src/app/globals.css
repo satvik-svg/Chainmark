@@ -460,16 +460,6 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 .listing-actions { justify-content:space-between; }
 .listing-actions button.primary { display:inline-flex; gap:9px; flex:none; justify-content:center; align-items:center; border:0; height:42px; padding:0 19px; font-size:14px; box-shadow:0 3px 6px #17223516; }
 .listing-actions button.primary:enabled:hover { background:#294466; }
-.settings-panel h2 { display:flex; align-items:center; gap:10px; font-size:17px; line-height:1.3; letter-spacing:-.025em; }
-.settings-panel h2 svg { flex:none; width:34px; height:34px; padding:8px; background:#edf4ff; color:#2456a2; border-radius:10px; }
-.settings-panel > .grid { gap:18px; }
-@media(min-width:1024px) and (max-width:1170px) {
-  .settings-panel > .grid { grid-template-columns:minmax(0,1fr); }
-  .settings-panel > .grid > div { grid-column:1; }
-}
-.settings-panel > .grid > div { padding:clamp(16px,1.65vw,24px); overflow-wrap:anywhere; box-shadow:0 4px 14px #17345e05; }
-.settings-panel :is(input,select,button) { min-height:40px; }
-.settings-panel button { align-self:start; }
 .registration form { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
 .registration form > * { margin:0; min-width:0; }
 .registration form > :is(button,fieldset,div:has(svg)) { grid-column:1/-1; }
@@ -485,12 +475,9 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 }
 @media(max-width:700px) {
   .workspace-scroll { scrollbar-gutter:auto; }
-  .vendor-fields,.registration form,.settings-panel .grid-cols-2 { grid-template-columns:minmax(0,1fr); }
+  .vendor-fields,.registration form { grid-template-columns:minmax(0,1fr); }
   .listing-actions,.listing-access { flex-direction:column; align-items:stretch; gap:12px; }
   .listing-access label { flex:auto; }
-  .settings-panel :is(form,div).flex:has(>input) { flex-wrap:wrap; }
-  .settings-panel .flex > input { flex:1 1 180px; }
-  .settings-panel h2 { font-size:16px; }
   .workspace main :is(input,textarea,select):not([type=checkbox],[type=radio]),.access form :is(input,select,textarea) { font-size:16px; }
 }
 
@@ -773,7 +760,6 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   }
   .directory .filters span,
   .listing-access { background: #162033; }
-  .settings-panel h2 svg,
   .workspace .metrics div > svg { background: #1A2740; color: #6CA6FF; }
   .react-flow__controls { background: #141D2E !important; border-color: rgba(226, 234, 248, 0.14) !important; }
   .react-flow__controls-button { background: #141D2E !important; border-bottom-color: rgba(226, 234, 248, 0.10) !important; fill: #B8C4D8 !important; }
