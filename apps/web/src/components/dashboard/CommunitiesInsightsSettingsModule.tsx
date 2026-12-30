@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Search, Download, ShieldCheck, Cable, Webhook, KeyRound, MessageSquareText, GitMerge, Users } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 import { CardsGridSkeleton, SettingsSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
@@ -197,6 +197,20 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
   );
 }
 
+type InsightFilter = { control_code: string; criticality: string };
+
+function toInsightFilter(query: any): InsightFilter {
+  return { control_code: String(query?.control_code ?? "").trim(), criticality: String(query?.criticality ?? "") };
+}
+
+function sameFilter(a: InsightFilter, b: InsightFilter): boolean {
+  return a.control_code === b.control_code && a.criticality === b.criticality;
+}
+
+function describeFilter(f: InsightFilter): string {
+  return `${f.control_code || "All controls"} · ${f.criticality ? formatLabel(f.criticality) : "All criticalities"}`;
+}
+
 export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [controlCode, setControlCode] = useState("D.1");
   const [criticality, setCriticality] = useState("");
@@ -204,18 +218,73 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [queryLoading, setQueryLoading] = useState(true);
   const [auditLoading, setAuditLoading] = useState(true);
+  const [savedFilters, setSavedFilters] = useState<InsightFilter[]>([]);
+  const [savedState, setSavedState] = useState<"loading" | "ready" | "failed">("loading");
+  const [saving, setSaving] = useState(false);
+  const latestRun = useRef(0);
 
-  async function runQuery() {
+  const currentFilter = toInsightFilter({ control_code: controlCode, criticality });
+
+  async function runQuery(filter: InsightFilter) {
+    // Only the newest run may fill the table, whichever answer arrives last.
+    const run = ++latestRun.current;
     setQueryLoading(true);
     try {
       const res = await apiFetch("/api/v1/insights/query", {
         method: "POST",
-        body: JSON.stringify({ control_code: controlCode, criticality }),
+        body: JSON.stringify(filter),
       });
-      setResults(res.results || []);
+      if (run === latestRun.current) setResults(res.results || []);
+    } catch (e: any) {
+      if (run === latestRun.current) {
+        setResults([]);
+        onNotify(e?.message || "Could not run the query");
+      }
     } finally {
-      setQueryLoading(false);
+      if (run === latestRun.current) setQueryLoading(false);
     }
+  }
+
+  async function loadSaved() {
+    try {
+      const res = await apiFetch("/api/v1/insights/saved-queries");
+      // The same filter may have been saved more than once; list it once.
+      const unique: InsightFilter[] = [];
+      for (const sq of res.saved_queries || []) {
+        const filter = toInsightFilter(sq.query);
+        if (!unique.some((u) => sameFilter(u, filter))) unique.push(filter);
+      }
+      setSavedFilters(unique);
+      setSavedState("ready");
+    } catch {
+      setSavedState("failed");
+    }
+  }
+
+  async function saveQuery() {
+    if (savedFilters.some((f) => sameFilter(f, currentFilter))) {
+      onNotify("This query is already saved");
+      return;
+    }
+    setSaving(true);
+    try {
+      await apiFetch("/api/v1/insights/saved-queries", {
+        method: "POST",
+        body: JSON.stringify({ name: `Check ${currentFilter.control_code || "all controls"}`, query: currentFilter }),
+      });
+      onNotify("Query saved");
+      await loadSaved();
+    } catch (e: any) {
+      onNotify(e?.message || "Could not save the query");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openSaved(filter: InsightFilter) {
+    setControlCode(filter.control_code);
+    setCriticality(filter.criticality);
+    runQuery(filter);
   }
 
   async function loadAudit() {
@@ -228,7 +297,8 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
   }
 
   useEffect(() => {
-    runQuery().catch(() => {});
+    runQuery(currentFilter);
+    loadSaved();
     loadAudit().catch(() => {});
   }, []);
 
@@ -242,26 +312,55 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
-          <input value={controlCode} onChange={(e) => setControlCode(e.target.value)} placeholder="Control code (e.g. D.1, K.1)" className={`w-48 font-mono ${INPUT_CLS}`} />
-          <select value={criticality} onChange={(e) => setCriticality(e.target.value)} className={INPUT_CLS}>
-            <option value="">All criticalities</option>
-            <option value="critical">Critical</option>
-            <option value="high">High</option>
-          </select>
-          <button onClick={runQuery} className={BTN_PRIMARY}>
-            <Search className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Run query
-          </button>
-          <button
-            onClick={async () => {
-              await apiFetch("/api/v1/insights/saved-queries", { method: "POST", body: JSON.stringify({ name: `Check ${controlCode}`, query: { control_code: controlCode, criticality } }) });
-              onNotify("Query saved");
-            }}
-            className={BTN_SECONDARY}
-          >
-            Save query
-          </button>
+        <div className="space-y-4 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
+          <div className="flex flex-wrap gap-2">
+            <input value={controlCode} onChange={(e) => setControlCode(e.target.value)} placeholder="Control code (e.g. D.1, K.1)" className={`w-48 font-mono ${INPUT_CLS}`} />
+            <select value={criticality} onChange={(e) => setCriticality(e.target.value)} className={INPUT_CLS}>
+              <option value="">All criticalities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+            </select>
+            <button onClick={() => runQuery(currentFilter)} className={BTN_PRIMARY}>
+              <Search className="h-3.5 w-3.5" strokeWidth={1.5} />
+              Run query
+            </button>
+            <button onClick={saveQuery} disabled={saving || savedState === "loading"} className={`${BTN_SECONDARY} disabled:opacity-60`}>
+              {saving ? "Saving…" : "Save query"}
+            </button>
+          </div>
+
+          <div className="border-t border-[#172235]/8 pt-3">
+            <h2 className="text-[13px] font-medium text-[#172235]">Saved queries</h2>
+            {savedState === "loading" && <Skeleton className="mt-2 h-8 w-40" />}
+            {savedState === "failed" && (
+              <p className="mt-1 text-[13px] text-[#546174]">Saved queries could not be loaded. Refresh the page to try again.</p>
+            )}
+            {savedState === "ready" && savedFilters.length === 0 && (
+              <p className="mt-1 text-[13px] text-[#546174]">None yet. Choose a filter above and select Save query.</p>
+            )}
+            {savedState === "ready" && savedFilters.length > 0 && (
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {savedFilters.map((f) => {
+                  const active = sameFilter(f, currentFilter);
+                  return (
+                    <li key={`${f.control_code}|${f.criticality}`}>
+                      <button
+                        onClick={() => openSaved(f)}
+                        aria-pressed={active}
+                        className={`inline-flex min-h-8 items-center rounded-[8px] border px-3 text-[13px] transition-colors duration-150 ${
+                          active
+                            ? "border-[#2456A2]/50 bg-[#DFE8F6] font-medium text-[#2456A2]"
+                            : "border-[#172235]/10 bg-[#FFFFFF] text-[#39475C] hover:bg-[#DFE8F6]"
+                        }`}
+                      >
+                        {describeFilter(f)}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
         </div>
 
         <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
