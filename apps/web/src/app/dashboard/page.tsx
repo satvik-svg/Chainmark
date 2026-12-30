@@ -751,19 +751,21 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
           {switcherOpen && !collapsed && (
             <>
               <div className="fixed inset-0 z-30" onClick={() => setSwitcherOpen(false)} />
-              <div className="workspace-popover absolute top-[calc(100%-4px)] left-3 z-40 w-[288px] max-w-[calc(100vw-24px)] rounded-[12px] border border-[#172235]/12 bg-[#FFFFFF] p-2.5 shadow-[0_16px_40px_rgba(15,23,42,0.18)]">
+              <div className="workspace-popover absolute top-[calc(100%-2px)] inset-x-3 z-40 rounded-[12px] border border-[#172235]/12 bg-[#FFFFFF] p-2.5 shadow-[0_14px_36px_rgba(15,23,42,0.16)]">
                 {org.org_type === "both" && (
-                  <div className="mb-2.5">
-                    <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Mode</div>
-                    <div className="grid grid-cols-2 gap-1 rounded-[8px] bg-[#F1F4F8] p-1">
+                  <div className="mb-3">
+                    <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Workspace mode</div>
+                    <div className="grid grid-cols-2 gap-1 rounded-[9px] border border-[#172235]/8 bg-[#F1F4F8] p-1">
                       <button
                         type="button"
                         onClick={() => {
                           setSwitcherOpen(false);
                           navigateTo("overview", { nextSelling: false });
                         }}
-                        className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
-                          !supplier ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                        className={`h-8 rounded-[7px] text-[12px] font-medium transition-all duration-150 ${
+                          !supplier
+                            ? "bg-[#FFFFFF] text-[#172235] shadow-xs ring-1 ring-[#172235]/8"
+                            : "text-[#546174] hover:bg-[#E1E9F7]/70 hover:text-[#172235]"
                         }`}
                       >
                         Client
@@ -774,8 +776,10 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                           setSwitcherOpen(false);
                           navigateTo("overview", { nextSelling: true });
                         }}
-                        className={`h-8 rounded-[6px] text-[12px] font-medium transition-colors ${
-                          supplier ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                        className={`h-8 rounded-[7px] text-[12px] font-medium transition-all duration-150 ${
+                          supplier
+                            ? "bg-[#FFFFFF] text-[#172235] shadow-xs ring-1 ring-[#172235]/8"
+                            : "text-[#546174] hover:bg-[#E1E9F7]/70 hover:text-[#172235]"
                         }`}
                       >
                         Vendor
@@ -784,17 +788,17 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
                   </div>
                 )}
 
-                <div className="mb-1 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Organisations</div>
-                <div className="max-h-72 space-y-0.5 overflow-y-auto">{orgTree.map((node) => renderOrgNode(node, 0))}</div>
+                <div className="mb-1.5 px-1 text-[10px] font-semibold tracking-wider text-[#546174] uppercase">Organisations</div>
+                <div className="max-h-64 space-y-0.5 overflow-y-auto pr-0.5">{orgTree.map((node) => renderOrgNode(node, 0))}</div>
 
-                <div className="mt-2 border-t border-[#172235]/8 pt-2">
+                <div className="mt-2.5 border-t border-[#172235]/8 pt-2">
                   <button
                     type="button"
                     onClick={() => {
                       setSwitcherOpen(false);
                       setNewOrgOpen(true);
                     }}
-                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-[13px] font-medium text-[#2456A2] hover:bg-[#F1F4F8]"
+                    className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-[13px] font-medium text-[#2456A2] transition-colors hover:bg-[#F1F4F8]"
                   >
                     <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
                     New organisation
