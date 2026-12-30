@@ -141,12 +141,32 @@ func CreateJiraIssue(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool
 	}
 	var icfg map[string]any
 	_ = json.Unmarshal(cfgRaw, &icfg)
+	authMethod, _ := icfg["auth_method"].(string)
 	baseURL, _ := icfg["base_url"].(string)
+	cloudID, _ := icfg["cloud_id"].(string)
 	projectKey, _ := icfg["project_key"].(string)
 	email, _ := icfg["email"].(string)
-	apiToken, _ := crypto.DecryptAESGCM(cfg.EncryptionKey, credEnc)
-	if baseURL == "" || projectKey == "" || apiToken == "" {
-		return "", fmt.Errorf("Jira config incomplete (requires base_url, project_key, email, api_token)")
+	decryptedCreds, _ := crypto.DecryptAESGCM(cfg.EncryptionKey, credEnc)
+	if projectKey == "" || decryptedCreds == "" {
+		return "", fmt.Errorf("Jira config incomplete (please select a project key and connect Jira)")
+	}
+
+	var issueURL, authHeader string
+	if authMethod == "oauth" && cloudID != "" {
+		var tok struct {
+			AccessToken string `json:"access_token"`
+		}
+		if err := json.Unmarshal([]byte(decryptedCreds), &tok); err != nil || tok.AccessToken == "" {
+			return "", fmt.Errorf("Jira OAuth token invalid; please reconnect Jira")
+		}
+		issueURL = fmt.Sprintf("https://api.atlassian.com/ex/jira/%s/rest/api/3/issue", cloudID)
+		authHeader = "Bearer " + tok.AccessToken
+	} else {
+		if baseURL == "" {
+			return "", fmt.Errorf("Jira config incomplete (requires base_url, project_key, email, api_token)")
+		}
+		issueURL = baseURL + "/rest/api/3/issue"
+		authHeader = "Basic " + base64.StdEncoding.EncodeToString([]byte(email+":"+decryptedCreds))
 	}
 
 	payload := map[string]any{
@@ -165,9 +185,8 @@ func CreateJiraIssue(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool
 		},
 	}
 	b, _ := json.Marshal(payload)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/rest/api/3/issue", bytes.NewReader(b))
-	authHeader := base64.StdEncoding.EncodeToString([]byte(email + ":" + apiToken))
-	req.Header.Set("Authorization", "Basic "+authHeader)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, issueURL, bytes.NewReader(b))
+	req.Header.Set("Authorization", authHeader)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := scanner.NewSafeHTTPClient(8*time.Second, 0).Do(req)
 	if err != nil {

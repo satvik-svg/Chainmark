@@ -98,7 +98,7 @@ func (s *Server) handleIntegrationOAuthStart(w http.ResponseWriter, r *http.Requ
 		q := url.Values{
 			"audience":      {"api.atlassian.com"},
 			"client_id":     {s.cfg.JiraClientID},
-			"scope":         {"read:jira-work write:jira-work read:jira-user offline_access"},
+			"scope":         {"read:jira-work write:jira-work read:jira-user"},
 			"redirect_uri":  {redirectURI},
 			"state":         {state},
 			"response_type": {"code"},
