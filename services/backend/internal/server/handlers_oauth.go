@@ -117,7 +117,7 @@ func (s *Server) handleIntegrationOAuthCallback(w http.ResponseWriter, r *http.R
 	provider := strings.ToLower(chi.URLParam(r, "provider"))
 	appBase := strings.TrimRight(s.cfg.AppURL, "/")
 	failRedirect := func(reason string) {
-		http.Redirect(w, r, appBase+"/dashboard?tab=settings&oauth_error="+url.QueryEscape(reason), http.StatusFound)
+		http.Redirect(w, r, appBase+"/dashboard?nav=settings&oauth_error="+url.QueryEscape(reason), http.StatusFound)
 	}
 
 	if errParam := r.URL.Query().Get("error"); errParam != "" {
@@ -189,7 +189,7 @@ func (s *Server) handleIntegrationOAuthCallback(w http.ResponseWriter, r *http.R
 			failRedirect("Failed to save Slack connection")
 			return
 		}
-		http.Redirect(w, r, appBase+"/dashboard?tab=settings&connected=slack", http.StatusFound)
+		http.Redirect(w, r, appBase+"/dashboard?nav=settings&connected=slack", http.StatusFound)
 
 	case "jira":
 		if !s.cfg.JiraOAuthEnabled() {
@@ -295,7 +295,7 @@ func (s *Server) handleIntegrationOAuthCallback(w http.ResponseWriter, r *http.R
 			failRedirect("Failed to save Jira connection")
 			return
 		}
-		http.Redirect(w, r, appBase+"/dashboard?tab=settings&connected=jira", http.StatusFound)
+		http.Redirect(w, r, appBase+"/dashboard?nav=settings&connected=jira", http.StatusFound)
 
 	default:
 		failRedirect("Unsupported provider")
@@ -313,5 +313,46 @@ func (s *Server) handleDeleteIntegration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.auditLog(r, "integration.disconnected", "integration", provider, nil)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleTestSlackIntegration(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if !requireAdmin(w, ac, "test Slack integration") {
+		return
+	}
+	var credEnc string
+	var cfgRaw []byte
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT config_json, credentials_enc FROM integration_connections
+		WHERE org_id = $1 AND provider = 'slack' AND enabled = TRUE
+	`, ac.ActiveOrgID).Scan(&cfgRaw, &credEnc)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "Slack is not connected for this organisation")
+		return
+	}
+	var icfg map[string]any
+	_ = json.Unmarshal(cfgRaw, &icfg)
+	webhookURL, _ := icfg["webhook_url"].(string)
+	if webhookURL == "" && credEnc != "" {
+		webhookURL, _ = crypto.DecryptAESGCM(s.cfg.EncryptionKey, credEnc)
+	}
+	if webhookURL == "" {
+		writeError(w, http.StatusBadRequest, "No Slack webhook URL saved")
+		return
+	}
+	body, _ := json.Marshal(map[string]any{
+		"text": "*[Chainmark]* Test alert — Slack is connected and ready to deliver vendor risk, review, and threat notifications.",
+	})
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Post(webhookURL, "application/json", bytes.NewReader(body))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "Could not reach Slack: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Slack returned HTTP %d", resp.StatusCode))
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

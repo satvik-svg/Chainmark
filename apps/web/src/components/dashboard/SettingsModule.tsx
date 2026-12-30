@@ -551,6 +551,12 @@ function SlackPanel({ slack, oauthReady, isAdmin, onNotify, reload }: PanelProps
       await reload("integrations");
     });
 
+  const sendTest = () =>
+    run(async () => {
+      await apiFetch("/api/v1/integrations/slack/test", { method: "POST" });
+      onNotify("Test alert sent to Slack");
+    });
+
   return (
     <div className="space-y-4">
       <p>Get instant channel alerts when a vendor is approved, a risk opens, a certificate expires, or a threat affects a supplier.</p>
@@ -562,9 +568,14 @@ function SlackPanel({ slack, oauthReady, isAdmin, onNotify, reload }: PanelProps
             {slack.config.channel ? ` · ${slack.config.channel}` : ""}
           </span>
           {isAdmin && (
-            <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
-              Disconnect
-            </button>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={busy} onClick={sendTest} className={BTN_SECONDARY}>
+                Send test alert
+              </button>
+              <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
+                Disconnect
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -581,9 +592,14 @@ function SlackPanel({ slack, oauthReady, isAdmin, onNotify, reload }: PanelProps
             />
           )}
           {saved && !slack?.config?.team_name && (
-            <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
-              Disconnect
-            </button>
+            <>
+              <button type="button" disabled={busy} onClick={sendTest} className={BTN_SECONDARY}>
+                Send test alert
+              </button>
+              <button type="button" disabled={busy} onClick={disconnect} className={BTN_QUIET}>
+                Disconnect
+              </button>
+            </>
           )}
         </div>
       )}

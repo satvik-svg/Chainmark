@@ -253,6 +253,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Put("/integrations/{provider}", s.handleUpsertIntegration)
 			r.Delete("/integrations/{provider}", s.handleDeleteIntegration)
 			r.Get("/integrations/{provider}/oauth/start", s.handleIntegrationOAuthStart)
+			r.Post("/integrations/slack/test", s.handleTestSlackIntegration)
 			r.Post("/integrations/jira/inbound-secret", s.handleRotateJiraInboundSecret)
 			r.Get("/webhooks", s.handleListWebhooks)
 			r.Post("/webhooks", s.handleCreateWebhook)

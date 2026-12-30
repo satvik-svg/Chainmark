@@ -263,6 +263,22 @@ export default function DashboardPage() {
   useEffect(() => { setToast(""); }, [nav, selling]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const connected = sp.get("connected");
+    const oauthErr = sp.get("oauth_error");
+    if (connected || oauthErr) {
+      if (connected === "slack") notify("Slack connected! You can send a test alert below.");
+      else if (connected === "jira") notify("Jira connected! Choose your default project below.");
+      else if (oauthErr) notify(oauthErr);
+      sp.delete("connected");
+      sp.delete("oauth_error");
+      const qs = sp.toString();
+      window.history.replaceState(null, "", qs ? `/dashboard?${qs}` : "/dashboard");
+    }
+  }, []);
+
+  useEffect(() => {
     if (!newOrgOpen) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") closeNewOrgModal(); };
     window.addEventListener("keydown", onKey);
