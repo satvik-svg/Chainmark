@@ -24,6 +24,15 @@ const PREVIEW_VENDORS = [
   { name: "Meridian Vault", mode: "network_invited", dmarc: "A", score: "91%", finding: "Email authentication passed. The vendor has yet to confirm its official security profile." },
 ];
 
+// A subdomain without its own DMARC record is covered by its parent domain's
+// policy, so say where the policy came from, and flag a missing SPF record.
+function dmarcDetail(findings: any): string {
+  const parts = [`Policy: ${findings?.dmarc_policy || "missing"}`];
+  if (findings?.dmarc_inherited && findings?.dmarc_source_domain) parts.push(`from ${findings.dmarc_source_domain}`);
+  if (findings && !findings.spf_present) parts.push("no SPF");
+  return parts.join(" · ");
+}
+
 const UPSTREAM_NODES = [
   { name: "Amazon Web Services", share: 82, count: "14 suppliers" },
   { name: "Cloudflare Edge", share: 54, count: "9 suppliers" },
@@ -173,7 +182,7 @@ export default function HomePage() {
                 {[
                   { code: "F.1", label: "TLS certificate", grade: scanResult.tls?.grade, detail: `${scanResult.tls?.findings?.tls_version || "Error"} · ${scanResult.tls?.findings?.days_until_expiry ?? 0}d left` },
                   { code: "F.3", label: "HTTP headers", grade: scanResult.http_headers?.grade, detail: `${scanResult.http_headers?.findings?.headers_score || "0/5"} enforced` },
-                  { code: "F.2", label: "Email DMARC", grade: scanResult.dns_email?.grade, detail: `Policy: ${scanResult.dns_email?.findings?.dmarc_policy || "missing"}` },
+                  { code: "F.2", label: "Email DMARC", grade: scanResult.dns_email?.grade, detail: dmarcDetail(scanResult.dns_email?.findings) },
                   { code: "F.4", label: "Exposed ports", grade: scanResult.ports?.grade, detail: `${scanResult.ports?.open_ports_count ?? 0} exposed` },
                 ].map((c) => (
                   <div key={c.code} className="rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] p-6">

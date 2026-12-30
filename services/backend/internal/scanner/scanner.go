@@ -273,24 +273,13 @@ func scanDNSEmail(ctx context.Context, host string) ScanResultItem {
 		}
 	}
 
-	dmarcTxts, err := net.DefaultResolver.LookupTXT(lookupCtx, "_dmarc."+host)
-	dmarcPolicy := "missing"
-	if err == nil {
-		for _, t := range dmarcTxts {
-			lt := strings.ToLower(t)
-			if strings.HasPrefix(lt, "v=dmarc1") {
-				findings["dmarc_present"] = true
-				findings["dmarc_record"] = t
-				switch {
-				case strings.Contains(lt, "p=reject"):
-					dmarcPolicy = "reject"
-				case strings.Contains(lt, "p=quarantine"):
-					dmarcPolicy = "quarantine"
-				case strings.Contains(lt, "p=none"):
-					dmarcPolicy = "none"
-				}
-			}
-		}
+	dmarc := discoverDMARC(lookupCtx, host, net.DefaultResolver.LookupTXT)
+	dmarcPolicy := dmarc.Policy
+	if dmarc.Record != "" {
+		findings["dmarc_present"] = true
+		findings["dmarc_record"] = dmarc.Record
+		findings["dmarc_source_domain"] = dmarc.SourceDomain
+		findings["dmarc_inherited"] = dmarc.Inherited
 	}
 	findings["dmarc_policy"] = dmarcPolicy
 	dmarcEnforced := dmarcPolicy == "reject" || dmarcPolicy == "quarantine"
@@ -315,6 +304,85 @@ func scanDNSEmail(ctx context.Context, host string) ScanResultItem {
 	}
 
 	return ScanResultItem{ScanType: "dns_email", Grade: grade, Findings: findings}
+}
+
+// dmarcWalkLabels is how many labels a long name is cut to after the first
+// query, so the walk up the DNS tree makes at most eight lookups (DMARCbis).
+const dmarcWalkLabels = 7
+
+type dmarcResult struct {
+	Policy       string // reject, quarantine, none, or missing
+	Record       string // the raw TXT record that applies, if any
+	SourceDomain string // the domain the record was published on
+	Inherited    bool   // true when the record came from a parent domain
+}
+
+type txtLookupFunc func(ctx context.Context, name string) ([]string, error)
+
+// discoverDMARC finds the DMARC policy that applies to host. A host without its
+// own _dmarc record is covered by the nearest parent domain that has one
+// (RFC 7489 section 6.6.3), and a parent's record applies to subdomains through
+// its sp= tag, falling back to p= when sp= is absent (section 6.3).
+func discoverDMARC(ctx context.Context, host string, lookup txtLookupFunc) dmarcResult {
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(host), "."), ".")
+	if len(labels) < 2 {
+		return dmarcResult{Policy: "missing"}
+	}
+	// The host itself first, then each parent down to, but never including, the TLD.
+	candidates := []string{strings.Join(labels, ".")}
+	start := 1
+	if len(labels) > dmarcWalkLabels+1 {
+		start = len(labels) - dmarcWalkLabels
+	}
+	for i := start; i < len(labels)-1; i++ {
+		candidates = append(candidates, strings.Join(labels[i:], "."))
+	}
+	for i, domain := range candidates {
+		txts, err := lookup(ctx, "_dmarc."+domain)
+		if err != nil {
+			continue
+		}
+		for _, t := range txts {
+			tags, ok := parseDMARCRecord(t)
+			if !ok {
+				continue
+			}
+			inherited := i > 0
+			policy := tags["p"]
+			if inherited && tags["sp"] != "" {
+				policy = tags["sp"]
+			}
+			switch policy {
+			case "reject", "quarantine", "none":
+			default:
+				policy = "missing"
+			}
+			return dmarcResult{Policy: policy, Record: t, SourceDomain: domain, Inherited: inherited}
+		}
+	}
+	return dmarcResult{Policy: "missing"}
+}
+
+// parseDMARCRecord splits a DMARC TXT record into lowercase tag/value pairs.
+// It reports false when the record does not start with v=DMARC1.
+func parseDMARCRecord(record string) (map[string]string, bool) {
+	tags := map[string]string{}
+	for _, part := range strings.Split(record, ";") {
+		key, value, found := strings.Cut(part, "=")
+		if !found {
+			continue
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		if _, seen := tags[key]; !seen {
+			tags[key] = strings.ToLower(strings.TrimSpace(value))
+		}
+	}
+	first, _, _ := strings.Cut(record, ";")
+	firstKey, firstValue, _ := strings.Cut(first, "=")
+	if !strings.EqualFold(strings.TrimSpace(firstKey), "v") || !strings.EqualFold(strings.TrimSpace(firstValue), "DMARC1") {
+		return nil, false
+	}
+	return tags, true
 }
 
 func scanPorts(ctx context.Context, ip string) ScanResultItem {
@@ -431,7 +499,11 @@ func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierO
 		case "dns_email":
 			if ok, exists := m["dmarc_enforced"].(bool); exists {
 				signals["dmarc_enforced"] = ok
-				details["dmarc_enforced"] = fmt.Sprintf("Live DNS scan on %s found DMARC policy=%v (SPF=%v, grade %s)", host, m["dmarc_policy"], m["spf_present"], grade)
+				source := ""
+				if inherited, _ := m["dmarc_inherited"].(bool); inherited {
+					source = fmt.Sprintf(" inherited from %v", m["dmarc_source_domain"])
+				}
+				details["dmarc_enforced"] = fmt.Sprintf("Live DNS scan on %s found DMARC policy=%v%s (SPF=%v, grade %s)", host, m["dmarc_policy"], source, m["spf_present"], grade)
 			}
 		case "http_headers":
 			if ok, exists := m["http_headers_strong"].(bool); exists {
