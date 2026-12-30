@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useEffect, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { ArrowRight, AlertTriangle } from "lucide-react";
@@ -11,6 +11,7 @@ import { AuthPageSkeleton } from "@/components/ui/Skeleton";
 
 function LoginForm() {
   const router = useRouter();
+  useEffect(() => { router.prefetch("/dashboard"); }, [router]);
   const params = useSearchParams();
   const [mode, setMode] = useState<"login" | "register">(
     params.get("mode") === "register" ? "register" : "login"

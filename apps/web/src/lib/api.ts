@@ -1,6 +1,51 @@
 /** Error thrown by apiFetch: carries the HTTP status and the parsed JSON body. */
 export type ApiError = Error & { status?: number; data?: any; isNetworkError?: boolean };
 
+type RawResponse = { ok: boolean; status: number; text: string };
+
+// Identical GETs that overlap share one request: opening a page asks for the
+// same lists from the shell and from the module. Any write empties the map
+// when it starts and when it ends, so a read never joins a request that may
+// have been answered before the write.
+const inFlight = new Map<string, Promise<RawResponse>>();
+
+// The control framework is versioned reference data, the same for every
+// organisation and changed only by a database migration.
+const REFERENCE_PATHS = new Set(["/api/v1/framework/active"]);
+const REFERENCE_TTL_MS = 5 * 60_000;
+const reference = new Map<string, { at: number; raw: RawResponse }>();
+
+async function send(path: string, init: RequestInit): Promise<RawResponse> {
+  const res = await fetch(path, init);
+  return { ok: res.ok, status: res.status, text: await res.text() };
+}
+
+function sharedGet(path: string, init: RequestInit): Promise<RawResponse> {
+  const known = reference.get(path);
+  if (known && Date.now() - known.at < REFERENCE_TTL_MS) return Promise.resolve(known.raw);
+  const running = inFlight.get(path);
+  if (running) return running;
+  const request = send(path, init)
+    .then((raw) => {
+      if (raw.ok && REFERENCE_PATHS.has(path)) reference.set(path, { at: Date.now(), raw });
+      return raw;
+    })
+    .finally(() => {
+      if (inFlight.get(path) === request) inFlight.delete(path);
+    });
+  inFlight.set(path, request);
+  return request;
+}
+
+async function write(path: string, init: RequestInit): Promise<RawResponse> {
+  inFlight.clear();
+  try {
+    return await send(path, init);
+  } finally {
+    inFlight.clear();
+  }
+}
+
 export async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
   if (init?.headers) {
@@ -10,14 +55,13 @@ export async function apiFetch<T = any>(path: string, init?: RequestInit): Promi
     headers["Content-Type"] = "application/json";
   }
 
-  let res: Response;
+  const request: RequestInit = { ...init, headers, credentials: "include", cache: "no-store" };
+  let res: RawResponse;
   try {
-    res = await fetch(path, {
-      ...init,
-      headers,
-      credentials: "include",
-      cache: "no-store",
-    });
+    // Only plain GETs are shared; one with its own options is sent as asked.
+    if (!init) res = await sharedGet(path, request);
+    else if ((init.method || "GET").toUpperCase() === "GET") res = await send(path, request);
+    else res = await write(path, request);
   } catch {
     throw Object.assign(
       new Error("Unable to reach Chainmark. Check your internet connection and try again."),
@@ -25,7 +69,7 @@ export async function apiFetch<T = any>(path: string, init?: RequestInit): Promi
     );
   }
 
-  const text = await res.text();
+  const text = res.text;
   let data: any = null;
   try {
     data = text ? JSON.parse(text) : null;

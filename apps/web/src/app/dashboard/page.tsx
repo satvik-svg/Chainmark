@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
@@ -28,13 +29,43 @@ import {
 } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
-import { CardsGridSkeleton, Skeleton, TableRowsSkeleton, WorkspaceShellSkeleton } from "@/components/ui/Skeleton";
-import { Directory } from "@/components/dashboard/Directory";
+import {
+  CardsGridSkeleton,
+  DirectorySkeleton,
+  ProfileSkeleton,
+  SettingsSkeleton,
+  Skeleton,
+  SupplyMapSkeleton,
+  TableRowsSkeleton,
+  WorkspaceShellSkeleton,
+} from "@/components/ui/Skeleton";
 import { Notifications, type Activity } from "@/components/dashboard/Notifications";
-import { VendorsModule, type VendorDetailTab, type VendorTarget } from "@/components/dashboard/VendorsModule";
-import { MyProfileModule, PoliciesModule } from "@/components/dashboard/ProfilePoliciesModule";
-import { RiskRegisterModule, SupplyChainMapModule, EmergingThreatsModule } from "@/components/dashboard/RisksNetworkThreatsModule";
-import { CommunitiesFederatedModule, InsightsAuditModule, SettingsIntegrationsModule } from "@/components/dashboard/CommunitiesInsightsSettingsModule";
+import type { VendorDetailTab, VendorTarget } from "@/components/dashboard/VendorsModule";
+
+// Each section's code loads on its own, so opening the workspace does not wait
+// for every other section. preloadSections fetches the rest once it is idle,
+// which keeps switching between sections instant.
+const loadDirectory = () => import("@/components/dashboard/Directory");
+const loadVendors = () => import("@/components/dashboard/VendorsModule");
+const loadProfile = () => import("@/components/dashboard/ProfilePoliciesModule");
+const loadRisks = () => import("@/components/dashboard/RisksNetworkThreatsModule");
+const loadCommunities = () => import("@/components/dashboard/CommunitiesInsightsSettingsModule");
+
+const Directory = dynamic(() => loadDirectory().then((m) => m.Directory), { loading: () => <DirectorySkeleton /> });
+const VendorsModule = dynamic(() => loadVendors().then((m) => m.VendorsModule), { loading: () => <TableRowsSkeleton /> });
+const MyProfileModule = dynamic(() => loadProfile().then((m) => m.MyProfileModule), { loading: () => <ProfileSkeleton /> });
+const PoliciesModule = dynamic(() => loadProfile().then((m) => m.PoliciesModule), { loading: () => <CardsGridSkeleton /> });
+const RiskRegisterModule = dynamic(() => loadRisks().then((m) => m.RiskRegisterModule), { loading: () => <TableRowsSkeleton /> });
+const SupplyChainMapModule = dynamic(() => loadRisks().then((m) => m.SupplyChainMapModule), { loading: () => <SupplyMapSkeleton /> });
+const EmergingThreatsModule = dynamic(() => loadRisks().then((m) => m.EmergingThreatsModule), { loading: () => <CardsGridSkeleton /> });
+const CommunitiesFederatedModule = dynamic(() => loadCommunities().then((m) => m.CommunitiesFederatedModule), { loading: () => <CardsGridSkeleton /> });
+const InsightsAuditModule = dynamic(() => loadCommunities().then((m) => m.InsightsAuditModule), { loading: () => <TableRowsSkeleton /> });
+const SettingsIntegrationsModule = dynamic(() => loadCommunities().then((m) => m.SettingsIntegrationsModule), { loading: () => <SettingsSkeleton /> });
+
+function preloadSections() {
+  // A failed preload is retried when the section is opened.
+  for (const load of [loadVendors, loadDirectory, loadProfile, loadRisks, loadCommunities]) load().catch(() => {});
+}
 
 type OrgNode = { org: any; children: OrgNode[] };
 
@@ -254,7 +285,6 @@ export default function DashboardPage() {
     if (!silent) setCoreLoading(true);
     try {
       setLoadError("");
-      const sRes = await apiFetch("/api/v1/auth/session");
       const unavailable: string[] = [];
       async function panel(path: string, name: string) {
         try {
@@ -265,7 +295,20 @@ export default function DashboardPage() {
           return null;
         }
       }
-      const oRes = await panel("auth/available-orgs", "Organisation list");
+      // Everything is requested at once: the cookie already names the active
+      // organisation, so nothing here depends on an earlier answer.
+      const sessionRequest = apiFetch("/api/v1/auth/session");
+      const orgsRequest = panel("auth/available-orgs", "Organisation list");
+      const panelsRequest = Promise.all([
+        panel("reporting/executive", "Reporting"),
+        panel("action-centre", "Action centre"),
+        panel("connections", "Connections"),
+      ]);
+      // If the session fails first, the others have no reader left.
+      orgsRequest.catch(() => {});
+      panelsRequest.catch(() => {});
+      const sRes = await sessionRequest;
+      const oRes = await orgsRequest;
       setSession(sRes);
       setOrgs(oRes?.organisations || (sRes?.active_org?.id ? [sRes.active_org] : []));
       if (sRes?.active_org?.id) {
@@ -293,11 +336,7 @@ export default function DashboardPage() {
         setConnections([]);
         return;
       }
-      const [rRes, aRes, cRes] = await Promise.all([
-        panel("reporting/executive", "Reporting"),
-        panel("action-centre", "Action centre"),
-        panel("connections", "Connections"),
-      ]);
+      const [rRes, aRes, cRes] = await panelsRequest;
       setReporting(rRes);
       setActionCentre(aRes);
       setConnections(cRes?.connections || []);
@@ -313,6 +352,17 @@ export default function DashboardPage() {
   useEffect(() => {
     loadCore();
   }, [nav]);
+
+  const ready = Boolean(session);
+  useEffect(() => {
+    if (!ready) return;
+    if (typeof window.requestIdleCallback !== "function") {
+      const timer = window.setTimeout(preloadSections, 1000);
+      return () => window.clearTimeout(timer);
+    }
+    const handle = window.requestIdleCallback(preloadSections, { timeout: 3000 });
+    return () => window.cancelIdleCallback(handle);
+  }, [ready]);
 
   const handleLiveRefresh = useCallback(() => {
     setActivityTick((n) => n + 1);
