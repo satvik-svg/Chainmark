@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Plus, Send, RefreshCw, ExternalLink, ArrowLeft, X } from "lucide-react";
+import { Plus, Send, RefreshCw, ExternalLink, ArrowLeft, X, Search, ChevronDown, FileText, Check, AlertTriangle } from "lucide-react";
 import { apiFetch, gradeTextClass, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
 import { InfoTip } from "@/components/ui/InfoTip";
@@ -560,6 +560,12 @@ function VendorDetailWorkspace({
   const [upgradeMatches, setUpgradeMatches] = useState<any[]>([]);
   const [upgradeBusy, setUpgradeBusy] = useState(false);
 
+  // Report card filter & readability controls
+  const [rcFilter, setRcFilter] = useState<"all" | "failing" | "compliant" | "not_scored" | "contradiction">("all");
+  const [rcQuery, setRcQuery] = useState("");
+  const [collapsedDomains, setCollapsedDomains] = useState<Record<string, boolean>>({});
+  const [openCitations, setOpenCitations] = useState<Record<string, boolean>>({});
+
   const [docForm, setDocForm] = useState({ file_name: "SOC2-TypeII-2026.txt", doc_category: "soc2", expires_at: "2027-12-31", content_text: "" });
   const [tcURL, setTcURL] = useState("");
   const [newAssetDomain, setNewAssetDomain] = useState("");
@@ -1038,60 +1044,276 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       </div>
 
       {/* TAB 1: COMPLIANCE REPORT CARD */}
-      {tab === "compliance" && (
-        <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] divide-y divide-[#172235]/6">
-          {report.controls.map((c: any) => (
-            <div key={c.control_id} className="p-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="max-w-3xl">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="font-mono text-[12px] text-[#2456A2]">{c.code}</span>
-                    <span className="text-[14px] font-medium text-[#172235]">{c.title}</span>
-                    <StatusIndicator status={c.status} />
-                    {c.ai_generated && (
-                      <span className="font-mono text-[12px] text-[#546174]">
-                        Evidence suggestion · review required
-                      </span>
-                    )}
-                    {c.contradiction_detected && (
-                      <StatusIndicator status="contradiction" label="Live contradiction" mono />
-                    )}
-                  </div>
-                  <p className="mt-1.5 text-[13px] text-[#39475C]">{c.question_text}</p>
-                  <p className="mt-1 font-mono text-[12px] text-[#546174]">
-                    {c.reason}{c.answer_source ? ` · ${formatLabel(c.answer_source)}` : ""}
-                  </p>
-                  {c.contradiction_detail && (
-                    <div className="mt-2.5 rounded-[8px] border border-[#B32837]/25 bg-[#B32837]/8 px-3 py-2 font-mono text-[12px] text-[#9E2230]">
-                      {c.contradiction_detail}
-                    </div>
-                  )}
-                  {c.ai_citations && c.ai_citations.length > 0 && (
-                    <div className="mt-2.5 rounded-[8px] border border-[#172235]/8 bg-[#FFFFFF] p-3 text-[12px] text-[#39475C]">
-                      <div className="font-mono text-[11px] text-[#2456A2]">Evidence citation</div>
-                      {c.ai_citations.map((cit: any, idx: number) => (
-                        <div key={idx} className="mt-1">
-                          <span className="font-mono text-[#172235]">{cit.file_name || cit.source_url} · p.{cit.page}</span> — {cit.quote}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                {!viewer && perspective === "client" && c.answer_source !== "vendor_official" && (
-                  <div className="flex gap-2">
-                    <button onClick={() => overrideControl(c.control_id, "override_compliant")} className="h-8 rounded-[6px] border border-[#172235]/10 bg-[#FFFFFF] px-2.5 text-[12px] text-[#15604D] hover:bg-[#E1E9F7]">
-                      Pass
+      {tab === "compliance" && (() => {
+        const allControls: any[] = report.controls || [];
+        const q = rcQuery.trim().toLowerCase();
+        const filtered = allControls.filter((c) => {
+          if (rcFilter === "failing" && c.status !== "NotCompliant") return false;
+          if (rcFilter === "compliant" && c.status !== "Compliant") return false;
+          if (rcFilter === "not_scored" && c.status !== "NotScored") return false;
+          if (rcFilter === "contradiction" && !c.contradiction_detected) return false;
+          if (q) {
+            const hay = `${c.code} ${c.title} ${c.question_text} ${c.domain_name || ""}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        const domainMap = new Map<string, { code: string; name: string; controls: any[]; passed: number; failed: number }>();
+        for (const c of filtered) {
+          const domCode = c.domain_code || String(c.code || "").split(".")[0] || "Other";
+          if (!domainMap.has(domCode)) {
+            domainMap.set(domCode, {
+              code: domCode,
+              name: c.domain_name || `Domain ${domCode}`,
+              controls: [],
+              passed: 0,
+              failed: 0,
+            });
+          }
+          const g = domainMap.get(domCode)!;
+          g.controls.push(c);
+          if (c.status === "Compliant") g.passed++;
+          if (c.status === "NotCompliant") g.failed++;
+        }
+        const groups = Array.from(domainMap.values());
+
+        const filterPills: { key: typeof rcFilter; label: string; count: number }[] = [
+          { key: "all", label: "All", count: allControls.length },
+          { key: "failing", label: "Failing", count: report.non_compliant_count || 0 },
+          { key: "compliant", label: "Compliant", count: report.compliant_count || 0 },
+          { key: "not_scored", label: "Not scored", count: report.not_scored_count || 0 },
+          ...((report.contradiction_count || 0) > 0
+            ? [{ key: "contradiction" as const, label: "Contradictions", count: report.contradiction_count }]
+            : []),
+        ];
+
+        return (
+          <div className="space-y-4">
+            {/* Filter & Search Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#172235]/8 bg-[#F1F4F8] px-4 py-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {filterPills.map((fp) => {
+                  const active = rcFilter === fp.key;
+                  return (
+                    <button
+                      key={fp.key}
+                      type="button"
+                      onClick={() => setRcFilter(fp.key)}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-[8px] px-3 text-[12px] font-medium transition-colors ${
+                        active
+                          ? "bg-[#172235] text-white"
+                          : "border border-[#172235]/10 bg-[#FFFFFF] text-[#39475C] hover:bg-[#DFE8F6]"
+                      }`}
+                    >
+                      <span>{fp.label}</span>
+                      <span className={`font-mono text-[11px] ${active ? "opacity-80" : "text-[#546174]"}`}>{fp.count}</span>
                     </button>
-                    <button onClick={() => overrideControl(c.control_id, "override_not_compliant")} className="h-8 rounded-[6px] border border-[#172235]/10 bg-[#FFFFFF] px-2.5 text-[12px] text-[#B32837] hover:bg-[#E1E9F7]">
-                      Fail
-                    </button>
-                  </div>
-                )}
+                  );
+                })}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#546174]" />
+                <input
+                  value={rcQuery}
+                  onChange={(e) => setRcQuery(e.target.value)}
+                  placeholder="Search controls..."
+                  className={`w-full pl-9 ${INPUT_CLS}`}
+                />
               </div>
             </div>
-          ))}
-        </div>
-      )}
+
+            {/* Domain-Grouped Control Sections */}
+            {groups.length === 0 ? (
+              <div className="rounded-[14px] border border-dashed border-[#172235]/12 bg-[#F1F4F8] px-6 py-10 text-center text-[13px] text-[#546174]">
+                No controls match the current filter.
+                {(rcFilter !== "all" || rcQuery) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRcFilter("all");
+                      setRcQuery("");
+                    }}
+                    className="ml-2 font-medium text-[#2456A2] hover:underline"
+                  >
+                    Reset filters
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {groups.map((group) => {
+                  const isCollapsed = Boolean(collapsedDomains[group.code]) && !q && rcFilter === "all";
+                  return (
+                    <section key={group.code} className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
+                      <button
+                        type="button"
+                        onClick={() => setCollapsedDomains((prev) => ({ ...prev, [group.code]: !prev[group.code] }))}
+                        className="flat flex w-full items-center justify-between gap-4 border-b border-[#172235]/8 px-5 py-3.5 text-left transition-colors hover:bg-[#E1E9F7]/40"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <ChevronDown
+                            className={`h-4 w-4 text-[#546174] transition-transform duration-150 ${isCollapsed ? "-rotate-90" : ""}`}
+                            strokeWidth={1.6}
+                          />
+                          <span className="font-mono text-[12px] font-semibold text-[#2456A2]">{group.code}</span>
+                          <span className="text-[14.5px] font-semibold text-[#172235]">{group.name}</span>
+                        </div>
+                        <div className="flex items-center gap-3 font-mono text-[11.5px] tabular-nums">
+                          {group.passed > 0 && <span className="text-[#15604D]">{group.passed} passed</span>}
+                          {group.failed > 0 && <span className="text-[#B32837]">{group.failed} failing</span>}
+                          <span className="text-[#546174]">{group.controls.length} {group.controls.length === 1 ? "control" : "controls"}</span>
+                        </div>
+                      </button>
+
+                      {!isCollapsed && (
+                        <div className="divide-y divide-[#172235]/6">
+                          {group.controls.map((c: any) => {
+                            const isCompliant = c.status === "Compliant";
+                            const isFailing = c.status === "NotCompliant";
+                            const isNotScored = c.status === "NotScored";
+                            const hasCitations = Array.isArray(c.ai_citations) && c.ai_citations.length > 0;
+                            const citOpen = Boolean(openCitations[c.control_id]);
+                            const dotColor = c.contradiction_detected
+                              ? "bg-[#8B5100]"
+                              : isCompliant
+                              ? "bg-[#15604D]"
+                              : isFailing
+                              ? "bg-[#B32837]"
+                              : "bg-[#546174]/35";
+                            const pillCls = isCompliant
+                              ? "bg-[#15604D]/12 text-[#15604D]"
+                              : isFailing
+                              ? "bg-[#B32837]/12 text-[#B32837]"
+                              : "bg-[#172235]/6 text-[#546174]";
+                            const pillLabel = isCompliant
+                              ? "Compliant"
+                              : isFailing
+                              ? "Failing"
+                              : c.status === "OutOfScope"
+                              ? "Out of scope"
+                              : "Not scored";
+
+                            return (
+                              <div key={c.control_id} className="px-5 py-4">
+                                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-5">
+                                  <div className="min-w-0 flex-1 space-y-1.5">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                                      <span className="font-mono text-[12px] font-medium text-[#2456A2]">{c.code}</span>
+                                      <span className="text-[14px] font-semibold text-[#172235]">{c.title}</span>
+                                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${pillCls}`}>
+                                        {pillLabel}
+                                      </span>
+                                      {c.contradiction_detected && (
+                                        <span className="inline-flex items-center gap-1 rounded-full bg-[#8B5100]/14 px-2 py-0.5 text-[11px] font-medium text-[#8B5100]">
+                                          <AlertTriangle className="h-3 w-3" strokeWidth={1.7} />
+                                          Live contradiction
+                                        </span>
+                                      )}
+                                      {c.ai_generated && (
+                                        <span className="rounded-full border border-[#2456A2]/25 bg-[#2456A2]/8 px-2 py-0.5 text-[11px] text-[#2456A2]">
+                                          Review suggested
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <p className="pl-4 text-[13px] leading-[1.5] text-[#39475C]">{c.question_text}</p>
+
+                                    {(!isNotScored || c.answer_source) && (
+                                      <div className="flex flex-wrap items-center gap-2 pl-4 text-[12px] text-[#546174]">
+                                        <span>{c.reason}</span>
+                                        {c.answer_source && (
+                                          <>
+                                            <span>·</span>
+                                            <span className="font-mono text-[11px]">{formatLabel(c.answer_source)}</span>
+                                          </>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    {c.contradiction_detail && (
+                                      <div className="mt-2 ml-4 rounded-[8px] border border-[#B32837]/25 bg-[#B32837]/8 px-3 py-2 font-mono text-[12px] text-[#9E2230]">
+                                        {c.contradiction_detail}
+                                      </div>
+                                    )}
+
+                                    {hasCitations && (
+                                      <div className="pl-4 pt-1">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setOpenCitations((prev) => ({ ...prev, [c.control_id]: !prev[c.control_id] }))
+                                          }
+                                          className="flat inline-flex items-center gap-1.5 text-[12px] font-medium text-[#2456A2] hover:underline"
+                                        >
+                                          <FileText className="h-3.5 w-3.5" strokeWidth={1.6} />
+                                          <span>
+                                            {citOpen
+                                              ? "Hide evidence citation"
+                                              : `View evidence citation (${c.ai_citations.length})`}
+                                          </span>
+                                        </button>
+                                        {citOpen && (
+                                          <div className="mt-2 space-y-1.5 rounded-[8px] border-l-2 border-[#2456A2] bg-[#FFFFFF] px-3.5 py-2.5 text-[12px] leading-[1.55] text-[#39475C]">
+                                            {c.ai_citations.map((cit: any, idx: number) => (
+                                              <div key={idx}>
+                                                <span className="font-mono font-medium text-[#172235]">
+                                                  {cit.file_name || cit.source_url}
+                                                  {cit.page ? ` · p.${cit.page}` : ""}
+                                                </span>
+                                                <span className="mx-1.5 text-[#546174]">—</span>
+                                                <span>{cit.quote}</span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  {!viewer && perspective === "client" && c.answer_source !== "vendor_official" && (
+                                    <div className="inline-flex shrink-0 items-center self-start overflow-hidden rounded-[8px] border border-[#172235]/12 bg-[#FFFFFF] pl-0 sm:mt-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => overrideControl(c.control_id, "override_compliant")}
+                                        className={`flat inline-flex h-8 items-center gap-1 px-3 text-[12px] font-medium transition-colors ${
+                                          isCompliant
+                                            ? "bg-[#15604D] text-white"
+                                            : "text-[#15604D] hover:bg-[#15604D]/10"
+                                        }`}
+                                      >
+                                        {isCompliant && <Check className="h-3.5 w-3.5" strokeWidth={2} />}
+                                        Pass
+                                      </button>
+                                      <span className="h-4 w-px bg-[#172235]/12" />
+                                      <button
+                                        type="button"
+                                        onClick={() => overrideControl(c.control_id, "override_not_compliant")}
+                                        className={`flat inline-flex h-8 items-center gap-1 px-3 text-[12px] font-medium transition-colors ${
+                                          isFailing
+                                            ? "bg-[#B32837] text-white"
+                                            : "text-[#B32837] hover:bg-[#B32837]/10"
+                                        }`}
+                                      >
+                                        Fail
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* TAB 2: DOCS, TRUST CENTRE & AI */}
       {tab === "docs" && (
