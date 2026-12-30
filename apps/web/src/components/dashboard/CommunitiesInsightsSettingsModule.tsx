@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Search, Download } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { CardsGridSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
@@ -219,7 +220,10 @@ export function CommunitiesFederatedModule({ onNotify }: { onNotify: (m: string)
       <div className="space-y-5 border-t border-[#172235]/8 pt-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-[#172235]">Parent & subsidiary groups</h2>
+            <h2 className="inline-flex items-center gap-2 text-[22px] font-semibold tracking-[-0.02em] text-[#172235]">
+              Parent & subsidiary groups
+              <InfoTip align="left" text="Only needed if your company owns branch or child companies and wants rolled-up totals." />
+            </h2>
             <p className="mt-1 text-[13px] text-[#546174]">
               Link branch or child companies under your organisation to see combined vendor totals, open risks, and send group-wide notices.
             </p>
@@ -463,8 +467,11 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
         </div>
 
         <div className="space-y-4 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
-          <div className="flex flex-wrap gap-2">
-            <input value={controlCode} onChange={(e) => setControlCode(e.target.value)} placeholder="Control code (e.g. D.1, K.1)" className={`w-48 font-mono ${INPUT_CLS}`} />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <input value={controlCode} onChange={(e) => setControlCode(e.target.value)} placeholder="Control code (e.g. D.1, K.1)" className={`w-48 font-mono ${INPUT_CLS}`} />
+              <InfoTip align="left" text="Look up one security control across all vendors (e.g. D.1 = MFA, B.2 = SOC 2, K.1 = AI data use)." />
+            </div>
             <select value={criticality} onChange={(e) => setCriticality(e.target.value)} className={INPUT_CLS}>
               <option value="">All criticalities</option>
               <option value="critical">Critical</option>

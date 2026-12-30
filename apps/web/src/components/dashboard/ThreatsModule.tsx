@@ -4,6 +4,7 @@ import { useEffect, useId, useState } from "react";
 import { ChevronDown, Plus } from "lucide-react";
 import { apiFetch, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, Field, INPUT_CLS, LoadError, PageHeader, Segmented } from "@/components/ui/Controls";
 import { Skeleton } from "@/components/ui/Skeleton";
 
@@ -386,7 +387,10 @@ function AlertForm({
           </select>
         </Field>
         <Field label="CVE number (optional)">
-          <input value={form.cve} onChange={(e) => setForm({ ...form, cve: e.target.value })} placeholder="CVE-2026-9999" className={INPUT_CLS} />
+          <span className="flex items-center gap-1.5">
+            <input value={form.cve} onChange={(e) => setForm({ ...form, cve: e.target.value })} placeholder="CVE-2026-9999" className={`w-full ${INPUT_CLS}`} />
+            <InfoTip align="right" text="Optional standard ID for a known software flaw (e.g. CVE-2026-9999) so vendors know what to check." />
+          </span>
         </Field>
       </div>
       <Field label="What should vendors check?">

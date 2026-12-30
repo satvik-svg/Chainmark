@@ -4,6 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Minus, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, Field, INPUT_CLS, LoadError, PageHeader, SearchInput, Segmented } from "@/components/ui/Controls";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { TableRowsSkeleton } from "@/components/ui/Skeleton";
 
 type Control = {
@@ -319,12 +320,14 @@ function PolicyBuilder({
           <span className="flex items-center gap-2 font-normal text-[#39475C]">
             <input type="number" min={1} max={3650} value={patchDays} onChange={(e) => setPatchDays(Number(e.target.value))} className={`w-24 tabular-nums ${INPUT_CLS}`} />
             days
+            <InfoTip align="left" text="Maximum days allowed for a vendor to fix critical security flaws (lower = stricter, e.g. 7 days)." />
           </span>
         </Field>
         <Field label="Service back online after an outage within" hint="Limit for control H.2">
           <span className="flex items-center gap-2 font-normal text-[#39475C]">
             <input type="number" min={1} max={3650} value={recoveryHours} onChange={(e) => setRecoveryHours(Number(e.target.value))} className={`w-24 tabular-nums ${INPUT_CLS}`} />
             hours
+            <InfoTip align="right" text="Recovery Time Objective (RTO): maximum hours a vendor can be offline before restoring service." />
           </span>
         </Field>
       </div>

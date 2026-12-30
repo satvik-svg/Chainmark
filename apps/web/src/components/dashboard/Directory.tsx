@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { VendorFields } from "./VendorFields";
 import { Save, LockKeyhole, Globe, Building2, Mail, Handshake } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { DirectorySkeleton } from "@/components/ui/Skeleton";
 
 type Match = {
@@ -332,7 +333,10 @@ export function Directory({
             <VendorFields listing={listing} />
             <div className="listing-access">
               <label>
-                Visibility
+                <span className="inline-flex items-center gap-1.5">
+                  Visibility
+                  <InfoTip align="left" text="Private hides your listing. Unlisted shares via link only. Discoverable lists you in the client directory." />
+                </span>
                 <select name="visibility" value={access} onChange={e => setVisibilityChoice(e.target.value)}>
                   {Object.keys(visibility).map(v => (
                     <option value={v} key={v}>{v[0].toUpperCase() + v.slice(1)}</option>
@@ -407,7 +411,10 @@ export function Directory({
       {!supplier && tab !== "Enquiries" && (
         <>
           <label>
-            Evaluate against
+            <span className="inline-flex items-center gap-1.5">
+              Evaluate against
+              <InfoTip align="left" text="Scores every listed supplier against the required controls and thresholds in this policy." />
+            </span>
             <select
               value={policy}
               onChange={(e) => {

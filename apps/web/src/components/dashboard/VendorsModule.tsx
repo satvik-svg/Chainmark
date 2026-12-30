@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, Send, RefreshCw, ExternalLink, ArrowLeft, X } from "lucide-react";
 import { apiFetch, gradeTextClass, formatLabel } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { Skeleton, VendorDetailSkeleton } from "@/components/ui/Skeleton";
 
 export type VendorDetailTab = "compliance" | "docs" | "scanner" | "remediations" | "custom" | "approval" | "subsuppliers";
@@ -269,7 +270,10 @@ export function VendorsModule({
                 </div>
                 {addMode === "private" ? (
                   <div>
-                    <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Trust centre URL</label>
+                    <label className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[#39475C]">
+                      Trust centre URL
+                      <InfoTip align="right" text="Public security page (e.g. trust.stripe.com). We automatically pull their certificates and security docs from it." />
+                    </label>
                     <input
                       placeholder="Optional"
                       value={form.trust_centre_url}
@@ -294,7 +298,10 @@ export function VendorsModule({
 
               <div className="grid gap-3.5 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Criticality</label>
+                  <label className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[#39475C]">
+                    Criticality
+                    <InfoTip align="left" text="How much your business depends on this vendor: Critical/High = core data or uptime, Low = minor tool." />
+                  </label>
                   <select value={form.criticality} onChange={(e) => setForm({ ...form, criticality: e.target.value })} className={`h-10 w-full ${INPUT_CLS}`}>
                     <option value="critical">Critical</option>
                     <option value="high">High</option>
@@ -303,7 +310,10 @@ export function VendorsModule({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Compliance policy</label>
+                  <label className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[#39475C]">
+                    Compliance policy
+                    <InfoTip align="right" text="The security rulebook used to grade this vendor's pass/fail compliance score." />
+                  </label>
                   <select value={form.policy_id} onChange={(e) => setForm({ ...form, policy_id: e.target.value })} className={`h-10 w-full ${INPUT_CLS}`}>
                     <option value="">Default policy</option>
                     {policies.map((p) => (

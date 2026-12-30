@@ -5,6 +5,7 @@ import { ReactFlow, Background, Controls, Node, Edge, Position } from "@xyflow/r
 import { Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { StatusIndicator } from "@/components/ui/BrandMark";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { Skeleton, SupplyMapSkeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
@@ -96,11 +97,17 @@ export function RiskRegisterModule({ viewer = false, onNotify }: { viewer?: bool
               {connections.map((c) => <option key={c.id} value={c.id}>{c.supplier_name}</option>)}
             </select>
             <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
-              <span>Likelihood</span>
+              <span className="inline-flex items-center gap-1.5">
+                Likelihood
+                <InfoTip text="How likely this risk is to happen: 1 = Rare, 3 = Possible, 5 = Almost certain." />
+              </span>
               <input type="number" min={1} max={5} value={form.likelihood} onChange={(e) => updateForm({ likelihood: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
             </label>
             <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
-              <span>Impact</span>
+              <span className="inline-flex items-center gap-1.5">
+                Impact
+                <InfoTip align="right" text="How badly this hurts your business if it happens: 1 = Minor, 3 = Moderate, 5 = Severe breach or outage." />
+              </span>
               <input type="number" min={1} max={5} value={form.impact} onChange={(e) => updateForm({ impact: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
             </label>
           </div>
@@ -114,7 +121,10 @@ export function RiskRegisterModule({ viewer = false, onNotify }: { viewer?: bool
         {/* Quiet 5x5 Heatmap */}
         <div className={`rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 ${viewer ? "lg:col-span-12" : "lg:col-span-5"}`}>
           <div className="flex items-center justify-between">
-            <span className="text-[14px] font-medium text-[#172235]">Open risk matrix</span>
+            <span className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#172235]">
+              Open risk matrix
+              <InfoTip align="left" text="Score = Likelihood × Impact (1–25). Red cells (15+) are high-priority risks needing action." />
+            </span>
             <span className="font-mono text-[11px] text-[#546174]">Likelihood × Impact</span>
           </div>
           <div className="mt-4 grid grid-cols-5 gap-1.5">
@@ -351,6 +361,7 @@ export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: bo
 
       {!viewer && (
       <form onSubmit={addMyCriticalSupplier} className="flex flex-wrap items-center gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
+        <InfoTip align="left" text="Declare upstream cloud or infrastructure providers (e.g. AWS, Cloudflare) to map 4th-party choke points." />
         <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="Declare critical sub-supplier (e.g. Cloudflare)" className={`flex-1 ${INPUT_CLS}`} />
         <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="Domain" className={`w-48 ${INPUT_CLS}`} />
         <button type="submit" className={BTN_PRIMARY}>

@@ -66,6 +66,22 @@
   100% { background-position: -200% 0; }
 }
 
+/* InfoTip popover */
+.cm-infotip-btn {
+  min-height: 17px !important;
+  padding: 0 !important;
+  border-radius: 9999px !important;
+  box-shadow: none !important;
+}
+.cm-infotip-pop,
+.cm-infotip-arrow {
+  background-color: #141e30;
+  color: #f1f5fb;
+}
+.cm-infotip-pop {
+  border: 1px solid rgba(226, 234, 248, 0.14);
+}
+
 /* React Flow controls styling */
 .react-flow__controls {
   background: #F1F4F8 !important;
@@ -768,5 +784,22 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
   .cm-skeleton {
     background: linear-gradient(90deg, #162033 0%, #1f2d46 50%, #162033 100%);
     background-size: 200% 100%;
+  }
+  .cm-infotip-btn {
+    border-color: rgba(226, 234, 248, 0.24) !important;
+    color: #9bb0ce !important;
+  }
+  .cm-infotip-btn:hover {
+    border-color: #6ca6ff !important;
+    background-color: rgba(108, 166, 255, 0.14) !important;
+    color: #8ab8ff !important;
+  }
+  .cm-infotip-pop,
+  .cm-infotip-arrow {
+    background-color: #1c2a42 !important;
+    color: #f1f5fb !important;
+  }
+  .cm-infotip-pop {
+    border-color: rgba(226, 234, 248, 0.18) !important;
   }
 }

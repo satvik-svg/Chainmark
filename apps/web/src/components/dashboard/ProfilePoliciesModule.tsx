@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { InfoTip } from "@/components/ui/InfoTip";
 import { ProfileSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
 const INPUT_CLS =
@@ -283,6 +284,7 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       {/* Compact Controls Bar: Profile Layer + Add Product + Scoping Drawer Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] px-4 py-3">
         <div className="flex flex-wrap items-center gap-2.5">
+          <InfoTip align="left" text="Company-wide answers apply to all products. Add a product only if one product has different security controls." />
           <select
             aria-label="Profile layer"
             disabled={saving}
