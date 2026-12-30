@@ -24,6 +24,7 @@ const BTN_SECONDARY =
 export function VendorsModule({
   supplier,
   viewer,
+  aiEnabled = true,
   activeOrgId,
   openAddTrigger,
   onAddTriggerHandled,
@@ -34,6 +35,7 @@ export function VendorsModule({
 }: {
   supplier: boolean;
   viewer: boolean;
+  aiEnabled?: boolean;
   activeOrgId?: string;
   openAddTrigger?: number;
   onAddTriggerHandled?: () => void;
@@ -155,6 +157,7 @@ export function VendorsModule({
       <VendorDetailWorkspace
         connectionId={selectedId}
         viewer={viewer}
+        aiEnabled={aiEnabled}
         perspective={side}
         clientName={connections.find(c=>c.id===selectedId)?.client_name}
         policies={policies}
@@ -508,7 +511,7 @@ export function VendorsModule({
 
 function VendorDetailWorkspace({
   connectionId,
-  viewer, perspective,clientName,
+  viewer, aiEnabled = true, perspective,clientName,
   policies,
   initialTab,
   focusTaskId,
@@ -519,7 +522,7 @@ function VendorDetailWorkspace({
   onNotify,
 }: {
   connectionId: string;
-  clientName?:string; viewer:boolean; perspective: "client" | "supplier";
+  clientName?:string; viewer:boolean; aiEnabled?: boolean; perspective: "client" | "supplier";
   policies: any[];
   initialTab?: VendorDetailTab;
   focusTaskId?: string;
@@ -964,17 +967,38 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes] = awai
             <div className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <span className="text-[15px] font-medium text-[#172235]">AI mapping & review agent</span>
-                <span className="font-mono text-[12px] text-[#546174]">Status: {aiRun?.status || "ready"}</span>
+                <span className="font-mono text-[12px] text-[#546174]">
+                  Status: {!aiEnabled ? "disabled" : aiRun?.status || "ready"}
+                </span>
               </div>
-              <p className="text-[13px] leading-[1.55] text-[#39475C]">
-                Populates your private answer set from clean indexed documents and trust centre records without altering the vendor&apos;s official profile.
-              </p>
+              {!aiEnabled ? (
+                <div className="rounded-[10px] border border-[#8B5100]/25 bg-[#8B5100]/8 px-4 py-3 text-[13px] leading-[1.55] text-[#172235]">
+                  <div className="font-medium">AI features are not enabled for your organisation</div>
+                  <p className="mt-1 text-[#39475C]">
+                    Automated document mapping and AI review findings are currently turned off. Ask your organisation admin to enable AI features in <strong>Settings</strong> (or contact your platform administrator) to unlock this workflow.
+                  </p>
+                </div>
+              ) : (
+                <p className="text-[13px] leading-[1.55] text-[#39475C]">
+                  Populates your private answer set from clean indexed documents and trust centre records without altering the vendor&apos;s official profile.
+                </p>
+              )}
               {!viewer && (
               <div className="flex flex-wrap gap-2">
-                <button disabled={busy} onClick={runAIMapping} className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] bg-[#2456A2] px-4 text-[13px] font-medium text-white hover:bg-[#183F80] disabled:opacity-50">
+                <button
+                  disabled={busy || !aiEnabled}
+                  title={!aiEnabled ? "AI features are disabled for this organisation" : undefined}
+                  onClick={runAIMapping}
+                  className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] bg-[#2456A2] px-4 text-[13px] font-medium text-white hover:bg-[#183F80] disabled:opacity-50"
+                >
                   Run AI mapping
                 </button>
-                <button disabled={busy} onClick={runAIReview} className={BTN_SECONDARY}>
+                <button
+                  disabled={busy || !aiEnabled}
+                  title={!aiEnabled ? "AI features are disabled for this organisation" : undefined}
+                  onClick={runAIReview}
+                  className={BTN_SECONDARY}
+                >
                   Generate review findings
                 </button>
               </div>

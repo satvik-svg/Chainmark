@@ -1338,6 +1338,7 @@ const navGroups: { label: string; items: { key: NavKey; label: string; icon: any
             <VendorsModule
               supplier={supplier}
               viewer={viewer}
+              aiEnabled={!!session.active_org?.ai_enabled}
               activeOrgId={session.active_org?.id}
               openAddTrigger={vendorModalTrigger}
               onAddTriggerHandled={handleAddTriggerHandled}
