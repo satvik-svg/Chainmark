@@ -270,7 +270,7 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 /* Port illustrations. Each square occupies one sixth of the sheet. */
 .etch {
  display:block; flex:none; width:145px; aspect-ratio:1;
- background:url(/images/etchings.webp) 0 0/300% 200% no-repeat;
+ background:url(./images/etchings.webp) 0 0/300% 200% no-repeat;
  mix-blend-mode:multiply;
 }
 .step-01 { background-position:50% 0; }
@@ -324,7 +324,7 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 .access { background:white; }
 .access > div:first-child { background:#f0f6ff; }
 .access .quayside {
- background:url(/images/harbour.webp) 44% bottom/auto min(44%,36vw) no-repeat;
+ background:url(./images/harbour.webp) 44% bottom/auto min(44%,36vw) no-repeat;
  mix-blend-mode:multiply; mask-image:linear-gradient(transparent 56%,black 67%);
 }
 .access form { animation:enter .35s ease-out; }
@@ -384,7 +384,7 @@ main .grid > div[class*="rounded"]:hover { border-color:#94a5bd; }
 }
 .directory .metrics strong { margin-top:5px; font-size:29px; letter-spacing:-.04em; }
 .workspace .welcome {
- background:white url(/images/harbour.webp) center bottom/100% auto no-repeat;
+ background:white url(./images/harbour.webp) center bottom/100% auto no-repeat;
  padding-bottom:min(30vw,390px); overflow:hidden;
 }
 .workspace main :is(form,div)[class~="bg-[#F1F4F8]"]:not(.welcome) { background:white; border-color:#dae3f1; }

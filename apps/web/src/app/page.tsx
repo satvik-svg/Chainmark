@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Moon, Sun, Radar, Search, ArrowRight, AlertTriangle, Check, Shield, Globe, Lock, Bell } from "lucide-react";
 import { apiFetch, gradeTextClass } from "@/lib/api";
 import { BrandMark, StatusIndicator } from "@/components/ui/BrandMark";
+import harbour from "./images/harbour.webp";
 
 function toggleTheme() {
   const root = document.documentElement;
@@ -119,7 +120,7 @@ export default function HomePage() {
           </div>
         </section>
         <div className="harbour" aria-hidden="true">
-          <img className="port" src="/images/harbour.webp" alt="" fetchPriority="high" />
+          <img className="port" src={harbour.src} alt="" fetchPriority="high" />
           <div className="flight">
             <svg viewBox="0 0 300 100" preserveAspectRatio="none">
               <path d="M-10 94 Q83 93 122 54 C161 15 104 22 120 52 S198 49 245 19"/>
