@@ -407,11 +407,12 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			}
 		}
 
-		// Allow org-less users to access session/org-bootstrap endpoints (and platform admins to access /admin/*)
+		// Allow org-less users to access session/org-bootstrap/invite-accept endpoints (and platform admins to access /admin/*)
 		orgBootstrapAllowed := r.URL.Path == "/api/v1/auth/session" ||
 			r.URL.Path == "/api/v1/auth/available-orgs" ||
 			r.URL.Path == "/api/v1/auth/switch-org" ||
 			r.URL.Path == "/api/v1/orgs" ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/invites/") ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/") ||
 			(ac.IsPlatformAdmin && strings.HasPrefix(r.URL.Path, "/api/v1/admin/"))
 		if ac.ActiveOrgID == "" && !orgBootstrapAllowed {
@@ -424,6 +425,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			r.URL.Path == "/api/v1/orgs" ||
 			r.URL.Path == "/api/v1/insights/query" ||
 			r.URL.Path == "/api/v1/auth/email/resend-verification" ||
+			strings.HasPrefix(r.URL.Path, "/api/v1/invites/") ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/") ||
 			(ac.IsPlatformAdmin && strings.HasPrefix(r.URL.Path, "/api/v1/admin/"))
 		if ac.OrgRole == "viewer" && isMutation && !viewerAllowedPost {

@@ -597,7 +597,11 @@ func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var targetSuppliers any
-	if scope == "private" && len(req.RecipientOrgIDs) > 0 {
+	if scope == "private" && req.RecipientOrgIDs != nil {
+		if len(req.RecipientOrgIDs) == 0 {
+			writeError(w, http.StatusBadRequest, "Select at least one connected vendor, or omit recipient_org_ids to notify all connected vendors.")
+			return
+		}
 		clean := make([]string, 0, len(req.RecipientOrgIDs))
 		for _, rid := range req.RecipientOrgIDs {
 			rid = strings.TrimSpace(rid)

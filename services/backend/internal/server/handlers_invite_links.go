@@ -346,12 +346,26 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 		WHERE id = $1
 	`, ac.ActiveOrgID)
 
-	var connID string
+	var connID, existingMode string
 	err = tx.QueryRow(r.Context(), `
-		SELECT id FROM connections
+		SELECT id, mode FROM connections
 		WHERE client_org_id = $1 AND supplier_org_id = $2 AND product_id IS NULL
 		LIMIT 1
-	`, orgID, ac.ActiveOrgID).Scan(&connID)
+	`, orgID, ac.ActiveOrgID).Scan(&connID, &existingMode)
+	if err == nil && connID != "" && existingMode == "network_connected" {
+		// Already connected: do not overwrite existing policy or criticality, and do not burn a link use.
+		_ = tx.Rollback(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{
+			"purpose":           purpose,
+			"org_id":            orgID,
+			"org_name":          orgName,
+			"connection_id":     connID,
+			"already_connected": true,
+			"message":           fmt.Sprintf("You're already connected to %s.", orgName),
+			"redirect":          "/dashboard?nav=profile&mode=vendor",
+		})
+		return
+	}
 	if err != nil || connID == "" {
 		err = tx.QueryRow(r.Context(), `
 			INSERT INTO connections (client_org_id, supplier_org_id, mode, criticality, policy_id, approved_at, next_review_due_at)
