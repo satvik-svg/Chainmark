@@ -113,8 +113,8 @@ export default function PlatformAdminPage() {
       if (target === "overview") {
         const [ov, th, al] = await Promise.all([
           apiFetch("/api/v1/admin/overview"),
-          apiFetch("/api/v1/admin/threats"),
-          apiFetch("/api/v1/admin/audit-logs"),
+          apiFetch("/api/v1/admin/threats").catch(() => ({ threats: [] })),
+          apiFetch("/api/v1/admin/audit-logs").catch(() => ({ audit_logs: [] })),
         ]);
         setOverview(ov.metrics || {});
         setThreats(th.threats || []);

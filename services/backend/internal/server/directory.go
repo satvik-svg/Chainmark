@@ -128,6 +128,10 @@ func (s *Server) updateDirectory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "enquire":
+		if d.Kind != "contact" && d.Kind != "access" {
+			writeError(w, 400, "kind must be contact or access")
+			return
+		}
 		if strings.TrimSpace(d.Message) == "" {
 			writeError(w, 400, "include a message")
 			return

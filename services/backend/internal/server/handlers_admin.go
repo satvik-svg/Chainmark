@@ -376,7 +376,7 @@ func (s *Server) handleAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT a.id, COALESCE(o.name, 'Platform'), COALESCE(a.actor_label, ''), a.action,
 		       COALESCE(a.resource_type, ''), COALESCE(a.resource_id::text, ''),
-		       COALESCE(a.metadata_json::text, '{}'), a.created_at
+		       COALESCE(a.after_json::text, '{}'), a.created_at
 		FROM audit_logs a
 		LEFT JOIN organisations o ON o.id = a.org_id
 		ORDER BY a.created_at DESC

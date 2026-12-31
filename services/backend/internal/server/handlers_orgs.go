@@ -17,12 +17,12 @@ import (
 func (s *Server) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var name, slug, domain, industry, orgType, regNum, tcURL string
-	var aiEnabled, verified bool
+	var aiEnabled, verified, mfaRequired bool
 	err := s.pool.QueryRow(r.Context(), `
 		SELECT name, slug, COALESCE(primary_domain, ''), COALESCE(industry, ''), org_type,
-		       COALESCE(company_reg_number, ''), COALESCE(trust_centre_url, ''), ai_enabled, is_verified_client
+		       COALESCE(company_reg_number, ''), COALESCE(trust_centre_url, ''), ai_enabled, is_verified_client, mfa_required
 		FROM organisations WHERE id = $1
-	`, ac.ActiveOrgID).Scan(&name, &slug, &domain, &industry, &orgType, &regNum, &tcURL, &aiEnabled, &verified)
+	`, ac.ActiveOrgID).Scan(&name, &slug, &domain, &industry, &orgType, &regNum, &tcURL, &aiEnabled, &verified, &mfaRequired)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "organisation not found")
 		return
@@ -31,6 +31,7 @@ func (s *Server) handleGetOrg(w http.ResponseWriter, r *http.Request) {
 		"id": ac.ActiveOrgID, "name": name, "slug": slug, "primary_domain": domain,
 		"industry": industry, "org_type": orgType, "company_reg_number": regNum,
 		"trust_centre_url": tcURL, "ai_enabled": aiEnabled, "is_verified_client": verified,
+		"mfa_required": mfaRequired,
 	})
 }
 
@@ -49,6 +50,7 @@ func (s *Server) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 		CompanyRegNumber *string `json:"company_reg_number"`
 		TrustCentreURL   *string `json:"trust_centre_url"`
 		AIEnabled        *bool   `json:"ai_enabled"`
+		MFARequired      *bool   `json:"mfa_required"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
@@ -85,9 +87,10 @@ func (s *Server) handleUpdateOrg(w http.ResponseWriter, r *http.Request) {
 			company_reg_number = COALESCE($5, company_reg_number),
 			trust_centre_url = COALESCE($6, trust_centre_url),
 			ai_enabled = COALESCE($7, ai_enabled),
+			mfa_required = COALESCE($8, mfa_required),
 			updated_at = NOW()
-		WHERE id = $8
-	`, req.Name, req.PrimaryDomain, req.Industry, req.OrgType, req.CompanyRegNumber, req.TrustCentreURL, req.AIEnabled, ac.ActiveOrgID)
+		WHERE id = $9
+	`, req.Name, req.PrimaryDomain, req.Industry, req.OrgType, req.CompanyRegNumber, req.TrustCentreURL, req.AIEnabled, req.MFARequired, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return

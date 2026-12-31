@@ -238,10 +238,10 @@ func (s *Server) handleUploadDocument(w http.ResponseWriter, r *http.Request) {
 
 	var docID string
 	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO documents (owner_org_id, connection_id, file_name, mime_type, size_bytes, inline_text_content, sha256_hash, malware_scan_status, doc_category, expires_at, uploaded_by)
-		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, NULLIF($11, '')::uuid)
+		INSERT INTO documents (owner_org_id, connection_id, file_name, mime_type, size_bytes, inline_text_content, file_bytes, sha256_hash, malware_scan_status, doc_category, expires_at, uploaded_by)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULLIF($12, '')::uuid)
 		RETURNING id
-	`, ac.ActiveOrgID, connectionID, fileName, mimeType, len(rawBytes), storedText, shaHex, scanStatus, docCategory, exp, ac.UserID).Scan(&docID)
+	`, ac.ActiveOrgID, connectionID, fileName, mimeType, len(rawBytes), storedText, rawBytes, shaHex, scanStatus, docCategory, exp, ac.UserID).Scan(&docID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
@@ -274,8 +274,9 @@ func (s *Server) handleDownloadDocument(w http.ResponseWriter, r *http.Request) 
 	ac := getAuth(r)
 	id := chi.URLParam(r, "id")
 	var fileName, mime, scanStatus, text string
+	var fileBytes []byte
 	err := s.pool.QueryRow(r.Context(), `
-		SELECT d.file_name, d.mime_type, d.malware_scan_status, COALESCE(d.inline_text_content, '')
+		SELECT d.file_name, d.mime_type, d.malware_scan_status, COALESCE(d.inline_text_content, ''), d.file_bytes
 		FROM documents d
 		LEFT JOIN connections c ON c.id = d.connection_id
 		WHERE d.id = $1 AND (
@@ -283,7 +284,7 @@ func (s *Server) handleDownloadDocument(w http.ResponseWriter, r *http.Request) 
 			c.client_org_id = $2 OR
 			(d.connection_id IS NULL AND EXISTS(SELECT 1 FROM connections c2 WHERE c2.supplier_org_id = d.owner_org_id AND c2.client_org_id = $2 AND c2.mode = 'network_connected'))
 		)
-	`, id, ac.ActiveOrgID).Scan(&fileName, &mime, &scanStatus, &text)
+	`, id, ac.ActiveOrgID).Scan(&fileName, &mime, &scanStatus, &text, &fileBytes)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "document not found or access denied")
 		return
@@ -292,18 +293,29 @@ func (s *Server) handleDownloadDocument(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusForbidden, "download blocked: document did not pass malware scan ("+scanStatus+")")
 		return
 	}
-	if r.URL.Query().Get("raw") == "1" {
-		safeName := strings.ReplaceAll(fileName, `"`, "")
-		if strings.HasSuffix(strings.ToLower(safeName), ".pdf") {
-			safeName = safeName[:len(safeName)-4] + "-extracted.txt"
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(text))
+	if r.URL.Query().Get("format") == "json" {
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "file_name": fileName, "mime_type": mime, "content": text})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "file_name": fileName, "mime_type": mime, "content": text})
+	safeName := strings.ReplaceAll(fileName, `"`, "")
+	if len(fileBytes) > 0 {
+		ct := mime
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(fileBytes)
+		return
+	}
+	if strings.HasSuffix(strings.ToLower(safeName), ".pdf") {
+		safeName = safeName[:len(safeName)-4] + "-extracted.txt"
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(text))
 }
 
 // handleFetchTrustCentre imports a trust centre page. Trust-centre records and

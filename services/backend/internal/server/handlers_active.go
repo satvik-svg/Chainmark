@@ -1060,8 +1060,10 @@ func (s *Server) handleExecutiveReporting(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if avgScore == 0 && totalVendors > 0 {
-		avgScore = s.averageLiveScore(ctx, ac.ActiveOrgID)
+	if totalVendors > 0 {
+		if liveAvg := s.averageLiveScore(ctx, ac.ActiveOrgID); liveAvg > 0 {
+			avgScore = liveAvg
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1349,7 +1351,7 @@ func (s *Server) handleJiraInboundWebhook(w http.ResponseWriter, r *http.Request
 	synced := remediations > 0 || risks > 0
 	if synced {
 		_, _ = s.pool.Exec(r.Context(), `
-			INSERT INTO audit_logs (org_id, actor_label, action, resource_type, resource_id, metadata_json)
+			INSERT INTO audit_logs (org_id, actor_label, action, resource_type, resource_id, after_json)
 			VALUES ($1, 'Jira Webhook', 'integration.jira_inbound_synced', 'jira_issue', $2, $3::jsonb)
 		`, orgID, payload.Issue.Key, fmt.Sprintf(`{"status":%q,"remediations_updated":%d,"risks_updated":%d}`, payload.Issue.Fields.Status.Name, remediations, risks))
 	}

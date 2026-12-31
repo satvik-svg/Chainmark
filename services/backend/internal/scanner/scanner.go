@@ -506,7 +506,12 @@ func LatestSignalsForSupplier(ctx context.Context, pool *pgxpool.Pool, supplierO
 				details["dmarc_enforced"] = fmt.Sprintf("Live DNS scan on %s found DMARC policy=%v%s (SPF=%v, grade %s)", host, m["dmarc_policy"], source, m["spf_present"], grade)
 			}
 		case "http_headers":
-			if ok, exists := m["http_headers_strong"].(bool); exists {
+			ok, exists := m["http_headers_strong"].(bool)
+			if !exists && grade != "" {
+				ok = grade == "A" || grade == "B"
+				exists = true
+			}
+			if exists {
 				signals["http_headers_strong"] = ok
 				details["http_headers_strong"] = fmt.Sprintf("Live HTTP header scan on %s scored %v (grade %s)", host, m["headers_score"], grade)
 			}
