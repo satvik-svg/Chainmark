@@ -1071,8 +1071,10 @@ export default function DashboardPage() {
           {session.email_delivery_enabled && session.user?.email_verified === false && (
             <div role="status" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-[#8B5100]/30 bg-[#8B5100]/8 px-4 py-3 text-[13px] text-[#172235]">
               <span>
-                Confirm your email address ({session.user?.email}) using the link we sent. Vendors can only be matched to your
-                organisation by email once it is confirmed.
+                Confirm your email address ({session.user?.email}) using the link we sent.{" "}
+                {supplier
+                  ? "Requests that clients sent to this address appear here once it is confirmed."
+                  : "Vendors can only be matched to your organisation by email once it is confirmed."}
               </span>
               <button
                 onClick={async () => {

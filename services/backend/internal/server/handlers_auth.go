@@ -216,13 +216,6 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 				VALUES ($1, 'domain', $2, 'active', 'verified') ON CONFLICT DO NOTHING
 			`, orgID, strings.ToLower(strings.TrimSpace(req.Domain)))
 		}
-
-		// Auto-attach any pending vendor invites sent to this email address
-		_, _ = tx.Exec(ctx, `
-			UPDATE connections
-			SET supplier_org_id = $1, updated_at = NOW()
-			WHERE lower(invite_email) = lower($2) AND mode = 'network_invited'
-		`, orgID, req.Email)
 	}
 
 	rawToken, _ := crypto.RandomToken(32)

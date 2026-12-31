@@ -222,7 +222,44 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
+	s.attachEmailInvites(ctx, userID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Password updated. Sign in with your new password."})
+}
+
+// attachEmailInvites gives a vendor the requests clients sent to its email
+// address before it had an account. It runs once the address is confirmed:
+// anyone can sign up with someone else's address, and that must not hand them
+// that vendor's clients. Such a request points at a record only the client
+// typed in. A request to a company that already has people is never moved, and
+// of several requests from one client only the newest is.
+func (s *Server) attachEmailInvites(ctx context.Context, userID string) {
+	if _, err := s.pool.Exec(ctx, `
+		WITH mine AS (
+			SELECT o.id AS org_id, lower(u.email) AS email
+			FROM users u
+			JOIN org_memberships m ON m.user_id = u.id AND m.role IN ('owner', 'admin')
+			JOIN organisations o ON o.id = m.org_id
+			WHERE u.id = $1 AND u.email_verified_at IS NOT NULL
+			  AND o.is_private_record = FALSE AND o.org_type IN ('supplier', 'both')
+			ORDER BY m.created_at LIMIT 1
+		), invites AS (
+			SELECT DISTINCT ON (c.client_org_id) c.id, mine.org_id
+			FROM connections c
+			JOIN mine ON lower(c.invite_email) = mine.email
+			WHERE c.mode = 'network_invited' AND c.product_id IS NULL
+			  AND c.client_org_id <> mine.org_id
+			  AND NOT EXISTS (SELECT 1 FROM org_memberships x WHERE x.org_id = c.supplier_org_id)
+			  AND NOT EXISTS (
+			      SELECT 1 FROM connections d
+			      WHERE d.client_org_id = c.client_org_id AND d.supplier_org_id = mine.org_id AND d.product_id IS NULL
+			  )
+			ORDER BY c.client_org_id, c.invited_at DESC
+		)
+		UPDATE connections c SET supplier_org_id = invites.org_id, updated_at = NOW()
+		FROM invites WHERE c.id = invites.id
+	`, userID); err != nil {
+		slog.Error("attach email invites", "user_id", userID, "err", err)
+	}
 }
 
 func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +288,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeServerError(w, err, "request failed; please try again")
 		return
 	}
+	s.attachEmailInvites(r.Context(), userID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "email_verified": true})
 }
 
