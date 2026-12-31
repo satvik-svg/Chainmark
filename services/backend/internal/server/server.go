@@ -429,6 +429,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 			r.URL.Path == "/api/v1/orgs" ||
 			r.URL.Path == "/api/v1/insights/query" ||
 			r.URL.Path == "/api/v1/auth/email/resend-verification" ||
+			r.URL.Path == "/api/v1/auth/account" ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/invites/") ||
 			strings.HasPrefix(r.URL.Path, "/api/v1/auth/mfa/") ||
 			(ac.IsPlatformAdmin && strings.HasPrefix(r.URL.Path, "/api/v1/admin/"))

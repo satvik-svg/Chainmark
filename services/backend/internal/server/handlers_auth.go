@@ -290,18 +290,22 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "Full name must be between 1 and 120 characters.")
 			return
 		}
-		if _, err := s.pool.Exec(r.Context(), `UPDATE users SET full_name = $1, updated_at = NOW() WHERE id = $2`, name, ac.UserID); err != nil {
-			writeServerError(w, err, "Could not update your name.")
-			return
-		}
+		req.FullName = &name
 	}
+	// Everything is checked before anything is saved, so a wrong password does
+	// not leave half of the form saved.
+	var newHash *string
 	if req.NewPassword != "" {
 		if req.CurrentPassword == "" {
 			writeError(w, http.StatusBadRequest, "Enter your current password to set a new password.")
 			return
 		}
-		var pwHash, email, fullName string
-		if err := s.pool.QueryRow(r.Context(), `SELECT password_hash, email, full_name FROM users WHERE id = $1`, ac.UserID).Scan(&pwHash, &email, &fullName); err != nil {
+		if !s.checkRateLimit("pw-change:"+ac.UserID, 10, 15*time.Minute) {
+			writeError(w, http.StatusTooManyRequests, "Too many attempts. Wait 15 minutes and try again.")
+			return
+		}
+		var pwHash, email string
+		if err := s.pool.QueryRow(r.Context(), `SELECT password_hash, email FROM users WHERE id = $1`, ac.UserID).Scan(&pwHash, &email); err != nil {
 			writeError(w, http.StatusNotFound, "Account not found.")
 			return
 		}
@@ -313,13 +317,23 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		newHash, err := crypto.HashPassword(req.NewPassword)
+		hash, err := crypto.HashPassword(req.NewPassword)
 		if err != nil {
 			writeServerError(w, err, "Could not update password.")
 			return
 		}
-		if _, err := s.pool.Exec(r.Context(), `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`, newHash, ac.UserID); err != nil {
-			writeServerError(w, err, "Could not save new password.")
+		newHash = &hash
+	}
+	if _, err := s.pool.Exec(r.Context(), `
+		UPDATE users SET full_name = COALESCE($1, full_name), password_hash = COALESCE($2, password_hash), updated_at = NOW() WHERE id = $3
+	`, req.FullName, newHash, ac.UserID); err != nil {
+		writeServerError(w, err, "Could not save your account. Please try again.")
+		return
+	}
+	if newHash != nil {
+		// Whoever knew the old password is signed out; this device stays.
+		if _, err := s.pool.Exec(r.Context(), `DELETE FROM sessions WHERE user_id = $1 AND id <> $2`, ac.UserID, ac.SessionID); err != nil {
+			writeServerError(w, err, "Your password was changed, but other devices could not be signed out.")
 			return
 		}
 		s.auditLog(r, "auth.password_changed", "user", ac.UserID, nil)

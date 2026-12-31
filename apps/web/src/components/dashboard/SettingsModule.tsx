@@ -478,7 +478,7 @@ function AccountPanel({ user, onNotify, reload }: PanelProps & { user: any }) {
           setCurrentPassword("");
           setNewPassword("");
           setConfirmPassword("");
-          onNotify("Account updated.");
+          onNotify(newPassword ? "Password changed. Your other devices were signed out." : "Account updated.");
           await reload("session");
         });
       }}
