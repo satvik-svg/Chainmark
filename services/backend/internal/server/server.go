@@ -246,6 +246,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/communities/{id}/posts", s.handleCreateCommunityPost)
 			r.Get("/review-sharing/grants", s.handleListReviewSharingGrants)
 			r.Post("/review-sharing/grants", s.handleRequestReviewSharing)
+			r.Get("/review-sharing/grants/{id}", s.handleGetSharedReview)
 			r.Patch("/review-sharing/grants/{id}", s.handleUpdateReviewSharingGrant)
 			r.Post("/insights/query", s.handleInsightsQuery)
 			r.Get("/insights/saved-queries", s.handleListSavedQueries)

@@ -760,7 +760,7 @@ func (s *Server) handleRespondThreat(w http.ResponseWriter, r *http.Request) {
 }
 
 // ============================================================================
-// COMMUNITIES & PEER REVIEW SHARING
+// COMMUNITIES
 // ============================================================================
 
 func (s *Server) handleListCommunities(w http.ResponseWriter, r *http.Request) {
@@ -869,110 +869,6 @@ func (s *Server) handleCreateCommunityPost(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": pid})
-}
-
-func (s *Server) handleListReviewSharingGrants(w http.ResponseWriter, r *http.Request) {
-	ac := getAuth(r)
-	rows, err := s.pool.Query(r.Context(), `
-		SELECT g.id, cm.name, so.name, oo.name, ro.name, g.owner_client_org_id, g.status, g.share_risks, g.share_notes, g.created_at
-		FROM review_sharing_grants g
-		JOIN communities cm ON cm.id = g.community_id
-		JOIN organisations so ON so.id = g.supplier_org_id
-		JOIN organisations oo ON oo.id = g.owner_client_org_id
-		JOIN organisations ro ON ro.id = g.recipient_client_org_id
-		WHERE g.owner_client_org_id = $1 OR g.recipient_client_org_id = $1
-		ORDER BY g.created_at DESC
-	`, ac.ActiveOrgID)
-	if err != nil {
-		writeServerError(w, err, "request failed; please try again")
-		return
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	for rows.Next() {
-		var id, cname, sname, oname, rname, ownerID, st string
-		var sr, sn bool
-		var ts time.Time
-		if rows.Scan(&id, &cname, &sname, &oname, &rname, &ownerID, &st, &sr, &sn, &ts) == nil {
-			out = append(out, map[string]any{
-				"id": id, "community_name": cname, "supplier_name": sname,
-				"owner_org_name": oname, "recipient_org_name": rname,
-				"is_owner": ownerID == ac.ActiveOrgID, "status": st,
-				"share_risks": sr, "share_notes": sn, "created_at": ts,
-			})
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"grants": out})
-}
-
-func (s *Server) handleRequestReviewSharing(w http.ResponseWriter, r *http.Request) {
-	ac := getAuth(r)
-	var req struct {
-		CommunityID    string `json:"community_id"`
-		SupplierOrgID  string `json:"supplier_org_id"`
-		OwnerClientOrg string `json:"owner_client_org_id"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
-	if !isValidUUID(req.CommunityID) || !isValidUUID(req.SupplierOrgID) || !isValidUUID(req.OwnerClientOrg) || req.OwnerClientOrg == ac.ActiveOrgID {
-		writeError(w, http.StatusBadRequest, "community_id, supplier_org_id and another member's owner_client_org_id are required")
-		return
-	}
-	// Both clients must share the community, the supplier must be a network
-	// organisation, and the owner must actually have reviewed it.
-	var eligible bool
-	_ = s.pool.QueryRow(r.Context(), `
-		SELECT EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $2)
-		   AND EXISTS(SELECT 1 FROM community_members WHERE community_id = $1 AND org_id = $3)
-		   AND EXISTS(SELECT 1 FROM organisations WHERE id = $4 AND is_private_record = FALSE)
-		   AND EXISTS(SELECT 1 FROM connections WHERE client_org_id = $3 AND supplier_org_id = $4)
-	`, req.CommunityID, ac.ActiveOrgID, req.OwnerClientOrg, req.SupplierOrgID).Scan(&eligible)
-	if !eligible {
-		writeError(w, http.StatusForbidden, "review sharing can only be requested between members of the same community about a network supplier the other member assesses")
-		return
-	}
-	var id string
-	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO review_sharing_grants (community_id, supplier_org_id, owner_client_org_id, recipient_client_org_id, status)
-		VALUES ($1, $2, $3, $4, 'requested') RETURNING id
-	`, req.CommunityID, req.SupplierOrgID, req.OwnerClientOrg, ac.ActiveOrgID).Scan(&id)
-	if err != nil {
-		writeServerError(w, err, "request failed; please try again")
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "status": "requested"})
-}
-
-func (s *Server) handleUpdateReviewSharingGrant(w http.ResponseWriter, r *http.Request) {
-	ac := getAuth(r)
-	id := chi.URLParam(r, "id")
-	var req struct {
-		Status string `json:"status"` // approved or revoked
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
-	if req.Status != "approved" && req.Status != "revoked" {
-		writeError(w, http.StatusBadRequest, "status must be approved or revoked")
-		return
-	}
-	if !isValidUUID(id) {
-		writeError(w, http.StatusBadRequest, "invalid grant id")
-		return
-	}
-	tag, err := s.pool.Exec(r.Context(), `UPDATE review_sharing_grants SET status = $1 WHERE id = $2 AND owner_client_org_id = $3`, req.Status, id, ac.ActiveOrgID)
-	if err != nil {
-		writeServerError(w, err, "request failed; please try again")
-		return
-	}
-	if tag.RowsAffected() == 0 {
-		writeError(w, http.StatusNotFound, "grant not found")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": req.Status})
 }
 
 // ============================================================================

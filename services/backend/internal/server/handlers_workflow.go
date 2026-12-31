@@ -22,7 +22,7 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	ctx := r.Context()
 
-	// Sent together, so the list costs one database round trip, not six.
+	// Sent together, so the list costs one database round trip, not seven.
 	// The results are read below in the order the queries are queued here.
 	batch := &pgx.Batch{}
 
@@ -103,6 +103,16 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 		FROM directory_enquiries e JOIN organisations o ON o.id = e.buyer_id
 		WHERE e.supplier_id = $1 AND e.status = 'pending'
 		ORDER BY e.created_at DESC LIMIT 30
+	`, ac.ActiveOrgID)
+
+	// 7. Members of its communities that ask for a review this org has finished
+	batch.Queue(`
+		SELECT g.id, ro.name, so.name, g.created_at
+		FROM review_sharing_grants g
+		JOIN organisations ro ON ro.id = g.recipient_client_org_id
+		JOIN organisations so ON so.id = g.supplier_org_id
+		WHERE g.owner_client_org_id = $1 AND g.status = 'requested' AND `+ownerHasReview+`
+		ORDER BY g.created_at DESC LIMIT 30
 	`, ac.ActiveOrgID)
 
 	results := s.pool.SendBatch(ctx, batch)
@@ -205,6 +215,17 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
+	reviewRequests := []map[string]any{}
+	read(func(rows pgx.Rows) error {
+		var id, company, vendor string
+		var ts time.Time
+		if err := rows.Scan(&id, &company, &vendor, &ts); err != nil {
+			return err
+		}
+		reviewRequests = append(reviewRequests, map[string]any{"id": id, "company": company, "supplier_name": vendor, "created_at": ts})
+		return nil
+	})
+
 	// A missing list must not look like an empty one.
 	if failed != nil {
 		writeServerError(w, failed, "your to-do list is temporarily unavailable")
@@ -218,6 +239,7 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 		"merge_requests":      merges,
 		"expiring_documents":  expiringDocs,
 		"pending_enquiries":   enquiries,
+		"review_requests":     reviewRequests,
 	})
 }
 
