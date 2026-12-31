@@ -61,18 +61,61 @@ func (s *Server) handleGetPublicTrustProfile(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	// Load vendor official scoping answers so public coverage counts match Security profile (in-scope controls only).
+	scoping := map[string]bool{}
+	if sRows, err := s.pool.Query(r.Context(), `
+		SELECT sq.code, sa.answer_bool
+		FROM scoping_answers sa
+		JOIN scoping_questions sq ON sq.id = sa.scoping_question_id
+		JOIN answer_sets a ON a.id = sa.answer_set_id
+		WHERE a.supplier_org_id = $1 AND a.source_layer = 'vendor_official' AND a.product_id IS NULL
+	`, orgID); err == nil {
+		for sRows.Next() {
+			var code string
+			var val bool
+			if sRows.Scan(&code, &val) == nil {
+				scoping[code] = val
+			}
+		}
+		sRows.Close()
+	}
+
+	isInScope := func(ruleRaw []byte) bool {
+		if len(ruleRaw) == 0 {
+			return true
+		}
+		var rule struct {
+			RequiresScoping string `json:"requires_scoping"`
+		}
+		if json.Unmarshal(ruleRaw, &rule) == nil && rule.RequiresScoping != "" {
+			if val, ok := scoping[rule.RequiresScoping]; ok && !val {
+				return false
+			}
+		}
+		return true
+	}
+
 	// High-level control highlights from official company profile (never raw notes)
 	var totalControls, answeredControls int
-	_ = s.pool.QueryRow(r.Context(), `
-		SELECT count(*) FROM controls c
+	if cRows, err := s.pool.Query(r.Context(), `
+		SELECT c.scoping_rule_json
+		FROM controls c
 		JOIN control_domains d ON d.id = c.domain_id
 		JOIN framework_versions fv ON fv.id = d.framework_version_id
 		WHERE fv.is_active = TRUE
-	`).Scan(&totalControls)
+	`); err == nil {
+		for cRows.Next() {
+			var ruleRaw []byte
+			if cRows.Scan(&ruleRaw) == nil && isInScope(ruleRaw) {
+				totalControls++
+			}
+		}
+		cRows.Close()
+	}
 
 	highlights := []map[string]any{}
 	if aRows, err := s.pool.Query(r.Context(), `
-		SELECT c.code, c.title, ca.value_json, ca.expiry_date
+		SELECT c.code, c.title, c.scoping_rule_json, ca.value_json, ca.expiry_date
 		FROM control_answers ca
 		JOIN answer_sets a ON a.id = ca.answer_set_id
 		JOIN controls c ON c.id = ca.control_id
@@ -82,9 +125,12 @@ func (s *Server) handleGetPublicTrustProfile(w http.ResponseWriter, r *http.Requ
 		defer aRows.Close()
 		for aRows.Next() {
 			var code, title string
-			var rawVal []byte
+			var ruleRaw, rawVal []byte
 			var exp any
-			if aRows.Scan(&code, &title, &rawVal, &exp) == nil {
+			if aRows.Scan(&code, &title, &ruleRaw, &rawVal, &exp) == nil {
+				if !isInScope(ruleRaw) {
+					continue
+				}
 				answeredControls++
 				var v map[string]any
 				if json.Unmarshal(rawVal, &v) == nil {

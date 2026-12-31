@@ -118,7 +118,7 @@ export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean;
   const mfaOn = !!data.session?.user?.mfa_enabled;
 
   const when = (source: Source, status: Status): Status => (data[source] === null ? FAILED : status);
-  const counted = (n: number, one: string): Status => ({ label: n ? countLabel(n, one) : "None", tone: n ? "on" : "off" });
+  const counted = (n: number, one: string, many?: string): Status => ({ label: n ? countLabel(n, one, many) : "None", tone: n ? "on" : "off" });
 
   const row = (id: string, icon: LucideIcon, title: string, about: string, status: Status, panel: React.ReactNode) => (
     <Row
@@ -172,7 +172,7 @@ export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean;
         )}
         {row(
           "subsidiaries", GitMerge, "Subsidiaries", "Link branch or child companies under your organisation",
-          when("federated", counted((data.federated?.sub_entities || []).length, "subsidiary")),
+          when("federated", counted((data.federated?.sub_entities || []).length, "subsidiary", "subsidiaries")),
           <SubsidiariesPanel fed={data.federated} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
         )}
         {row(

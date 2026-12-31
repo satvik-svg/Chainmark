@@ -295,8 +295,8 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
     tierBuckets[t].push(n);
   }
 
-  const ROW_GAP = 112;
-  const COL_GAP = 370;
+  const ROW_GAP = 148;
+  const COL_GAP = 430;
   const maxRows = Math.max(1, ...Object.values(tierBuckets).map((list) => list.length));
 
   const rfNodes: Node[] = [];
@@ -313,10 +313,10 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
         data: {
           label: (
             <div className="text-left leading-snug">
-              <div className="truncate text-[13px] font-semibold">{n.name}</div>
-              <div className="mt-1 flex items-center gap-1.5 text-[11px] opacity-70">
+              <div className="truncate text-[14px] font-semibold" title={n.name}>{n.name}</div>
+              <div className="mt-1 flex items-center gap-1.5 text-[12px] opacity-80">
                 <span>{n.role}</span>
-                {isBottleneck && <span className="font-mono font-semibold text-[#F38B8E]">· {n.dependent_count} deps</span>}
+                {isBottleneck && <span className="font-mono font-semibold text-[#B32837]">· {n.dependent_count} deps</span>}
               </div>
             </div>
           ),
@@ -326,8 +326,8 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
           color: "var(--text-primary)",
           border: tier === 0 ? "1.5px solid var(--accent)" : isBottleneck ? "1.5px solid var(--negative)" : "1px solid var(--border-hairline)",
           borderRadius: 12,
-          padding: "12px 14px",
-          width: 230,
+          padding: "14px 16px",
+          width: 264,
           boxShadow: "0 4px 14px rgba(0, 0, 0, 0.14)",
         },
       });
@@ -336,7 +336,7 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
 
   const rfEdges: Edge[] = (graph.edges || []).map((e: any) => {
     const rawLabel = (e.label || "").trim();
-    const shortLabel = rawLabel.length > 26 ? rawLabel.slice(0, 25).trimEnd() + "…" : rawLabel;
+    const shortLabel = rawLabel.length > 28 ? rawLabel.slice(0, 27).trimEnd() + "…" : rawLabel;
     return {
       id: e.id,
       source: e.source,
@@ -344,9 +344,9 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
       type: "default",
       label: shortLabel,
       animated: e.criticality === "critical",
-      style: { stroke: e.criticality === "critical" ? "#4F83D8" : "#5B6B82", strokeWidth: 1.6 },
-      labelStyle: { fontSize: 10, fill: "var(--text-secondary)", fontWeight: 500 },
-      labelBgStyle: { fill: "var(--bg-canvas)", fillOpacity: 0.94, stroke: "var(--border-hairline)", strokeWidth: 1 },
+      style: { stroke: e.criticality === "critical" ? "#4F83D8" : "#5B6B82", strokeWidth: 1.8 },
+      labelStyle: { fontSize: 12, fill: "var(--text-primary)", fontWeight: 500 },
+      labelBgStyle: { fill: "var(--bg-canvas)", fillOpacity: 0.96, stroke: "var(--border-hairline)", strokeWidth: 1 },
       labelBgPadding: [8, 4] as [number, number],
       labelBgBorderRadius: 6,
     };
@@ -375,7 +375,7 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
         </div>
       )}
 
-      <div className="relative h-[520px] w-full overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F4F6F9]">
+      <div className="relative h-[580px] w-full overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F4F6F9]">
         {rfNodes.length <= 1 ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
             <div className="text-[15px] font-medium text-[#172235]">No dependencies mapped yet</div>
@@ -397,9 +397,9 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
               nodes={rfNodes}
               edges={rfEdges}
               fitView
-              fitViewOptions={{ padding: 0.28, maxZoom: 1 }}
-              minZoom={0.4}
-              maxZoom={1.5}
+              fitViewOptions={{ padding: 0.22, minZoom: 0.72, maxZoom: 1.15 }}
+              minZoom={0.45}
+              maxZoom={1.75}
               nodesConnectable={false}
               proOptions={{ hideAttribution: true }}
             >

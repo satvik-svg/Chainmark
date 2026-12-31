@@ -324,6 +324,10 @@ export default function DashboardPage() {
             }
           }
           setSelling(nextSelling);
+          setNav(urlNow.nav);
+          if (urlNow.conn) {
+            setVendorTarget({ connectionId: urlNow.conn, tab: urlNow.tab, nonce: Date.now() });
+          }
           pushUrlState(urlNow.nav, nextSelling, urlNow.conn, urlNow.tab, true);
         }
       }

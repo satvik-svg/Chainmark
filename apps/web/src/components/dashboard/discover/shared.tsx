@@ -50,13 +50,17 @@ export function PolicyField({
   className?: string;
 }) {
   const id = useId();
+  const selectedPolicy = policies.find((p) => p.id === value);
+  const selectedTitle = selectedPolicy
+    ? `${selectedPolicy.name}${selectedPolicy.is_default ? " (Default)" : ""}`
+    : "Default policy";
   return (
     <div className={`grid min-w-0 content-start gap-1.5 text-[13px] font-medium text-[#172235] ${className}`}>
       <span className="flex items-center gap-1.5">
         <label htmlFor={id}>Check against policy</label>
         <InfoTip align="right" text="Scores every listed vendor against the required controls and thresholds in this policy." />
       </span>
-      <select id={id} value={value} onChange={(e) => onChange(e.target.value)} className={INPUT_CLS}>
+      <select id={id} title={selectedTitle} value={value} onChange={(e) => onChange(e.target.value)} className={`w-full ${INPUT_CLS}`}>
         {policies.length === 0 ? (
           <option value="">Default policy</option>
         ) : (

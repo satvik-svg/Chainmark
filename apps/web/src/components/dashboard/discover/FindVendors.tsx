@@ -139,7 +139,7 @@ export function FindVendors({
       >
         <div className="min-w-0 flex-1 py-3">
           <h2 className="text-[20px] font-medium leading-7 tracking-[-0.01em] text-[#172235]">What do you need a vendor for?</h2>
-          <div className="mt-4 grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_200px_auto]">
+          <div className="mt-4 grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_minmax(270px,310px)_auto]">
             <label className="grid min-w-0 gap-1.5 text-[13px] font-medium text-[#172235]">
               Company, product or service
               <span className="relative">
