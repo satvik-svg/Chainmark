@@ -476,7 +476,10 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(t.created_by_org_id = $1, FALSE) AS is_publisher,
 		       COALESCE(mr.status, 'unanswered') AS my_status,
 		       replies.affected, replies.investigating, replies.fixed, replies.not_affected,
-		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1 AND c.mode = 'network_connected') AS total_vendors
+		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c
+		        WHERE c.client_org_id = $1 AND c.mode = 'network_connected'
+		          AND (t.target_supplier_ids IS NULL OR c.supplier_org_id = ANY(t.target_supplier_ids))) AS total_vendors,
+		       (t.target_supplier_ids IS NOT NULL AND cardinality(t.target_supplier_ids) > 0) AS is_targeted
 		FROM emerging_threats t
 		LEFT JOIN organisations po ON po.id = t.created_by_org_id
 		LEFT JOIN emerging_threat_responses mr ON mr.threat_id = t.id AND mr.supplier_org_id = $1
@@ -490,14 +493,15 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		    WHERE r2.threat_id = t.id AND EXISTS (
 		        SELECT 1 FROM connections c
 		        WHERE c.supplier_org_id = r2.supplier_org_id AND c.client_org_id = $1 AND c.mode = 'network_connected'
+		          AND (t.target_supplier_ids IS NULL OR c.supplier_org_id = ANY(t.target_supplier_ids))
 		    )
 		) replies
 		WHERE t.created_by_org_id IS NULL
 		   OR t.created_by_org_id = $1
-		   OR EXISTS (
+		   OR (EXISTS (
 		       SELECT 1 FROM connections c
 		       WHERE c.client_org_id = t.created_by_org_id AND c.supplier_org_id = $1 AND c.mode = 'network_connected'
-		   )
+		   ) AND (t.target_supplier_ids IS NULL OR $1 = ANY(t.target_supplier_ids)))
 		   OR EXISTS (
 		       SELECT 1 FROM federated_sub_entities f
 		       WHERE f.parent_org_id = t.created_by_org_id AND f.child_org_id = $1
@@ -514,9 +518,9 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		var id, title, sev, desc, publisherName, mySt string
 		var cves []string
 		var ts time.Time
-		var isGlobal, isPublisher bool
+		var isGlobal, isPublisher, isTargeted bool
 		var affected, investigating, fixed, notAffected, tot int
-		if rows.Scan(&id, &title, &cves, &sev, &desc, &ts, &isGlobal, &publisherName, &isPublisher, &mySt, &affected, &investigating, &fixed, &notAffected, &tot) == nil {
+		if rows.Scan(&id, &title, &cves, &sev, &desc, &ts, &isGlobal, &publisherName, &isPublisher, &mySt, &affected, &investigating, &fixed, &notAffected, &tot, &isTargeted) == nil {
 			resp := affected + investigating + fixed + notAffected
 			scope := "private"
 			if isGlobal {
@@ -524,7 +528,7 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, map[string]any{
 				"id": id, "title": title, "cve_ids": cves, "severity": sev, "description": desc,
-				"published_at": ts, "is_global": isGlobal, "scope": scope, "publisher_name": publisherName,
+				"published_at": ts, "is_global": isGlobal, "is_targeted": isTargeted, "scope": scope, "publisher_name": publisherName,
 				"is_publisher": isPublisher, "my_status": mySt, "affected_count": affected,
 				"investigating_count": investigating, "fixed_count": fixed, "not_affected_count": notAffected,
 				"responded_count": resp, "total_vendors": tot, "unanswered_count": max(0, tot-resp),
@@ -539,11 +543,12 @@ const maxPrivateThreatsPerHour = 5
 func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {
-		Title       string   `json:"title"`
-		CVEIDs      []string `json:"cve_ids"`
-		Severity    string   `json:"severity"`
-		Description string   `json:"description"`
-		Scope       string   `json:"scope"` // "global" (platform admin only) or "private" (connected vendors only)
+		Title           string   `json:"title"`
+		CVEIDs          []string `json:"cve_ids"`
+		Severity        string   `json:"severity"`
+		Description     string   `json:"description"`
+		Scope           string   `json:"scope"`             // "global" (platform admin only) or "private" (connected vendors only)
+		RecipientOrgIDs []string `json:"recipient_org_ids"` // optional subset of connected supplier_org_ids
 	}
 	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Description) == "" {
 		writeError(w, http.StatusBadRequest, "title and description are required")
@@ -591,11 +596,25 @@ func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 		createdByOrgID = ac.ActiveOrgID
 	}
 
+	var targetSuppliers any
+	if scope == "private" && len(req.RecipientOrgIDs) > 0 {
+		clean := make([]string, 0, len(req.RecipientOrgIDs))
+		for _, rid := range req.RecipientOrgIDs {
+			rid = strings.TrimSpace(rid)
+			if !isValidUUID(rid) {
+				writeError(w, http.StatusBadRequest, "Invalid recipient vendor id.")
+				return
+			}
+			clean = append(clean, rid)
+		}
+		targetSuppliers = clean
+	}
+
 	var id string
 	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO emerging_threats (created_by_org_id, title, cve_ids, severity, description)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id
-	`, createdByOrgID, strings.TrimSpace(req.Title), req.CVEIDs, req.Severity, strings.TrimSpace(req.Description)).Scan(&id)
+		INSERT INTO emerging_threats (created_by_org_id, title, cve_ids, severity, description, target_supplier_ids)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
+	`, createdByOrgID, strings.TrimSpace(req.Title), req.CVEIDs, req.Severity, strings.TrimSpace(req.Description), targetSuppliers).Scan(&id)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")
 		return
@@ -625,9 +644,12 @@ func (s *Server) handleGetThreatMetrics(w http.ResponseWriter, r *http.Request) 
 		SELECT DISTINCT ON (so.id) c.id, so.id, so.name, c.criticality, COALESCE(tr.status, 'unanswered'), COALESCE(tr.notes, ''), tr.updated_at
 		FROM connections c
 		JOIN organisations so ON so.id = c.supplier_org_id
+		JOIN emerging_threats t ON t.id = $1 AND (t.created_by_org_id = $2 OR t.created_by_org_id IS NULL)
 		LEFT JOIN emerging_threat_responses tr ON tr.threat_id = $1 AND tr.supplier_org_id = so.id
-		WHERE c.client_org_id = $2 AND c.mode = 'network_connected' AND EXISTS(SELECT 1 FROM emerging_threats WHERE id=$1 AND (created_by_org_id=$2 OR created_by_org_id IS NULL))
- ORDER BY so.id,c.criticality,so.name
+		WHERE c.client_org_id = $2
+		  AND c.mode = 'network_connected'
+		  AND (t.target_supplier_ids IS NULL OR so.id = ANY(t.target_supplier_ids))
+		ORDER BY so.id, c.criticality, so.name
 	`, threatID, ac.ActiveOrgID)
 	if err != nil {
 		writeServerError(w, err, "request failed; please try again")

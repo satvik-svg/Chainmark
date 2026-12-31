@@ -77,6 +77,11 @@ func (s *Server) buildRouter() chi.Router {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
 	r.Use(middleware.Recoverer)
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(&onceResponseWriter{ResponseWriter: w}, r)
+		})
+	})
 	r.Use(middleware.Timeout(50 * time.Second))
 	r.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -467,7 +472,41 @@ func (s *Server) auditLog(r *http.Request, action, resourceType, resourceID stri
 	})
 }
 
+type onceResponseWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+	wroteError  bool
+}
+
+func (o *onceResponseWriter) WriteHeader(code int) {
+	if o.wroteHeader {
+		return
+	}
+	o.wroteHeader = true
+	if code >= 500 {
+		o.wroteError = true
+	}
+	o.ResponseWriter.WriteHeader(code)
+}
+
+func (o *onceResponseWriter) Write(b []byte) (int, error) {
+	if o.wroteError && !o.wroteHeader {
+		return len(b), nil
+	}
+	if !o.wroteHeader {
+		o.wroteHeader = true
+	}
+	return o.ResponseWriter.Write(b)
+}
+
+func (o *onceResponseWriter) Unwrap() http.ResponseWriter {
+	return o.ResponseWriter
+}
+
 func writeJSON(w http.ResponseWriter, status int, data any) {
+	if ow, ok := w.(*onceResponseWriter); ok && ow.wroteHeader {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(data)

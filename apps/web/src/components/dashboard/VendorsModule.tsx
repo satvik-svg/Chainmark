@@ -1079,7 +1079,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
               <div>
                 <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">Invite vendor to take over profile</h2>
                 <p className="mt-1 text-[13px] text-[#546174]">
-                  Link this private record to the supplier&apos;s live Chainmark account. Your existing evidence, risks, and review history stay in one place.
+                  Link this private record to the vendor&apos;s live Chainmark account. Your existing evidence, risks, and review history stay in one place.
                 </p>
               </div>
               <button
@@ -1094,13 +1094,13 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
             <input
               value={upgradeQuery}
               onChange={(e) => searchNetworkForUpgrade(e.target.value)}
-              placeholder="Search listed suppliers on Chainmark..."
+              placeholder="Search listed vendors on Chainmark..."
               className={`w-full ${INPUT_CLS}`}
             />
             <div className="max-h-60 divide-y divide-[#172235]/8 overflow-y-auto rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB]">
               {upgradeMatches.length === 0 ? (
                 <div className="px-4 py-6 text-center text-[13px] text-[#546174]">
-                  No listed network suppliers match &ldquo;{upgradeQuery}&rdquo;.
+                  No listed network vendors match &ldquo;{upgradeQuery}&rdquo;.
                 </div>
               ) : (
                 upgradeMatches.map((m) => (

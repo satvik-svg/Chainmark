@@ -7,7 +7,7 @@ import { InfoTip } from "@/components/ui/InfoTip";
 import type { Match, Product, Vendor } from "../useDirectory";
 
 export type Control = { id: string; code: string; title: string; domain_name: string };
-export type Policy = { id: string; name: string; rules: { control_id: string; is_required: boolean }[] };
+export type Policy = { id: string; name: string; is_default?: boolean; rules: { control_id: string; is_required: boolean }[] };
 /** A vendor as a whole, or one of its products. Each has its own match. */
 export type Item = Vendor & { product?: Product };
 export type Ask = "" | "contact" | "access";
@@ -54,11 +54,18 @@ export function PolicyField({
     <div className={`grid min-w-0 content-start gap-1.5 text-[13px] font-medium text-[#172235] ${className}`}>
       <span className="flex items-center gap-1.5">
         <label htmlFor={id}>Check against policy</label>
-        <InfoTip align="right" text="Scores every listed supplier against the required controls and thresholds in this policy." />
+        <InfoTip align="right" text="Scores every listed vendor against the required controls and thresholds in this policy." />
       </span>
       <select id={id} value={value} onChange={(e) => onChange(e.target.value)} className={INPUT_CLS}>
-        <option value="">Standard policy</option>
-        {policies.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        {policies.length === 0 ? (
+          <option value="">Default policy</option>
+        ) : (
+          policies.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}{p.is_default ? " (Default)" : ""}
+            </option>
+          ))
+        )}
       </select>
     </div>
   );

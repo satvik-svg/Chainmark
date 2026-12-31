@@ -19,6 +19,7 @@ type Threat = {
   is_publisher: boolean;
   /** Sent by Chainmark to every organisation, not by one client to its vendors. */
   is_global: boolean;
+  is_targeted?: boolean;
   publisher_name: string;
   my_status: Answer | "unanswered";
   affected_count: number;
@@ -219,7 +220,7 @@ export function EmergingThreatsModule({
       {sent.length > 0 && (
         <AlertGroup title="Alerts you sent" count={sent.length}>
           {sent.map((t) => (
-            <AlertCard key={t.id} threat={t} source="Private to your connected vendors">{vendorReplies(t)}</AlertCard>
+            <AlertCard key={t.id} threat={t} source={t.is_targeted ? "Sent to selected connected vendors" : "Private to your connected vendors"}>{vendorReplies(t)}</AlertCard>
           ))}
         </AlertGroup>
       )}
@@ -327,10 +328,37 @@ function AlertForm({
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [scope, setScope] = useState<Scope>(isPlatformAdmin ? "global" : "private");
+  const [recipientMode, setRecipientMode] = useState<"all" | "selected">("all");
+  const [connectedVendors, setConnectedVendors] = useState<{ id: string; name: string; criticality: string }[]>([]);
+  const [selectedVendorIds, setSelectedVendorIds] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    apiFetch("/api/v1/connections?side=client")
+      .then((res) => {
+        const seen = new Set<string>();
+        const list: { id: string; name: string; criticality: string }[] = [];
+        for (const c of res.connections || []) {
+          if (c.mode !== "network_connected" || !c.supplier_org_id || seen.has(c.supplier_org_id)) continue;
+          seen.add(c.supplier_org_id);
+          list.push({ id: c.supplier_org_id, name: c.supplier_name || "Vendor", criticality: c.criticality || "medium" });
+        }
+        list.sort((a, b) => a.name.localeCompare(b.name));
+        setConnectedVendors(list);
+      })
+      .catch(() => {});
+  }, []);
+
+  function toggleVendor(id: string) {
+    setSelectedVendorIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
 
   async function publish(e: React.FormEvent) {
     e.preventDefault();
+    if (scope === "private" && recipientMode === "selected" && selectedVendorIds.length === 0) {
+      onNotify("Select at least one connected vendor, or switch to all connected vendors.");
+      return;
+    }
     setSending(true);
     try {
       await apiFetch("/api/v1/threats", {
@@ -341,9 +369,16 @@ function AlertForm({
           severity: form.severity,
           description: form.description,
           scope,
+          ...(scope === "private" && recipientMode === "selected" ? { recipient_org_ids: selectedVendorIds } : {}),
         }),
       });
-      onNotify(scope === "global" ? "Alert sent to every organisation" : "Alert sent to your connected vendors");
+      onNotify(
+        scope === "global"
+          ? "Alert sent to every organisation."
+          : recipientMode === "selected"
+          ? `Alert sent to ${selectedVendorIds.length} selected ${selectedVendorIds.length === 1 ? "vendor" : "vendors"}.`
+          : "Alert sent to all connected vendors."
+      );
       await onSent();
     } catch (err: any) {
       onNotify(err?.message || "The alert could not be sent");
@@ -358,7 +393,7 @@ function AlertForm({
         <p className="mt-1 text-[13px] text-[#546174]">
           {scope === "global"
             ? "Every organisation on Chainmark sees this. Vendors answer once and all their clients see the answer."
-            : "Only your connected vendors see this. You can send 5 per hour."}
+            : "Only connected network vendors receive alerts (private records are never contacted). You can send up to 5 per hour."}
         </p>
       </div>
       {isPlatformAdmin && (
@@ -368,6 +403,52 @@ function AlertForm({
           onChange={setScope}
           options={[{ value: "global", label: "Every organisation" }, { value: "private", label: "My connected vendors" }]}
         />
+      )}
+      {scope === "private" && (
+        <div className="space-y-2.5 rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[13px] font-medium text-[#172235]">Recipients</span>
+            <Segmented<"all" | "selected">
+              label="Recipient selection"
+              value={recipientMode}
+              onChange={setRecipientMode}
+              options={[
+                { value: "all", label: `All connected vendors (${connectedVendors.length})` },
+                { value: "selected", label: `Pick vendors${selectedVendorIds.length ? ` (${selectedVendorIds.length})` : ""}` },
+              ]}
+            />
+          </div>
+          {recipientMode === "selected" && (
+            connectedVendors.length === 0 ? (
+              <p className="text-[12.5px] text-[#546174]">No connected network vendors yet.</p>
+            ) : (
+              <div className="grid max-h-44 gap-1.5 overflow-y-auto pt-1 sm:grid-cols-2">
+                {connectedVendors.map((v) => {
+                  const checked = selectedVendorIds.includes(v.id);
+                  return (
+                    <label
+                      key={v.id}
+                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[13px] transition-colors ${
+                        checked ? "border-[#2456A2] bg-[#EDF3FC] text-[#172235]" : "border-[#172235]/10 bg-white text-[#39475C] hover:border-[#172235]/20"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleVendor(v.id)}
+                          className="h-3.5 w-3.5 rounded accent-[#172235]"
+                        />
+                        <span className="truncate font-medium">{v.name}</span>
+                      </span>
+                      <span className="shrink-0 text-[11px] capitalize text-[#546174]">{v.criticality}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )
+          )}
+        </div>
       )}
       <div className="grid gap-x-5 gap-y-4 md:grid-cols-[minmax(0,1fr)_160px_240px]">
         <Field label="What happened?">
@@ -396,7 +477,15 @@ function AlertForm({
         />
       </Field>
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={sending} className={BTN_PRIMARY}>{sending ? "Sending…" : scope === "global" ? "Send to every organisation" : "Send to connected vendors"}</button>
+        <button type="submit" disabled={sending} className={BTN_PRIMARY}>
+          {sending
+            ? "Sending…"
+            : scope === "global"
+            ? "Send to every organisation"
+            : recipientMode === "selected"
+            ? `Send to ${selectedVendorIds.length} selected ${selectedVendorIds.length === 1 ? "vendor" : "vendors"}`
+            : "Send to connected vendors"}
+        </button>
         <button type="button" onClick={onClose} className={BTN_SECONDARY}>Cancel</button>
       </div>
     </form>

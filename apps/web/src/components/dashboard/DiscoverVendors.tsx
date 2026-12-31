@@ -56,7 +56,9 @@ export function DiscoverVendors({
   async function loadReference() {
     try {
       const [p, f] = await Promise.all([apiFetch("/api/v1/policies"), apiFetch("/api/v1/framework/active")]);
-      setReference({ policies: p.policies || [], controls: f.controls || [] });
+      const list: Policy[] = p.policies || [];
+      setReference({ policies: list, controls: f.controls || [] });
+      setPolicy((cur) => cur || list.find((pol) => pol.is_default)?.id || list[0]?.id || "");
       setReferenceError("");
     } catch (e: any) {
       setReferenceError(e?.message || "Policies could not be loaded");

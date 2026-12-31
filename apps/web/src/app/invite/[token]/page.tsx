@@ -98,9 +98,10 @@ export default function InviteAcceptPage() {
             email: email.trim(),
             password,
             full_name: fullName.trim(),
-            org_name: isVendor ? orgName.trim() : `${fullName.trim() || "Member"} Workspace`,
+            org_name: isVendor ? orgName.trim() : "",
             domain: isVendor ? domain.trim() : "",
             org_type: isVendor ? "supplier" : "client",
+            invite_token: token,
           }),
         });
       } else {

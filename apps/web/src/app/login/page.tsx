@@ -98,7 +98,7 @@ function LoginForm() {
 
         <div className="relative z-10 mt-20 max-w-md space-y-4">
           <h1 className="text-[28px] font-medium leading-[1.2] tracking-[-0.02em] text-[#172235]">
-            Know who’s behind every supplier.
+            Know who’s behind every vendor.
           </h1>
           <p className="text-[14px] leading-[1.6] text-[#39475C] text-balance">
             Review vendor security evidence and trace dependencies across your supply chain.

@@ -19,8 +19,8 @@ function toggleTheme() {
 }
 
 const PREVIEW_VENDORS = [
-  { name: "Northstar Payroll", mode: "network_connected", dmarc: "A", score: "94%", finding: "Email authentication passed. The next review is due when the supplier’s certificate expires." },
-  { name: "Stratos Analytics", mode: "private_only", dmarc: "F", score: "78%", finding: "The supplier reported an enforced email policy, but the domain check found no DMARC record." },
+  { name: "Northstar Payroll", mode: "network_connected", dmarc: "A", score: "94%", finding: "Email authentication passed. The next review is due when the vendor’s certificate expires." },
+  { name: "Stratos Analytics", mode: "private_only", dmarc: "F", score: "78%", finding: "The vendor reported an enforced email policy, but the domain check found no DMARC record." },
   { name: "Harbourline Cloud", mode: "network_connected", dmarc: "B", score: "88%", finding: "The domain has a DMARC record. Its monitoring policy still allows suspicious mail through." },
   { name: "Meridian Vault", mode: "network_invited", dmarc: "A", score: "91%", finding: "Email authentication passed. The vendor has yet to confirm its official security profile." },
 ];
@@ -35,9 +35,9 @@ function dmarcDetail(findings: any): string {
 }
 
 const UPSTREAM_NODES = [
-  { name: "Amazon Web Services", share: 82, count: "14 suppliers" },
-  { name: "Cloudflare Edge", share: 54, count: "9 suppliers" },
-  { name: "Okta Identity", share: 31, count: "5 suppliers" },
+  { name: "Amazon Web Services", share: 82, count: "14 vendors" },
+  { name: "Cloudflare Edge", share: 54, count: "9 vendors" },
+  { name: "Okta Identity", share: 31, count: "5 vendors" },
 ];
 
 export default function HomePage() {
@@ -113,7 +113,7 @@ export default function HomePage() {
         </header>
         <section className="frame intro">
           <h1>Verify every vendor.<br />Map the <em>entire chain.<svg viewBox="0 0 350 20" aria-hidden="true" preserveAspectRatio="none"><path d="M3 15 Q145 -3 346 10 Q188 5 85 17" /></svg></em></h1>
-          <p>Discover suppliers, verify their security, and see who they depend on. All in one workspace.</p>
+          <p>Discover vendors, verify their security, and see who they depend on. All in one workspace.</p>
           <div className="actions">
             <Link href="/login?mode=register">Create workspace <ArrowRight size={18}/></Link>
             <a href="#scanner"><Radar size={19}/>Try live scanner</a>
@@ -235,7 +235,7 @@ export default function HomePage() {
               {
                 num: "01",
                 title: "Add privately or invite",
-                body: "Find suppliers in the directory, add a vendor privately, or invite them to share a security profile.",
+                body: "Find vendors in the directory, add a vendor privately, or invite them to share a security profile.",
               },
               {
                 num: "02",
@@ -269,7 +269,7 @@ export default function HomePage() {
                 Catch gaps between claims and reality
               </h2>
               <p className="mt-5 text-[16px] leading-[1.65] text-[#39475C]">
-                Self-reported questionnaires miss expired certificates and misconfigured email records. Chainmark grades every supplier against your own policy thresholds and flags live contradictions automatically.
+                Self-reported questionnaires miss expired certificates and misconfigured email records. Chainmark grades every vendor against your own policy thresholds and flags live contradictions automatically.
               </p>
               <ul className="mt-8 space-y-3.5 text-[14px] text-[#39475C]">
                 {[
@@ -288,14 +288,14 @@ export default function HomePage() {
             <div className="lg:col-span-7">
               <div className="overflow-hidden rounded-[16px] border border-[#172235]/10 bg-[#FFFFFF]">
                 <div className="flex items-center justify-between border-b border-[#172235]/8 px-6 py-4">
-                  <span className="text-[14px] font-medium text-[#172235]">Sample supplier ledger</span>
+                  <span className="text-[14px] font-medium text-[#172235]">Sample vendor ledger</span>
                   <span className="font-mono text-[12px] text-[#546174]">Example · Financial Tier 1</span>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left">
                     <thead>
                       <tr className="border-b border-[#172235]/8 text-[13px] text-[#546174]">
-                        <th className="px-6 py-3.5 font-normal">Supplier</th>
+                        <th className="px-6 py-3.5 font-normal">Vendor</th>
                         <th className="px-6 py-3.5 font-normal">Status</th>
                         <th className="px-6 py-3.5 font-normal">DMARC</th>
                         <th className="px-6 py-3.5 text-right font-normal">Score</th>
@@ -338,7 +338,7 @@ export default function HomePage() {
                   <StatusIndicator status="critical" label="3 shared dependencies" mono />
                 </div>
                 <p className="mt-2 text-[13px] text-[#546174]">
-                  Hidden infrastructure shared across your direct suppliers
+                  Hidden infrastructure shared across your direct vendors
                 </p>
 
                 <div className="mt-8 space-y-6">
@@ -366,7 +366,7 @@ export default function HomePage() {
                 Share a profile. Keep your review private.
               </h2>
               <p className="mt-5 text-[16px] leading-[1.65] text-[#39475C]">
-                Suppliers can reuse one security profile across clients. Your team keeps its own evidence, risk scores and approval decisions in a private workspace.</p>
+                Vendors can reuse one security profile across clients. Your team keeps its own evidence, risk scores and approval decisions in a private workspace.</p>
             </div>
           </div>
         </div>
@@ -387,7 +387,7 @@ export default function HomePage() {
               {
                 icon: Shield,
                 title: "Two-sided remediation & discussions",
-                body: "Open fixes with deadlines, discuss individual controls directly with suppliers, and verify closure without messy email threads.",
+                body: "Open fixes with deadlines, discuss individual controls directly with vendors, and verify closure without messy email threads.",
               },
               {
                 icon: Lock,
@@ -397,7 +397,7 @@ export default function HomePage() {
               {
                 icon: Bell,
                 title: "Org-isolated emerging threat alerts",
-                body: "Publish an incident alert to your connected suppliers and collect live status updates on who is affected and who is patched.",
+                body: "Publish an incident alert to your connected vendors and collect live status updates on who is affected and who is patched.",
               },
               {
                 icon: Globe,
@@ -429,7 +429,7 @@ export default function HomePage() {
             <i className="etch tug" aria-hidden="true" />Start verifying your supply chain
           </h2>
           <p className="mx-auto mt-4 max-w-[460px] text-[16px] leading-[1.65] text-[#39475C]">
-            Create a workspace in under a minute, add your first supplier privately, and run live domain checks right away.
+            Create a workspace in under a minute, add your first vendor privately, and run live domain checks right away.
           </p>
           <div className="mt-9 flex flex-wrap items-center justify-center gap-4">
             <Link

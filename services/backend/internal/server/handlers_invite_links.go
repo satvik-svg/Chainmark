@@ -73,7 +73,7 @@ func (s *Server) handleCreateInviteLink(w http.ResponseWriter, r *http.Request) 
 		Role          string `json:"role"`
 		PolicyID      string `json:"policy_id"`
 		Criticality   string `json:"criticality"`
-		ExpiresInDays int    `json:"expires_in_days"`
+		ExpiresInDays *int   `json:"expires_in_days"`
 		MultiUse      bool   `json:"multi_use"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -115,8 +115,13 @@ func (s *Server) handleCreateInviteLink(w http.ResponseWriter, r *http.Request) 
 	if req.Purpose == "vendor_connect" && req.PolicyID == "" {
 		_ = s.pool.QueryRow(r.Context(), `SELECT id FROM policies WHERE client_org_id = $1 ORDER BY is_default DESC, created_at LIMIT 1`, ac.ActiveOrgID).Scan(&req.PolicyID)
 	}
-	if req.ExpiresInDays <= 0 || req.ExpiresInDays > 90 {
-		req.ExpiresInDays = 14
+	expDays := 14
+	if req.ExpiresInDays != nil {
+		if *req.ExpiresInDays < 1 || *req.ExpiresInDays > 90 {
+			writeError(w, http.StatusBadRequest, "Invite expiry must be between 1 and 90 days.")
+			return
+		}
+		expDays = *req.ExpiresInDays
 	}
 	maxUses := 1
 	if req.MultiUse {
@@ -129,7 +134,7 @@ func (s *Server) handleCreateInviteLink(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	token := "cminv_" + rawTok
-	expiresAt := time.Now().UTC().AddDate(0, 0, req.ExpiresInDays)
+	expiresAt := time.Now().UTC().AddDate(0, 0, expDays)
 
 	var id string
 	err = s.pool.QueryRow(r.Context(), `
@@ -349,7 +354,7 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 	`, orgID, ac.ActiveOrgID).Scan(&connID)
 	if err != nil || connID == "" {
 		err = tx.QueryRow(r.Context(), `
-			INSERT INTO connections (client_org_id, supplier_org_id, mode, criticality, policy_id, accepted_at, next_review_due_at)
+			INSERT INTO connections (client_org_id, supplier_org_id, mode, criticality, policy_id, approved_at, next_review_due_at)
 			VALUES ($1, $2, 'network_connected', $3, NULLIF($4, '')::uuid, NOW(), NOW() + INTERVAL '365 days')
 			RETURNING id
 		`, orgID, ac.ActiveOrgID, crit, policyID).Scan(&connID)
@@ -358,10 +363,18 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	} else {
-		_, _ = tx.Exec(r.Context(), `
-			UPDATE connections SET mode = 'network_connected', accepted_at = COALESCE(accepted_at, NOW()), updated_at = NOW()
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE connections
+			SET mode = 'network_connected',
+			    criticality = $2,
+			    policy_id = COALESCE(NULLIF($3, '')::uuid, policy_id),
+			    approved_at = COALESCE(approved_at, NOW()),
+			    updated_at = NOW()
 			WHERE id = $1
-		`, connID)
+		`, connID, crit, policyID); err != nil {
+			writeServerError(w, err, "Could not update vendor connection.")
+			return
+		}
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {

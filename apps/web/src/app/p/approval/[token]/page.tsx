@@ -84,7 +84,7 @@ export default function PublicBossApprovalPage() {
         {data && (
           <div className="mt-6 space-y-6">
             <div>
-              <div className="text-[13px] text-[#546174]">Supplier</div>
+              <div className="text-[13px] text-[#546174]">Vendor</div>
               <div className="mt-1 text-[24px] font-medium tracking-[-0.02em] text-[#172235]">
                 {data.context?.supplier_name}
               </div>

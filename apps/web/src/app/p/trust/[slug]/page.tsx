@@ -123,7 +123,7 @@ export default function PublicTrustProfilePage() {
                 <div className="mt-1 text-[12px] text-[#546174]">Framework controls answered</div>
               </div>
               <div className="rounded-[12px] border border-[#172235]/10 bg-white p-5">
-                <div className="text-[12px] text-[#546174]">External TLS grade</div>
+                <div className="text-[12px] text-[#546174]">Website security (HTTPS) rating</div>
                 <div className="mt-2 font-mono text-[26px] font-semibold text-[#15604D]">
                   {data.summary.latest_tls_grade || "Pending"}
                 </div>

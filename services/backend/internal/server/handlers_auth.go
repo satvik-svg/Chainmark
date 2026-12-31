@@ -24,6 +24,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Domain        string `json:"domain"`
 		OrgType       string `json:"org_type"`
 		Industry      string `json:"industry"`
+		InviteToken   string `json:"invite_token"`
 		VendorProfile struct {
 			Description string `json:"description"`
 			Category    string `json:"category"`
@@ -47,8 +48,29 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "too many sign-ups from this network; please try again later")
 		return
 	}
-	if req.FullName == "" || len(req.FullName) > 120 || req.OrgName == "" || len(req.OrgName) > 120 {
-		writeError(w, http.StatusBadRequest, "valid full_name (<=120) and org_name (<=120) are required")
+
+	// If signing up via an invite link, check its purpose so:
+	// - org_member joiners skip creating a stray personal workspace
+	// - vendor_connect invitees can register without filling all 5 directory listing fields up front
+	var invitePurpose string
+	if tok := strings.TrimSpace(req.InviteToken); tok != "" {
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT purpose FROM invite_links
+			WHERE token_hash = $1
+			  AND revoked_at IS NULL
+			  AND expires_at > NOW()
+			  AND (max_uses IS NULL OR use_count < max_uses)
+		`, crypto.SHA256Hex(tok)).Scan(&invitePurpose)
+	}
+	skipPersonalOrg := invitePurpose == "org_member"
+	skipVendorProfile := invitePurpose == "vendor_connect"
+
+	if req.FullName == "" || len(req.FullName) > 120 {
+		writeError(w, http.StatusBadRequest, "valid full_name (<=120) is required")
+		return
+	}
+	if !skipPersonalOrg && (req.OrgName == "" || len(req.OrgName) > 120) {
+		writeError(w, http.StatusBadRequest, "valid org_name (<=120) is required")
 		return
 	}
 	if err := validatePassword(req.Password, req.Email); err != nil {
@@ -56,13 +78,17 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.OrgType == "" {
-		req.OrgType = "both"
+		if skipVendorProfile {
+			req.OrgType = "supplier"
+		} else {
+			req.OrgType = "both"
+		}
 	}
 	if req.OrgType != "client" && req.OrgType != "supplier" && req.OrgType != "both" && req.OrgType != "federated_parent" {
 		writeError(w, http.StatusBadRequest, "invalid org_type")
 		return
 	}
-	vendor := req.OrgType == "supplier" || req.OrgType == "both"
+	vendor := !skipPersonalOrg && (req.OrgType == "supplier" || req.OrgType == "both")
 	profile := req.VendorProfile
 	if vendor {
 		profile.Description = strings.TrimSpace(profile.Description)
@@ -70,8 +96,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		profile.Country = strings.TrimSpace(profile.Country)
 		profile.Size = strings.TrimSpace(profile.Size)
 		profile.Regions = strings.TrimSpace(profile.Regions)
-		if profile.Description == "" || len(profile.Description) > 2000 || profile.Category == "" || profile.Country == "" || profile.Size == "" || profile.Regions == "" {
-			writeError(w, 400, "Complete all five vendor profile fields. Keep the description under 2,000 bytes.")
+		if !skipVendorProfile {
+			if profile.Description == "" || len(profile.Description) > 2000 || profile.Category == "" || profile.Country == "" || profile.Size == "" || profile.Regions == "" {
+				writeError(w, 400, "Complete all five vendor profile fields. Keep the description under 2,000 bytes.")
+				return
+			}
+		} else if len(profile.Description) > 2000 {
+			writeError(w, 400, "Keep the description under 2,000 bytes.")
 			return
 		}
 	}
@@ -110,77 +141,79 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	norm := normalizeOrgName(req.OrgName)
-	slug := fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
-	var orgID string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO organisations (name, slug, normalized_name, primary_domain, industry, org_type, is_verified_client)
-		VALUES ($1, $2, $3, $4, $5, $6, TRUE)
-		RETURNING id
-	`, req.OrgName, slug, norm, strings.ToLower(strings.TrimSpace(req.Domain)), req.Industry, req.OrgType).Scan(&orgID)
-	if err != nil {
-		writeServerError(w, err, "failed to create organisation")
-		return
-	}
-
-	_, err = tx.Exec(ctx, `
-		INSERT INTO org_memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')
-	`, orgID, userID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to create membership")
-		return
-	}
-
-	if vendor {
-		_, err = tx.Exec(ctx, `INSERT INTO directory_listings
-   (supplier_id,visibility,description,category,country,size_band,regions)
-   VALUES($1,'private',$2,$3,$4,$5,$6)`, orgID, profile.Description, profile.Category, profile.Country, profile.Size, profile.Regions)
+	var orgID, slug string
+	if !skipPersonalOrg {
+		norm := normalizeOrgName(req.OrgName)
+		slug = fmt.Sprintf("%s-%d", norm, time.Now().Unix()%100000)
+		err = tx.QueryRow(ctx, `
+			INSERT INTO organisations (name, slug, normalized_name, primary_domain, industry, org_type, is_verified_client)
+			VALUES ($1, $2, $3, $4, $5, $6, TRUE)
+			RETURNING id
+		`, req.OrgName, slug, norm, strings.ToLower(strings.TrimSpace(req.Domain)), req.Industry, req.OrgType).Scan(&orgID)
 		if err != nil {
-			writeServerError(w, err, "failed to create vendor profile")
+			writeServerError(w, err, "failed to create organisation")
 			return
 		}
-	}
 
-	// Create default baseline policy with active framework rules and risk matrix config for new org
-	var defPolicyID string
-	_ = tx.QueryRow(ctx, `
-		INSERT INTO policies (client_org_id, name, description, is_default)
-		VALUES ($1, 'Standard Enterprise Policy', 'Default baseline requiring all core controls.', TRUE)
-		RETURNING id
-	`, orgID).Scan(&defPolicyID)
-	if defPolicyID != "" {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO org_memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')
+		`, orgID, userID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to create membership")
+			return
+		}
+
+		if vendor {
+			_, err = tx.Exec(ctx, `INSERT INTO directory_listings
+   (supplier_id,visibility,description,category,country,size_band,regions)
+   VALUES($1,'private',$2,$3,$4,$5,$6)`, orgID, profile.Description, profile.Category, profile.Country, profile.Size, profile.Regions)
+			if err != nil {
+				writeServerError(w, err, "failed to create vendor profile")
+				return
+			}
+		}
+
+		// Create default baseline policy with active framework rules and risk matrix config for new org
+		var defPolicyID string
+		_ = tx.QueryRow(ctx, `
+			INSERT INTO policies (client_org_id, name, description, is_default)
+			VALUES ($1, 'Standard Enterprise Policy', 'Default baseline requiring all core controls.', TRUE)
+			RETURNING id
+		`, orgID).Scan(&defPolicyID)
+		if defPolicyID != "" {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
+				SELECT $1, c.id, TRUE, c.default_threshold_json, 'high'
+				FROM controls c
+				JOIN control_domains d ON d.id = c.domain_id
+				JOIN framework_versions fv ON fv.id = d.framework_version_id
+				WHERE fv.is_active = TRUE
+				ON CONFLICT (policy_id, control_id) DO NOTHING
+			`, defPolicyID)
+		}
+		_, _ = tx.Exec(ctx, `INSERT INTO risk_matrix_configs (org_id) VALUES ($1) ON CONFLICT DO NOTHING`, orgID)
+
+		// Automatically register primary domain as an active external asset for scanning
+		if req.Domain != "" && !strings.Contains(req.Domain, "gmail.") && !strings.Contains(req.Domain, "yahoo.") {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO external_assets (supplier_org_id, asset_type, value, status, discovery_status)
+				VALUES ($1, 'domain', $2, 'active', 'verified') ON CONFLICT DO NOTHING
+			`, orgID, strings.ToLower(strings.TrimSpace(req.Domain)))
+		}
+
+		// Auto-attach any pending vendor invites sent to this email address
 		_, _ = tx.Exec(ctx, `
-			INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
-			SELECT $1, c.id, TRUE, c.default_threshold_json, 'high'
-			FROM controls c
-			JOIN control_domains d ON d.id = c.domain_id
-			JOIN framework_versions fv ON fv.id = d.framework_version_id
-			WHERE fv.is_active = TRUE
-			ON CONFLICT (policy_id, control_id) DO NOTHING
-		`, defPolicyID)
+			UPDATE connections
+			SET supplier_org_id = $1, updated_at = NOW()
+			WHERE lower(invite_email) = lower($2) AND mode = 'network_invited'
+		`, orgID, req.Email)
 	}
-	_, _ = tx.Exec(ctx, `INSERT INTO risk_matrix_configs (org_id) VALUES ($1) ON CONFLICT DO NOTHING`, orgID)
-
-	// Automatically register primary domain as an active external asset for scanning
-	if req.Domain != "" && !strings.Contains(req.Domain, "gmail.") && !strings.Contains(req.Domain, "yahoo.") {
-		_, _ = tx.Exec(ctx, `
-			INSERT INTO external_assets (supplier_org_id, asset_type, value, status, discovery_status)
-			VALUES ($1, 'domain', $2, 'active', 'verified') ON CONFLICT DO NOTHING
-		`, orgID, strings.ToLower(strings.TrimSpace(req.Domain)))
-	}
-
-	// Auto-attach any pending vendor invites sent to this email address
-	_, _ = tx.Exec(ctx, `
-		UPDATE connections
-		SET supplier_org_id = $1, updated_at = NOW()
-		WHERE lower(invite_email) = lower($2) AND mode = 'network_invited'
-	`, orgID, req.Email)
 
 	rawToken, _ := crypto.RandomToken(32)
 	expires := time.Now().UTC().Add(7 * 24 * time.Hour)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO sessions (user_id, active_org_id, token_hash, mfa_verified, ip_address, user_agent, expires_at)
-		VALUES ($1, $2, $3, TRUE, $4, $5, $6)
+		VALUES ($1, NULLIF($2, '')::uuid, $3, TRUE, $4, $5, $6)
 	`, userID, orgID, crypto.SHA256Hex(rawToken), r.RemoteAddr, r.UserAgent(), expires)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
@@ -195,9 +228,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	s.sendVerificationEmail(ctx, userID, req.Email, req.FullName)
 
 	setSessionCookie(w, r, rawToken, expires)
+	var orgResp any
+	if orgID != "" {
+		orgResp = map[string]any{"id": orgID, "name": req.OrgName, "slug": slug, "domain": req.Domain}
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user":         map[string]any{"id": userID, "email": req.Email, "full_name": req.FullName, "email_verified": false},
-		"organisation": map[string]any{"id": orgID, "name": req.OrgName, "slug": slug, "domain": req.Domain},
+		"organisation": orgResp,
 	})
 }
 

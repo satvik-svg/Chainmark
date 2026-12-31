@@ -806,7 +806,7 @@ function SlackPanel({ slack, oauthReady, isAdmin, onNotify, reload }: PanelProps
 
   return (
     <div className="space-y-4">
-      <p>Get instant channel alerts when a vendor is approved, a risk opens, a certificate expires, or a threat affects a supplier.</p>
+      <p>Get instant channel alerts when a vendor is approved, a risk opens, a certificate expires, or a threat affects a vendor.</p>
 
       {saved && slack?.config?.team_name && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[#15604D]/25 bg-[#15604D]/8 px-3.5 py-2.5 text-[13px] text-[#172235]">
