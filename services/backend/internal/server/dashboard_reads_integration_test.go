@@ -150,34 +150,47 @@ func TestPolicyListCarriesEachPolicysOwnRules(t *testing.T) {
 	}
 }
 
+// An alert reaches the vendors that are connected when it is sent. Private
+// records are never contacted, and vendors connected later do not see it.
 func TestThreatListCountsOneReplyPerVendorByStatus(t *testing.T) {
 	env := setupTestEnv(t)
-	code, res := env.doJSON(http.MethodPost, "/api/v1/threats", env.buyerTok, map[string]any{"title": "Library flaw", "severity": "high", "description": "Are you affected?"})
-	if code != http.StatusCreated {
-		t.Fatalf("publish: %d %v", code, res)
-	}
-	threat := res["id"].(string)
-
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := env.pool.Exec(env.ctx, sql, args...); err != nil {
 			t.Fatalf("seed: %v\n%s", err, sql)
 		}
 	}
+	connectedVendor := func(name string) (supplier string) {
+		conn, supplier := env.createPrivateVendor(env.buyerTok, name)
+		exec(`UPDATE connections SET mode = 'network_connected', approved_at = NOW() WHERE id = $1`, conn)
+		return supplier
+	}
+	replies := map[string]string{}
 	for name, status := range map[string]string{
 		"Threat A": "affected", "Threat B": "investigating", "Threat C": "fixed", "Threat D": "not_affected", "Threat E": "not_affected", "Threat F": "",
 	} {
-		_, supplier := env.createPrivateVendor(env.buyerTok, name)
-		if status != "" {
-			exec(`INSERT INTO emerging_threat_responses (threat_id, supplier_org_id, status) VALUES ($1, $2, $3)`, threat, supplier, status)
-		}
+		supplier := connectedVendor(name)
+		replies[supplier] = status
 		if status == "affected" {
 			// A second connection to the same vendor must not count its reply twice.
 			exec(`INSERT INTO products (supplier_org_id, name) VALUES ($1, 'Second product')`, supplier)
-			exec(`INSERT INTO connections (client_org_id, supplier_org_id, product_id, mode)
-			      SELECT $1, $2, id, 'private_only' FROM products WHERE supplier_org_id = $2`, env.buyerOrg, supplier)
+			exec(`INSERT INTO connections (client_org_id, supplier_org_id, product_id, mode, approved_at)
+			      SELECT $1, $2, id, 'network_connected', NOW() FROM products WHERE supplier_org_id = $2`, env.buyerOrg, supplier)
 		}
 	}
+	env.createPrivateVendor(env.buyerTok, "Threat Private")
+
+	code, res := env.doJSON(http.MethodPost, "/api/v1/threats", env.buyerTok, map[string]any{"title": "Library flaw", "severity": "high", "description": "Are you affected?"})
+	if code != http.StatusCreated {
+		t.Fatalf("publish: %d %v", code, res)
+	}
+	threat := res["id"].(string)
+	for supplier, status := range replies {
+		if status != "" {
+			exec(`INSERT INTO emerging_threat_responses (threat_id, supplier_org_id, status) VALUES ($1, $2, $3)`, threat, supplier, status)
+		}
+	}
+	connectedVendor("Threat Late")
 	// A reply from a vendor this client is not connected to must not be counted.
 	_, _, otherTok := env.newOrg("Other Threat Client", "client")
 	_, stranger := env.createPrivateVendor(otherTok, "Threat Stranger")
@@ -240,7 +253,9 @@ func TestActionCentreListsWhatEachSideHasToDo(t *testing.T) {
 
 	exec(`INSERT INTO connections (client_org_id, supplier_org_id, mode) VALUES ($1, $2, 'network_connected')`, env.buyerOrg, env.supOrg)
 	answered, supplierA := env.createPrivateVendor(env.buyerTok, "Answered")
-	env.createPrivateVendor(env.buyerTok, "Silent")
+	silent, _ := env.createPrivateVendor(env.buyerTok, "Silent")
+	exec(`UPDATE connections SET mode = 'network_connected', approved_at = NOW() WHERE id IN ($1, $2)`, answered, silent)
+	env.createPrivateVendor(env.buyerTok, "Never contacted")
 	otherOrg, _, otherTok := env.newOrg("Unrelated Client", "client")
 
 	// Fixes: finished ones are left out, and each side sees the other's name.

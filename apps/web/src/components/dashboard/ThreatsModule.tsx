@@ -260,7 +260,13 @@ function AlertCard({ threat, source, children }: { threat: Threat; source: strin
 function VendorReplies({ threat, open, vendors, onToggle }: { threat: Threat; open: boolean; vendors: VendorReply[] | null; onToggle: () => void }) {
   const panelId = useId();
   if (threat.total_vendors === 0) {
-    return <p className="text-[13px] text-[#546174]">You have no connected vendors yet. Vendors you connect later will see this alert too.</p>;
+    return (
+      <p className="text-[13px] text-[#546174]">
+        {threat.is_global
+          ? "You have no connected vendors yet. Vendors you connect later will see this alert too."
+          : "No connected vendor received this alert. Vendors you connect later will not see it."}
+      </p>
+    );
   }
   const counts = REPLIES.map((r) => ({ ...r, count: threat[r.field] || 0 }));
   const replied = threat.total_vendors - (threat.unanswered_count || 0);
