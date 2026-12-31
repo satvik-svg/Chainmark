@@ -42,6 +42,11 @@ export function Communities({
     ...(supplier && !grants.length ? [] : [{ key: "reviews" as const, label: "Shared reviews", about: "How others rated your vendors", icon: ClipboardCheck, count: grants.filter(needsAnswer).length }]),
   ];
 
+  async function membershipChanged() {
+    await Promise.all([groups.reload(), reviews.reload()]);
+    onChanged();
+  }
+
   function show(next: SectionKey) {
     setSection(next);
     // From far down a list, the next section would otherwise open below its start.
@@ -52,9 +57,20 @@ export function Communities({
   return (
     <div className="space-y-6">
       <PageHeader title="Communities" description="Read security warnings from other companies in your industry, and share your own." />
-      <SectionTabs ref={tabs} label="Communities" items={items} value={section} onChange={show} />
+      {items.length > 1 && <SectionTabs ref={tabs} label="Communities" items={items} value={section} onChange={show} />}
       <div hidden={section !== "groups"}>
-        <Section from={groups}>{(d) => <IndustryGroups groups={d.communities} viewer={viewer} reload={groups.reload} onNotify={onNotify} />}</Section>
+        <Section from={groups}>
+          {(d) => (
+            <IndustryGroups
+              groups={d.communities}
+              viewer={viewer}
+              sharesReviews={grants.some((g) => g.is_owner && g.status === "approved")}
+              reload={groups.reload}
+              onMembership={membershipChanged}
+              onNotify={onNotify}
+            />
+          )}
+        </Section>
       </div>
       <div hidden={section !== "reviews"}>
         <Section from={reviews}>

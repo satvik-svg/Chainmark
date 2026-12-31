@@ -105,3 +105,44 @@ func TestCommunityListShowsWhenItWasLastUsed(t *testing.T) {
 		t.Errorf("group after a post = %v", g)
 	}
 }
+
+func TestLeavingACommunity(t *testing.T) {
+	env := setupTestEnv(t)
+	var id string
+	if err := env.pool.QueryRow(env.ctx, `INSERT INTO communities (name, sector) VALUES ('Test group ' || gen_random_uuid(), 'Test') RETURNING id`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = env.pool.Exec(env.ctx, `DELETE FROM communities WHERE id = $1`, id) })
+	_, viewerTok := env.addMember(env.buyerOrg, "viewer")
+	call := func(method, path, token string, want int) map[string]any {
+		t.Helper()
+		code, res := env.doJSON(method, "/api/v1/communities/"+id+path, token, map[string]any{"title": "Fake invoices", "body": "Check the sender"})
+		if code != want {
+			t.Fatalf("%s %s: got %d %v, want %d", method, path, code, res, want)
+		}
+		return res
+	}
+	for _, token := range []string{env.buyerTok, env.supTok} {
+		call(http.MethodPost, "/join", token, http.StatusOK)
+	}
+	call(http.MethodPost, "/posts", env.buyerTok, http.StatusCreated)
+
+	call(http.MethodPost, "/leave", viewerTok, http.StatusForbidden)
+	call(http.MethodGet, "/posts", env.buyerTok, http.StatusOK)
+
+	call(http.MethodPost, "/leave", env.buyerTok, http.StatusOK)
+	call(http.MethodPost, "/leave", env.buyerTok, http.StatusOK)
+	call(http.MethodGet, "/posts", env.buyerTok, http.StatusForbidden)
+	call(http.MethodPost, "/posts", env.buyerTok, http.StatusForbidden)
+	if posts := call(http.MethodGet, "/posts", env.supTok, http.StatusOK)["posts"].([]any); len(posts) != 1 {
+		t.Errorf("the other member sees %d posts, want the 1 that was written", len(posts))
+	}
+	var logged int
+	_ = env.pool.QueryRow(env.ctx, `SELECT count(*) FROM audit_logs WHERE org_id = $1 AND action = 'community.left'`, env.buyerOrg).Scan(&logged)
+	if logged != 1 {
+		t.Errorf("leaving was logged %d times, want 1", logged)
+	}
+
+	call(http.MethodPost, "/join", env.buyerTok, http.StatusOK)
+	call(http.MethodGet, "/posts", env.buyerTok, http.StatusOK)
+}

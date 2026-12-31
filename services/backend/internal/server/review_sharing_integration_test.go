@@ -258,3 +258,49 @@ func TestWhoCanAskForReviews(t *testing.T) {
 	}
 	e.call(http.MethodPatch, "/"+hidden, e.silentTok, map[string]any{"status": "approved"}, http.StatusConflict)
 }
+
+func TestLeavingACommunityWithdrawsUnansweredRequests(t *testing.T) {
+	e := setupSharing(t)
+	e.ask()
+	move := func(token, action string) {
+		t.Helper()
+		if code, res := e.doJSON(http.MethodPost, "/api/v1/communities/"+e.community+"/"+action, token, nil); code != http.StatusOK {
+			t.Fatalf("%s: %d %v", action, code, res)
+		}
+	}
+	waiting := func(want int, when string) {
+		t.Helper()
+		_, todo := e.doJSON(http.MethodGet, "/api/v1/action-centre", e.ownerTok, nil)
+		if list, tasks := len(e.grants(e.ownerTok)), len(todo["review_requests"].([]any)); list != want || tasks != want {
+			t.Errorf("%s: %d requests and %d tasks, want %d", when, list, tasks, want)
+		}
+	}
+	asked := func() int {
+		t.Helper()
+		return len(e.call(http.MethodGet, "", e.askerTok, nil, http.StatusOK)["asked"].([]any))
+	}
+
+	waiting(1, "after asking")
+	move(e.askerTok, "leave")
+	waiting(0, "after the asker left")
+	// The asker must not learn from its own list that somebody said no.
+	if n := asked(); n != 1 {
+		t.Errorf("the asker sees %d vendors it asked about, want 1", n)
+	}
+	move(e.askerTok, "join")
+	waiting(1, "after the asker came back")
+	move(e.ownerTok, "leave")
+	waiting(0, "after the owner left")
+	move(e.ownerTok, "join")
+
+	id := e.grants(e.ownerTok)[0].(map[string]any)["id"].(string)
+	e.call(http.MethodPatch, "/"+id, e.ownerTok, map[string]any{"status": "approved"}, http.StatusOK)
+	move(e.askerTok, "leave")
+	move(e.ownerTok, "leave")
+	e.call(http.MethodGet, "/"+id, e.askerTok, nil, http.StatusOK)
+	if n := len(e.grants(e.ownerTok)); n != 1 {
+		t.Errorf("the owner sees %d shared reviews after leaving, want 1 it can still stop", n)
+	}
+	e.call(http.MethodPatch, "/"+id, e.ownerTok, map[string]any{"status": "revoked"}, http.StatusOK)
+	e.call(http.MethodGet, "/"+id, e.askerTok, nil, http.StatusNotFound)
+}

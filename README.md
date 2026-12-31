@@ -61,7 +61,7 @@ Organisations that rely on external software and service providers typically ass
 
 ### 7. Federation, Communities, Insights, Reports, and Audit Trail
 * **Federated Organisations:** Link subsidiary organisations under a parent group to roll up vendor counts, open risks, and group announcements.
-* **Sector Communities and Peer Review Sharing:** Join industry cohorts, share peer security warnings, and ask fellow members how they rated a vendor you both use (`/api/v1/review-sharing/grants`). Each company decides whether to share its result, notes, and open risks, and can stop at any time. Vendor answers and files are never shared.
+* **Sector Communities and Peer Review Sharing:** Join or leave industry cohorts, share peer security warnings, and ask fellow members how they rated a vendor you both use (`/api/v1/review-sharing/grants`). Each company decides whether to share its result, notes, and open risks, and can stop at any time. Vendor answers and files are never shared.
 * **Cross Vendor Insights and PDF / CSV Export:** Query any standardized control across all managed suppliers, save reusable filters, export a print formatted executive PDF report, and download CSV audit logs neutralized against formula injection.
 * **Immutable Audit Trail:** Every security relevant mutation is logged to an append only PostgreSQL table protected by a database trigger that blocks updates and deletes.
 

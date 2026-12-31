@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import { BTN_PRIMARY, BTN_SECONDARY, CARD_CLS, LoadError } from "@/components/ui/Controls";
+import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, LoadError } from "@/components/ui/Controls";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Card, GRID } from "../home/shared";
 import { plural } from "../home/todo";
@@ -28,16 +28,25 @@ const activity = (g: Group) => (g.last_post_at ? `Last post ${dayLabel(g.last_po
 export function IndustryGroups({
   groups,
   viewer,
+  sharesReviews,
   reload,
+  onMembership,
   onNotify,
 }: {
   groups: Group[];
   viewer: boolean;
+  /** Another company can read a review of this organisation. */
+  sharesReviews: boolean;
   reload: () => Promise<void>;
+  /** The organisation joined or left a group, which also decides who can ask it for reviews. */
+  onMembership: () => Promise<void>;
   onNotify: (message: string) => void;
 }) {
   const [openId, setOpenId] = useState("");
   const [joining, setJoining] = useState("");
+  /** The group to leave, once that is confirmed. */
+  const [leaving, setLeaving] = useState("");
+  const [busy, setBusy] = useState(false);
   const [posts, setPosts] = useState<Record<string, Post[]>>({});
   const [failed, setFailed] = useState<Record<string, string>>({});
   // One unfinished post per group, so looking at another group does not lose it.
@@ -73,13 +82,29 @@ export function IndustryGroups({
     setJoining(g.id);
     try {
       await apiFetch(`/api/v1/communities/${g.id}/join`, { method: "POST" });
-      await reload();
+      await onMembership();
       setOpenId(g.id);
       onNotify(`You joined ${g.name}`);
     } catch (e) {
       onNotify(errorText(e));
     } finally {
       setJoining("");
+    }
+  }
+
+  async function leave(g: Group) {
+    setBusy(true);
+    try {
+      await apiFetch(`/api/v1/communities/${g.id}/leave`, { method: "POST" });
+      await onMembership();
+      setLeaving("");
+      // Another group may have been opened in the meantime.
+      setOpenId((now) => (now === g.id ? "" : now));
+      onNotify(`You left ${g.name}`);
+    } catch (e) {
+      onNotify(errorText(e));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -149,10 +174,27 @@ export function IndustryGroups({
             <p className="mt-1 text-[13px] leading-[1.45] text-[#546174]">{open.description}</p>
             <p className="mt-1 text-[13px] text-[#546174]">{members(open)}</p>
           </div>
-          {!viewer && open.is_member && !draft && (
-            <button type="button" onClick={() => setDraft(NEW_DRAFT)} className={BTN_PRIMARY}>Write a post</button>
+          {!viewer && open.is_member && !draft && leaving !== open.id && (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => setDraft(NEW_DRAFT)} className={BTN_PRIMARY}>Write a post</button>
+              <button type="button" onClick={() => setLeaving(open.id)} className={BTN_QUIET}>Leave group</button>
+            </div>
           )}
         </div>
+
+        {leaving === open.id && open.is_member && (
+          <div role="group" aria-label={`Leave ${open.name}`} className="mt-4 rounded-[10px] border border-[#172235]/12 p-4">
+            <p className="text-[14px] font-medium text-[#172235]">Leave this group?</p>
+            <p className="mt-1 max-w-[560px] text-[14px] leading-[1.5] text-[#39475C]">
+              Everyone at your company stops seeing its posts. Posts your company wrote stay in the group.
+              {sharesReviews && " Reviews you share stay shared until you stop sharing them."} You can join again at any time.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button type="button" autoFocus disabled={busy} onClick={() => leave(open)} className={BTN_PRIMARY}>Leave group</button>
+              <button type="button" disabled={busy} onClick={() => setLeaving("")} className={BTN_SECONDARY}>Cancel</button>
+            </div>
+          </div>
+        )}
 
         <div className="mt-4 border-t border-[#172235]/8 pt-4">
           {!open.is_member ? (

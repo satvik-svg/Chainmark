@@ -863,6 +863,28 @@ func (s *Server) handleJoinCommunity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"joined": true})
 }
 
+// handleLeaveCommunity takes the whole organisation out, as joining brought it in.
+// Its posts stay, and so do reviews it agreed to share: only the owner of a
+// review stops sharing it.
+func (s *Server) handleLeaveCommunity(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid community id")
+		return
+	}
+	tag, err := s.pool.Exec(r.Context(), `DELETE FROM community_members WHERE community_id = $1 AND org_id = $2`, id, ac.ActiveOrgID)
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	// A colleague may have been first: the organisation is out either way.
+	if tag.RowsAffected() > 0 {
+		s.auditLog(r, "community.left", "community", id, nil)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"left": true})
+}
+
 func (s *Server) isCommunityMember(r *http.Request, communityID, orgID string) bool {
 	if !isValidUUID(communityID) {
 		return false

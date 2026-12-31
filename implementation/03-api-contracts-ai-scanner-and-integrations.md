@@ -69,7 +69,7 @@ All endpoints return JSON, enforce strict tenant scoping via `active_org_id` fro
 
 ### H. Federated Orgs, Communities, Insights, Integrations & Audit
 * `GET /api/v1/federated/overview`, `GET /api/v1/federated/suppliers`, `POST /api/v1/federated/communications`
-* `GET /api/v1/communities`, `POST /api/v1/communities/:id/posts`, `GET /api/v1/review-sharing/grants`, `POST /api/v1/review-sharing/grants` (`supplier_org_id`, asks every company in the caller's groups), `GET /api/v1/review-sharing/grants/:id` (the shared review), `PATCH /api/v1/review-sharing/grants/:id` (`status`, `share_risks`, `share_notes`, `notes`)
+* `GET /api/v1/communities`, `POST /api/v1/communities/:id/join`, `POST /api/v1/communities/:id/leave`, `POST /api/v1/communities/:id/posts`, `GET /api/v1/review-sharing/grants`, `POST /api/v1/review-sharing/grants` (`supplier_org_id`, asks every company in the caller's groups), `GET /api/v1/review-sharing/grants/:id` (the shared review), `PATCH /api/v1/review-sharing/grants/:id` (`status`, `share_risks`, `share_notes`, `notes`)
 * `POST /api/v1/insights/query`, `GET/POST /api/v1/insights/saved-queries`, `GET /api/v1/reporting/executive`
 * `GET/PUT /api/v1/integrations/:provider`, `POST /api/v1/integrations/jira/webhook` (inbound 2-way sync), `GET/POST/DELETE /api/v1/webhooks`
 * `GET /api/v1/audit-logs?resource_type=&from=&to=` + `GET /api/v1/audit-logs/export.csv`

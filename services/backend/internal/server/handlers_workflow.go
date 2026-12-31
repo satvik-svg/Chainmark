@@ -119,7 +119,7 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 		FROM review_sharing_grants g
 		JOIN organisations ro ON ro.id = g.recipient_client_org_id
 		JOIN organisations so ON so.id = g.supplier_org_id
-		WHERE g.owner_client_org_id = $1 AND g.status = 'requested' AND `+ownerHasReview+`
+		WHERE g.owner_client_org_id = $1 AND g.status = 'requested' AND `+ownerHasReview+` AND `+inSameCommunity+`
 		ORDER BY g.created_at DESC LIMIT 30
 	`, ac.ActiveOrgID)
 

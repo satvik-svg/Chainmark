@@ -28,6 +28,12 @@ const ownerHasReview = `EXISTS (
 	SELECT 1 FROM connection_reviews cr JOIN connections c ON c.id = cr.connection_id
 	WHERE c.client_org_id = g.owner_client_org_id AND c.supplier_org_id = g.supplier_org_id AND cr.status <> 'in_review')`
 
+// inSameCommunity is true for a grant g while its two organisations still share
+// a community. A request nobody answered waits only that long.
+const inSameCommunity = `EXISTS (
+	SELECT 1 FROM community_members a JOIN community_members b ON b.community_id = a.community_id
+	WHERE a.org_id = g.owner_client_org_id AND b.org_id = g.recipient_client_org_id)`
+
 // latestReview is the newest finished review of vendor $2 by organisation $1.
 const latestReview = `
 	SELECT cr.id, cr.status, cr.compliance_score, cr.non_compliant_count, cr.created_at, cr.expires_at,
@@ -79,7 +85,7 @@ func (s *Server) handleListReviewSharingGrants(w http.ResponseWriter, r *http.Re
 			WHERE c.client_org_id = g.owner_client_org_id AND c.supplier_org_id = g.supplier_org_id AND cr.status <> 'in_review'
 			ORDER BY cr.created_at DESC LIMIT 1
 		) rv ON TRUE
-		WHERE (g.owner_client_org_id = $1 AND (g.status <> 'requested' OR rv.status IS NOT NULL))
+		WHERE (g.owner_client_org_id = $1 AND (g.status <> 'requested' OR (rv.status IS NOT NULL AND `+inSameCommunity+`)))
 		   OR (g.recipient_client_org_id = $1 AND g.status = 'approved')
 		ORDER BY g.created_at DESC, so.name, oo.name
 	`, ac.ActiveOrgID)

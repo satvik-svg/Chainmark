@@ -258,6 +258,7 @@ func (s *Server) buildRouter() chi.Router {
 			// Communities, Review Sharing, Insights, Reporting, Integrations, Audit Logs
 			r.Get("/communities", s.handleListCommunities)
 			r.Post("/communities/{id}/join", s.handleJoinCommunity)
+			r.Post("/communities/{id}/leave", s.handleLeaveCommunity)
 			r.Get("/communities/{id}/posts", s.handleListCommunityPosts)
 			r.Post("/communities/{id}/posts", s.handleCreateCommunityPost)
 			r.Get("/review-sharing/grants", s.handleListReviewSharingGrants)
