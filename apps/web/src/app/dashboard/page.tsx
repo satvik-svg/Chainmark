@@ -299,9 +299,17 @@ export default function DashboardPage() {
       // organisation, so nothing here depends on an earlier answer.
       const sessionRequest = apiFetch("/api/v1/auth/session");
       const orgsRequest = panel("auth/available-orgs", "your organisations");
+      const panelsRequest = Promise.all([
+        panel("reporting/executive", "your numbers"),
+        panel("action-centre", "your to-do list"),
+        panel("connections", "your vendors"),
+      ]);
+      // If the session fails first, or this person belongs on another page, the
+      // others have no reader left.
+      orgsRequest.catch(() => {});
+      panelsRequest.catch(() => {});
       const sRes = await sessionRequest;
       if (sRes?.user?.is_platform_admin && !sRes?.active_org?.id) {
-        orgsRequest.catch(() => {});
         router.replace("/admin");
         return;
       }
@@ -337,11 +345,7 @@ export default function DashboardPage() {
         setConnections(null);
         return;
       }
-      const [rRes, aRes, cRes] = await Promise.all([
-        panel("reporting/executive", "your numbers"),
-        panel("action-centre", "your to-do list"),
-        panel("connections", "your vendors"),
-      ]);
+      const [rRes, aRes, cRes] = await panelsRequest;
       setReporting(rRes);
       setActionCentre(aRes);
       setConnections(cRes ? cRes.connections || [] : null);
