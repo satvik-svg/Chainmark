@@ -430,11 +430,14 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "please provide a valid vendor invite email")
 		return
 	}
-	// Prevent duplicate vendor invites/connections matching existing email or domain
-	{
+	// A vendor typed in by hand may already be in the portfolio under the same
+	// email or domain. A vendor picked from the directory is known exactly: its
+	// other products can each be connected, and a second connection to the same
+	// product or company is refused further down.
+	if req.ExistingSupplierID == "" {
 		dom := strings.ToLower(strings.TrimSpace(req.Domain))
 		var dupInvite bool
-		_ = s.pool.QueryRow(r.Context(), `
+		if err := s.pool.QueryRow(r.Context(), `
 			SELECT EXISTS(
 				SELECT 1 FROM connections c
 				JOIN organisations o ON o.id = c.supplier_org_id
@@ -443,10 +446,12 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 				  AND (
 				    ($2 <> '' AND lower(COALESCE(c.invite_email, '')) = $2)
 				    OR ($3 <> '' AND lower(COALESCE(o.primary_domain, '')) = $3)
-				    OR ($4 <> '' AND c.supplier_org_id::text = $4)
 				  )
 			)
-		`, ac.ActiveOrgID, req.InviteEmail, dom, req.ExistingSupplierID).Scan(&dupInvite)
+		`, ac.ActiveOrgID, req.InviteEmail, dom).Scan(&dupInvite); err != nil {
+			writeServerError(w, err, "request failed; please try again")
+			return
+		}
 		if dupInvite {
 			writeError(w, http.StatusConflict, "This vendor is already invited or connected in your portfolio.")
 			return
