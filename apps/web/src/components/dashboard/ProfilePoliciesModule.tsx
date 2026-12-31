@@ -242,8 +242,9 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       const list = Object.entries(answers).map(([control_id, a]) => ({
         control_id,
         value: a.value || {},
-        expiry_date: a.expiry_date || null,
-        performed_date: a.performed_date || null,
+        // An emptied date box is "", which removes the saved date.
+        expiry_date: a.expiry_date ?? null,
+        performed_date: a.performed_date ?? null,
         notes: a.notes || "",
       }));
       const res = await apiFetch(`/api/v1/assessments/answer-sets/${answerSetId}/answers`, {

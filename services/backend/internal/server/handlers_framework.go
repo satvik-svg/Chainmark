@@ -327,9 +327,10 @@ func (s *Server) handleSaveControlAnswers(w http.ResponseWriter, r *http.Request
 		Answers []struct {
 			ControlID     string         `json:"control_id"`
 			Value         map[string]any `json:"value"`
-			ExpiryDate    *string        `json:"expiry_date"`
-			PerformedDate *string        `json:"performed_date"`
-			Notes         string         `json:"notes"`
+			// A date left out keeps the saved one. An empty date removes it.
+			ExpiryDate    *string `json:"expiry_date"`
+			PerformedDate *string `json:"performed_date"`
+			Notes         string  `json:"notes"`
 		} `json:"answers"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -352,18 +353,19 @@ func (s *Server) handleSaveControlAnswers(w http.ResponseWriter, r *http.Request
 		if a.PerformedDate != nil && *a.PerformedDate != "" {
 			perf = *a.PerformedDate
 		}
+		keepExp, keepPerf := a.ExpiryDate == nil, a.PerformedDate == nil
 		_, err := tx.Exec(r.Context(), `
 			INSERT INTO control_answers (answer_set_id, control_id, value_json, expiry_date, performed_date, notes, updated_by, updated_at)
 			VALUES ($1, $2, $3::jsonb, $4, $5, $6, NULLIF($7, '')::uuid, NOW())
 			ON CONFLICT (answer_set_id, control_id)
 			DO UPDATE SET value_json = EXCLUDED.value_json,
-			              expiry_date = COALESCE(EXCLUDED.expiry_date, control_answers.expiry_date),
-			              performed_date = COALESCE(EXCLUDED.performed_date, control_answers.performed_date),
+			              expiry_date = CASE WHEN $8 THEN control_answers.expiry_date ELSE EXCLUDED.expiry_date END,
+			              performed_date = CASE WHEN $9 THEN control_answers.performed_date ELSE EXCLUDED.performed_date END,
 			              notes = EXCLUDED.notes,
 			              evidence_verification_status='unverified', ai_generated = FALSE, updated_by = EXCLUDED.updated_by, updated_at = NOW(), evidence_verification_notes='', ai_citations_json='[]', ai_confidence=NULL
  WHERE (control_answers.value_json,control_answers.expiry_date,control_answers.performed_date,control_answers.notes)
- IS DISTINCT FROM (EXCLUDED.value_json,COALESCE(EXCLUDED.expiry_date, control_answers.expiry_date),COALESCE(EXCLUDED.performed_date, control_answers.performed_date),EXCLUDED.notes)
-  `, asID, a.ControlID, string(valBytes), exp, perf, a.Notes, ac.UserID)
+ IS DISTINCT FROM (EXCLUDED.value_json,CASE WHEN $8 THEN control_answers.expiry_date ELSE EXCLUDED.expiry_date END,CASE WHEN $9 THEN control_answers.performed_date ELSE EXCLUDED.performed_date END,EXCLUDED.notes)
+  `, asID, a.ControlID, string(valBytes), exp, perf, a.Notes, ac.UserID, keepExp, keepPerf)
 		if err != nil {
 			writeServerError(w, err, "Unable to save answers. No changes were committed.")
 			return

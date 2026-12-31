@@ -585,6 +585,42 @@ func TestPreservesOfficialVerificationAcrossUnrelatedEdits(t *testing.T) {
 	}
 }
 
+// A saved date can be removed again, and saving without mentioning it keeps it.
+func TestAnswerDatesCanBeRemoved(t *testing.T) {
+	env := setupTestEnv(t)
+	_, set := env.doJSON(http.MethodGet, "/api/v1/assessments/official", env.supTok, nil)
+	path := "/api/v1/assessments/answer-sets/" + set["answer_set_id"].(string) + "/answers"
+	dates := func() (expiry, performed string) {
+		if err := env.pool.QueryRow(env.ctx, `SELECT COALESCE(expiry_date::text, ''), COALESCE(performed_date::text, '') FROM control_answers WHERE answer_set_id = $1 AND control_id = $2`, set["answer_set_id"], env.ctrlB1).Scan(&expiry, &performed); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for _, step := range []struct {
+		name              string
+		fields            map[string]any
+		expiry, performed string
+	}{
+		{"both set", map[string]any{"expiry_date": "2027-05-01", "performed_date": "2026-05-01"}, "2027-05-01", "2026-05-01"},
+		{"not mentioned", map[string]any{}, "2027-05-01", "2026-05-01"},
+		{"null", map[string]any{"expiry_date": nil, "performed_date": nil}, "2027-05-01", "2026-05-01"},
+		{"expiry emptied", map[string]any{"expiry_date": ""}, "", "2026-05-01"},
+		{"performed emptied", map[string]any{"performed_date": ""}, "", ""},
+		{"set again", map[string]any{"expiry_date": "2028-01-31"}, "2028-01-31", ""},
+	} {
+		answer := map[string]any{"control_id": env.ctrlB1, "value": map[string]any{"bool": true}}
+		for k, v := range step.fields {
+			answer[k] = v
+		}
+		if code, res := env.doJSON(http.MethodPut, path, env.supTok, map[string]any{"answers": []any{answer}}); code != http.StatusOK {
+			t.Fatalf("%s: %d %v", step.name, code, res)
+		}
+		if expiry, performed := dates(); expiry != step.expiry || performed != step.performed {
+			t.Errorf("%s: dates = %q, %q, want %q, %q", step.name, expiry, performed, step.expiry, step.performed)
+		}
+	}
+}
+
 // Covers Finding 10: a failing control in a 3-answer batch rolls back all 3 atomically (no partial HTTP 200).
 func TestAtomicAnswerBatchSave(t *testing.T) {
 	env := setupTestEnv(t)
