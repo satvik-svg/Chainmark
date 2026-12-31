@@ -47,13 +47,17 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 	`, ac.ActiveOrgID)
 
 	// 3. Emerging threats this org can see (strictly org-scoped!), its own answer,
-	// and for threats it published, how many of its vendors have not answered.
+	// and for threats it published, how many of its targeted vendors have not answered.
 	batch.Queue(`
 		SELECT t.id, t.title, t.severity, t.published_at, COALESCE(r.status, 'unanswered'),
 		       COALESCE(t.created_by_org_id = $1, FALSE),
 		       CASE WHEN t.created_by_org_id = $1 THEN (
 		           SELECT count(DISTINCT c.supplier_org_id) FROM connections c
-		           WHERE c.client_org_id = $1 AND c.mode IN ('network_connected', 'private_only')
+		           WHERE c.client_org_id = $1 AND c.mode = 'network_connected'
+		             AND (
+		                 (t.target_supplier_ids IS NOT NULL AND c.supplier_org_id = ANY(t.target_supplier_ids))
+		                 OR (t.target_supplier_ids IS NULL AND COALESCE(c.approved_at, c.created_at) <= t.published_at)
+		             )
 		             AND NOT EXISTS (SELECT 1 FROM emerging_threat_responses r2
 		                             WHERE r2.threat_id = t.id AND r2.supplier_org_id = c.supplier_org_id)
 		       ) ELSE 0 END
@@ -64,6 +68,10 @@ func (s *Server) handleActionCentre(w http.ResponseWriter, r *http.Request) {
 		   OR EXISTS (
 		       SELECT 1 FROM connections c
 		       WHERE c.client_org_id = t.created_by_org_id AND c.supplier_org_id = $1 AND c.mode = 'network_connected'
+		         AND (
+		             (t.target_supplier_ids IS NOT NULL AND $1 = ANY(t.target_supplier_ids))
+		             OR (t.target_supplier_ids IS NULL AND COALESCE(c.approved_at, c.created_at) <= t.published_at)
+		         )
 		   )
 		   OR EXISTS (
 		       SELECT 1 FROM federated_sub_entities f

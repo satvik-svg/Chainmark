@@ -93,7 +93,8 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		connected     bool
 	)
 	err := pool.QueryRow(ctx, `
-		SELECT c.mode='network_connected',c.client_org_id, c.supplier_org_id, o.name, c.product_id, COALESCE(pr.name, ''), c.policy_id, COALESCE(p.name, 'Default Standard Policy')
+		SELECT c.mode='network_connected',c.client_org_id, c.supplier_org_id, o.name, c.product_id, COALESCE(pr.name, ''), c.policy_id,
+		       COALESCE(p.name, (SELECT dp.name FROM policies dp WHERE dp.client_org_id = c.client_org_id AND dp.is_default = TRUE LIMIT 1), 'Standard Enterprise Policy')
 		FROM connections c
 		JOIN organisations o ON o.id = c.supplier_org_id
 		LEFT JOIN products pr ON pr.id = c.product_id

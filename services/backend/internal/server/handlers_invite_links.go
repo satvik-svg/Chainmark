@@ -13,6 +13,9 @@ import (
 
 func (s *Server) handleListInviteLinks(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "view invite links") {
+		return
+	}
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT l.id, l.purpose, l.target_email, l.role, COALESCE(l.policy_id::text, ''),
 		       COALESCE(p.name, ''), l.criticality, l.max_uses, l.use_count,
@@ -68,6 +71,9 @@ func (s *Server) handleListInviteLinks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateInviteLink(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "create invite links") {
+		return
+	}
 	var req struct {
 		Purpose       string `json:"purpose"` // vendor_connect or org_member
 		TargetEmail   string `json:"target_email"`
@@ -167,6 +173,9 @@ func (s *Server) handleCreateInviteLink(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleRevokeInviteLink(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
+	if !requireAdmin(w, ac, "revoke invite links") {
+		return
+	}
 	id := chi.URLParam(r, "id")
 	if !isValidUUID(id) {
 		writeError(w, http.StatusBadRequest, "Invalid invite link ID.")

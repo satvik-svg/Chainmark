@@ -54,9 +54,13 @@ export default function InviteAcceptPage() {
 
   async function redeemAndGo() {
     const res = await apiFetch(`/api/v1/invites/${encodeURIComponent(token)}/accept`, { method: "POST" });
+    const msg = res.message || "Invite accepted.";
+    try {
+      sessionStorage.setItem("cm_flash_notice", msg);
+    } catch {}
     const target = res.redirect || "/dashboard";
     const sep = target.includes("?") ? "&" : "?";
-    router.push(`${target}${sep}notice=${encodeURIComponent(res.message || "Invite accepted.")}`);
+    router.push(`${target}${sep}notice=${encodeURIComponent(msg)}`);
   }
 
   async function handleAcceptSignedIn() {

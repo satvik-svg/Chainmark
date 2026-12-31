@@ -351,16 +351,24 @@ export default function DashboardPage() {
   }
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !session) return;
     const sp = new URLSearchParams(window.location.search);
-    const notice = sp.get("notice");
-    if (notice) {
-      notify(notice);
-      sp.delete("notice");
-      const next = sp.toString();
-      window.history.replaceState(null, "", next ? `${window.location.pathname}?${next}` : window.location.pathname);
+    const urlNotice = sp.get("notice");
+    let flashNotice = "";
+    try {
+      flashNotice = sessionStorage.getItem("cm_flash_notice") || "";
+      if (flashNotice) sessionStorage.removeItem("cm_flash_notice");
+    } catch {}
+    const msg = urlNotice || flashNotice;
+    if (msg) {
+      notify(msg);
+      if (urlNotice) {
+        sp.delete("notice");
+        const next = sp.toString();
+        window.history.replaceState(null, "", next ? `${window.location.pathname}?${next}` : window.location.pathname);
+      }
     }
-  }, []);
+  }, [session]);
 
   useEffect(() => {
     loadCore();
