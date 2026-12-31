@@ -40,6 +40,8 @@ const SOURCES = {
   merges: "/api/v1/merge-requests",
 } as const;
 type Source = keyof typeof SOURCES;
+/** Answers "not allowed" to people who are not owners or admins. That is not a failure. */
+const ADMIN_ONLY: Source[] = ["inviteLinks"];
 /** null means the request failed, which must not read as "nothing set up". */
 type Data = Record<Source, any | null>;
 type Reload = (...sources: Source[]) => Promise<void>;
@@ -102,7 +104,7 @@ export function SettingsModule({ viewer = false, activityTick = 0, target, onNot
   const [visited, setVisited] = useState<string[]>([]);
 
   const reload: Reload = async (...sources) => {
-    const results = await Promise.all(sources.map((s) => apiFetch(SOURCES[s]).catch(() => null)));
+    const results = await Promise.all(sources.map((s) => apiFetch(SOURCES[s]).catch((e) => (e?.status === 403 && ADMIN_ONLY.includes(s) ? {} : null))));
     setData((prev) => ({ ...(prev as Data), ...Object.fromEntries(sources.map((s, i) => [s, results[i]])) }));
   };
   useEffect(() => { reload(...(Object.keys(SOURCES) as Source[])); }, []);
@@ -492,13 +494,13 @@ function AccountPanel({ user, onNotify, reload }: PanelProps & { user: any }) {
       </div>
       <div className="grid gap-3 border-t border-[#172235]/8 pt-4 sm:grid-cols-3">
         <Field label="Current password" hint="Only needed if changing password">
-          <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={INPUT_CLS} />
+          <input type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={INPUT_CLS} />
         </Field>
-        <Field label="New password" hint="At least 10 characters">
-          <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={INPUT_CLS} />
+        <Field label="New password" hint="At least 8 characters">
+          <input type="password" autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={INPUT_CLS} />
         </Field>
         <Field label="Confirm new password">
-          <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className={INPUT_CLS} />
+          <input type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className={INPUT_CLS} />
         </Field>
       </div>
       <ActionError message={error} />
