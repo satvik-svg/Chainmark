@@ -143,6 +143,15 @@ export function buildTodo({
     };
   }
 
+  const reviewRequests: TodoItem[] = (actionCentre?.review_requests || []).map((q: any) => ({
+    id: `review-request-${q.id}`,
+    title: `Answer ${q.company}`,
+    detail: `They ask for your review of ${q.supplier_name}`,
+    when: `Asked ${shortDate(q.created_at)}`,
+    nav: "communities",
+    opts: { dirTab: "reviews" },
+  }));
+
   const inProgress = fixes.filter((r) => r.status !== "submitted");
   const serious = reporting?.critical_high_risks || 0;
   const unreviewed = reporting?.unreviewed_vendors || 0;
@@ -166,6 +175,7 @@ export function buildTodo({
         ...openFix(r),
       })),
       ...alertsToAnswer,
+      ...reviewRequests,
       ...documents,
       ...duplicates,
       ...(unreviewed > 0

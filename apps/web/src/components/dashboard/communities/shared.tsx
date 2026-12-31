@@ -18,7 +18,8 @@ export function dayLabel(iso: string): string {
 
 export type Loaded<T> = { data?: T; error: string; reload: () => Promise<void> };
 
-export function useLoad<T>(path: string): Loaded<T> {
+/** Loads again when `tick` changes: something new happened in the workspace. */
+export function useLoad<T>(path: string, tick = 0): Loaded<T> {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   const reload = useCallback(async () => {
@@ -29,7 +30,7 @@ export function useLoad<T>(path: string): Loaded<T> {
       setError(errorText(e));
     }
   }, [path]);
-  useEffect(() => { reload(); }, [reload]);
+  useEffect(() => { reload(); }, [reload, tick]);
   return { data, error, reload };
 }
 

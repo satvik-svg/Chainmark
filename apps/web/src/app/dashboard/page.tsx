@@ -402,6 +402,9 @@ export default function DashboardPage() {
       case "threats":
         navigateTo("threats", { nextSelling });
         break;
+      case "reviews":
+        navigateTo("communities", { nextSelling, dirTab: "reviews" });
+        break;
       case "announcements":
         navigateTo("communities", { nextSelling, dirTab: "subsidiaries" });
         break;
@@ -1082,7 +1085,7 @@ export default function DashboardPage() {
           {nav === "risks" && <RiskRegisterModule viewer={viewer} onNotify={notify} />}
           {nav === "network" && <SupplyChainMapModule viewer={viewer} onNotify={notify} />}
           {nav === "threats" && <EmergingThreatsModule supplier={supplier} viewer={viewer} isPlatformAdmin={!!session.user?.is_platform_admin} activityTick={activityTick} onNotify={notify} />}
-          {nav === "communities" && <Communities role={org.role} supplier={supplier} targetTab={dirTargetTab} onOrgsChanged={() => loadCore(true)} onNotify={notify} />}
+          {nav === "communities" && <Communities role={org.role} supplier={supplier} activityTick={activityTick} targetTab={dirTargetTab} onChanged={() => loadCore(true)} onNotify={notify} />}
           {nav === "insights" && <InsightsAuditModule onNotify={notify} />}
           {nav === "settings" && <SettingsModule viewer={viewer} onNotify={notify} />}
         </main>

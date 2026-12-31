@@ -4,41 +4,44 @@ import { useEffect, useRef, useState } from "react";
 import { Building2, ClipboardCheck, Users } from "lucide-react";
 import { PageHeader, SectionTabs } from "@/components/ui/Controls";
 import { type Group, IndustryGroups } from "./IndustryGroups";
-import { type Grant, needsAnswer, ReviewRequests } from "./ReviewRequests";
 import { Section, useLoad } from "./shared";
+import { needsAnswer, type ReviewSharing, SharedReviews } from "./SharedReviews";
 import { type CompanyGroup, Subsidiaries } from "./Subsidiaries";
 
-type SectionKey = "groups" | "requests" | "subsidiaries";
+type SectionKey = "groups" | "reviews" | "subsidiaries";
 
 export function Communities({
   role,
   supplier,
+  activityTick,
   targetTab,
-  onOrgsChanged,
+  onChanged,
   onNotify,
 }: {
   role: string;
   supplier: boolean;
+  activityTick: number;
   targetTab?: { tab: string; nonce: number } | null;
-  onOrgsChanged: () => void;
+  /** The menu, its counts or the list of organisations are out of date. */
+  onChanged: () => void;
   onNotify: (message: string) => void;
 }) {
   const viewer = role === "viewer";
   const [section, setSection] = useState<SectionKey>("groups");
   const tabs = useRef<HTMLDivElement>(null);
   const groups = useLoad<{ communities: Group[] }>("/api/v1/communities");
-  const requests = useLoad<{ grants: Grant[] }>("/api/v1/review-sharing/grants");
-  const company = useLoad<CompanyGroup>("/api/v1/federated/overview");
+  const reviews = useLoad<ReviewSharing>("/api/v1/review-sharing/grants", activityTick);
+  const company = useLoad<CompanyGroup>("/api/v1/federated/overview", activityTick);
 
   useEffect(() => {
-    if (targetTab?.tab === "subsidiaries") setSection("subsidiaries");
+    if (targetTab?.tab === "reviews" || targetTab?.tab === "subsidiaries") setSection(targetTab.tab);
   }, [targetTab?.nonce]);
 
-  const grants = requests.data?.grants || [];
+  const grants = reviews.data?.grants || [];
   const items = [
     { key: "groups" as const, label: "Industry groups", about: "Warnings from companies like yours", icon: Users },
-    // Reviews are written by buyers, so a vendor has none to share.
-    ...(supplier && !grants.length ? [] : [{ key: "requests" as const, label: "Review requests", about: "Who asked for your vendor reviews", icon: ClipboardCheck, count: grants.filter(needsAnswer).length }]),
+    // Buyers review vendors, so a vendor has none to share or to ask for.
+    ...(supplier && !grants.length ? [] : [{ key: "reviews" as const, label: "Shared reviews", about: "How others rated your vendors", icon: ClipboardCheck, count: grants.filter(needsAnswer).length }]),
     { key: "subsidiaries" as const, label: "Subsidiaries", about: "Companies your company owns", icon: Building2 },
   ];
 
@@ -56,12 +59,24 @@ export function Communities({
       <div hidden={section !== "groups"}>
         <Section from={groups}>{(d) => <IndustryGroups groups={d.communities} viewer={viewer} reload={groups.reload} onNotify={onNotify} />}</Section>
       </div>
-      <div hidden={section !== "requests"}>
-        <Section from={requests}>{(d) => <ReviewRequests grants={d.grants} viewer={viewer} reload={requests.reload} onNotify={onNotify} />}</Section>
+      <div hidden={section !== "reviews"}>
+        <Section from={reviews}>
+          {(d) => (
+            <SharedReviews
+              data={d}
+              viewer={viewer}
+              inGroup={!groups.data || groups.data.communities.some((g) => g.is_member)}
+              reload={reviews.reload}
+              onChanged={onChanged}
+              onChooseGroup={() => show("groups")}
+              onNotify={onNotify}
+            />
+          )}
+        </Section>
       </div>
       <div hidden={section !== "subsidiaries"}>
         <Section from={company}>
-          {(d) => <Subsidiaries group={d} admin={role === "owner" || role === "admin"} reload={company.reload} onOrgsChanged={onOrgsChanged} onNotify={onNotify} />}
+          {(d) => <Subsidiaries group={d} admin={role === "owner" || role === "admin"} reload={company.reload} onOrgsChanged={onChanged} onNotify={onNotify} />}
         </Section>
       </div>
     </div>
