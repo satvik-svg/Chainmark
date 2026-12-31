@@ -80,8 +80,9 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
   const [saveError, setSaveError] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
 
-  // Vendor-owned evidence documents (shared read-only with all approved clients)
+  // Vendor-owned evidence documents & manual control links (shared read-only with all approved clients)
   const [vendorDocs, setVendorDocs] = useState<any[]>([]);
+  const [evidenceLinks, setEvidenceLinks] = useState<any[]>([]);
   const [docsLoading, setDocsLoading] = useState(true);
   const [docsOpen, setDocsOpen] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
@@ -90,12 +91,27 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  async function reloadDocsAndLinks() {
+    const [dRes, lRes] = await Promise.all([
+      apiFetch("/api/v1/documents"),
+      apiFetch("/api/v1/evidence-links").catch(() => ({ links: [] })),
+    ]);
+    setVendorDocs(dRes.documents || []);
+    setEvidenceLinks(lRes.links || []);
+  }
+
   useEffect(() => {
     let active = true;
     setDocsLoading(true);
-    apiFetch("/api/v1/documents")
-      .then((res) => {
-        if (active) setVendorDocs(res.documents || []);
+    Promise.all([
+      apiFetch("/api/v1/documents"),
+      apiFetch("/api/v1/evidence-links").catch(() => ({ links: [] })),
+    ])
+      .then(([dRes, lRes]) => {
+        if (active) {
+          setVendorDocs(dRes.documents || []);
+          setEvidenceLinks(lRes.links || []);
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -660,6 +676,76 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
                               )}
                             </div>
                             <p className="mt-1 pl-4 text-[13px] leading-[1.55] text-[#39475C]">{c.question_text}</p>
+                            {(() => {
+                              const ctrlLinks = evidenceLinks.filter((l) => l.control_id === c.id);
+                              if (ctrlLinks.length === 0 && (readOnly || vendorDocs.length === 0)) return null;
+                              return (
+                                <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-4">
+                                  {ctrlLinks.map((l) => (
+                                    <span
+                                      key={l.id}
+                                      className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#172235]/12 bg-[#FFFFFF] px-2.5 py-1 text-[11.5px] text-[#172235]"
+                                    >
+                                      <FileText className="h-3 w-3 shrink-0 text-[#2456A2]" strokeWidth={1.7} />
+                                      <a
+                                        href={`/api/v1/documents/${l.document_id}/download`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="max-w-[180px] truncate font-medium hover:text-[#2456A2] hover:underline"
+                                      >
+                                        {l.file_name}
+                                      </a>
+                                      {!readOnly && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Unlink ${l.file_name}`}
+                                          onClick={async () => {
+                                            try {
+                                              await apiFetch(`/api/v1/evidence-links/${l.id}`, { method: "DELETE" });
+                                              onNotify("Evidence unlinked");
+                                              await reloadDocsAndLinks();
+                                            } catch (err: any) {
+                                              onNotify(err?.message || "Could not unlink evidence");
+                                            }
+                                          }}
+                                          className="flat ml-0.5 text-[#546174] hover:text-[#B32837]"
+                                        >
+                                          <X className="h-3 w-3" />
+                                        </button>
+                                      )}
+                                    </span>
+                                  ))}
+                                  {!readOnly && vendorDocs.length > 0 && (
+                                    <select
+                                      aria-label={`Attach evidence document to ${c.code}`}
+                                      value=""
+                                      onChange={async (e) => {
+                                        const docId = e.target.value;
+                                        if (!docId) return;
+                                        try {
+                                          await apiFetch("/api/v1/evidence-links", {
+                                            method: "POST",
+                                            body: JSON.stringify({ document_id: docId, control_id: c.id }),
+                                          });
+                                          onNotify(`Attached evidence to ${c.code}`);
+                                          await reloadDocsAndLinks();
+                                        } catch (err: any) {
+                                          onNotify(err?.message || "Could not attach evidence");
+                                        }
+                                      }}
+                                      className="h-7 rounded-[7px] border border-dashed border-[#172235]/20 bg-transparent px-2 text-[11.5px] text-[#39475C] hover:border-[#2456A2]"
+                                    >
+                                      <option value="">+ Attach doc</option>
+                                      {vendorDocs
+                                        .filter((d) => d.malware_scan_status === "clean")
+                                        .map((d) => (
+                                          <option key={d.id} value={d.id}>{d.file_name}</option>
+                                        ))}
+                                    </select>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2.5 pl-4 sm:pl-0">

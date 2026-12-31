@@ -11,6 +11,15 @@ import (
 	"chainmark/backend/internal/scanner"
 )
 
+type LinkedDocument struct {
+	LinkID      string  `json:"link_id"`
+	DocumentID  string  `json:"document_id"`
+	FileName    string  `json:"file_name"`
+	DocCategory string  `json:"doc_category"`
+	ExpiresAt   *string `json:"expires_at,omitempty"`
+	Scope       string  `json:"scope"` // "vendor" or "client"
+}
+
 type ControlEvaluation struct {
 	ControlID                string         `json:"control_id"`
 	DomainCode               string         `json:"domain_code"`
@@ -35,8 +44,9 @@ type ControlEvaluation struct {
 	EvidenceVerificationNote string         `json:"evidence_verification_notes"`
 	ContradictionDetected    bool           `json:"contradiction_detected"`
 	ContradictionDetail      string         `json:"contradiction_detail,omitempty"`
-	FrameworkMappings        []string       `json:"framework_mappings"`
-	Reason                   string         `json:"reason"`
+	FrameworkMappings        []string         `json:"framework_mappings"`
+	LinkedDocuments          []LinkedDocument `json:"linked_documents"`
+	Reason                   string           `json:"reason"`
 	AnalystOverride          string         `json:"analyst_override"`
 }
 
@@ -225,6 +235,34 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 		return nil, err
 	}
 
+	// Load manually linked evidence documents (client connection links + vendor-owned links if network_connected)
+	linkedByControl := map[string][]LinkedDocument{}
+	if lRows, lErr := pool.Query(ctx, `
+		SELECT cel.id, cel.control_id, cel.document_id, d.file_name, d.doc_category, d.expires_at,
+		       CASE WHEN cel.connection_id IS NULL THEN 'vendor' ELSE 'client' END AS scope
+		FROM control_evidence_links cel
+		JOIN documents d ON d.id = cel.document_id
+		WHERE d.malware_scan_status = 'clean'
+		  AND (cel.connection_id = $1 OR ($3 AND cel.connection_id IS NULL AND cel.owner_org_id = $2))
+		ORDER BY cel.created_at DESC
+	`, connectionID, supplierOrgID, connected); lErr == nil {
+		defer lRows.Close()
+		for lRows.Next() {
+			var linkID, ctrlID, docID, fileName, cat, scope string
+			var exp *time.Time
+			if lRows.Scan(&linkID, &ctrlID, &docID, &fileName, &cat, &exp, &scope) == nil {
+				ld := LinkedDocument{
+					LinkID: linkID, DocumentID: docID, FileName: fileName, DocCategory: cat, Scope: scope,
+				}
+				if exp != nil {
+					s := exp.Format("2006-01-02")
+					ld.ExpiresAt = &s
+				}
+				linkedByControl[ctrlID] = append(linkedByControl[ctrlID], ld)
+			}
+		}
+	}
+
 	// Load all active framework controls
 	cRows, err := pool.Query(ctx, `
 		SELECT c.id, d.code, d.name, c.code, c.title, c.question_text, c.control_type,
@@ -303,9 +341,13 @@ func EvaluateConnection(ctx context.Context, pool *pgxpool.Pool, connectionID st
 			Required:           required,
 			Severity:           severity,
 			FrameworkMappings:  mappings,
+			LinkedDocuments:    linkedByControl[cid],
 			AICitations:        []any{},
 			Value:              map[string]any{},
 			AnalystOverride:    "none",
+		}
+		if ev.LinkedDocuments == nil {
+			ev.LinkedDocuments = []LinkedDocument{}
 		}
 
 		// 1. Check Smart Scoping

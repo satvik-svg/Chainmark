@@ -141,11 +141,24 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Create default strict policy and risk matrix config for new org
-	_, _ = tx.Exec(ctx, `
+	// Create default baseline policy with active framework rules and risk matrix config for new org
+	var defPolicyID string
+	_ = tx.QueryRow(ctx, `
 		INSERT INTO policies (client_org_id, name, description, is_default)
 		VALUES ($1, 'Standard Enterprise Policy', 'Default baseline requiring all core controls.', TRUE)
-	`, orgID)
+		RETURNING id
+	`, orgID).Scan(&defPolicyID)
+	if defPolicyID != "" {
+		_, _ = tx.Exec(ctx, `
+			INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
+			SELECT $1, c.id, TRUE, c.default_threshold_json, 'high'
+			FROM controls c
+			JOIN control_domains d ON d.id = c.domain_id
+			JOIN framework_versions fv ON fv.id = d.framework_version_id
+			WHERE fv.is_active = TRUE
+			ON CONFLICT (policy_id, control_id) DO NOTHING
+		`, defPolicyID)
+	}
 	_, _ = tx.Exec(ctx, `INSERT INTO risk_matrix_configs (org_id) VALUES ($1) ON CONFLICT DO NOTHING`, orgID)
 
 	// Automatically register primary domain as an active external asset for scanning
@@ -206,12 +219,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	dummyHash := s.dummyPasswordHash()
 
 	var userID, pwHash, fullName string
-	var mfaEnabled, emailVerified bool
+	var mfaEnabled, emailVerified, dbPlatformAdmin bool
 	var totpEnc *string
 	err := s.pool.QueryRow(r.Context(), `
-		SELECT id, password_hash, full_name, mfa_enabled, totp_secret_enc, email_verified_at IS NOT NULL
+		SELECT id, password_hash, full_name, mfa_enabled, totp_secret_enc, email_verified_at IS NOT NULL, is_platform_admin
 		FROM users WHERE email = $1
-	`, req.Email).Scan(&userID, &pwHash, &fullName, &mfaEnabled, &totpEnc, &emailVerified)
+	`, req.Email).Scan(&userID, &pwHash, &fullName, &mfaEnabled, &totpEnc, &emailVerified, &dbPlatformAdmin)
 	if err != nil {
 		// Spend the same hashing time as a real check so response timing does
 		// not reveal which emails have accounts.
@@ -257,8 +270,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setSessionCookie(w, r, rawToken, expires)
+	isAdmin := dbPlatformAdmin || s.cfg.IsPlatformAdmin(req.Email)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":          map[string]any{"id": userID, "email": req.Email, "full_name": fullName, "mfa_enabled": mfaEnabled, "email_verified": emailVerified},
+		"user": map[string]any{
+			"id":                userID,
+			"email":             req.Email,
+			"full_name":         fullName,
+			"mfa_enabled":       mfaEnabled,
+			"email_verified":    emailVerified,
+			"is_platform_admin": isAdmin,
+		},
 		"mfa_required":  false,
 		"active_org_id": activeOrgID,
 	})

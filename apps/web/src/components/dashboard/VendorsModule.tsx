@@ -393,7 +393,7 @@ export function VendorsModule({
                 </div>
                 <div className="mt-0.5 truncate font-mono text-[12px] text-[#546174]">{c.domain || "No domain set"}</div>
               </div>
-              {canOpen && <span className="shrink-0 text-[12px] font-medium text-[#2456A2]">→</span>}
+              {canOpen && <span className="shrink-0 text-[12px] font-medium text-[#2456A2]">Open</span>}
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px]">
               <StatusIndicator status={c.mode} />
@@ -477,7 +477,6 @@ export function VendorsModule({
                 <td className="px-5 py-3.5">
                   <div className="flex items-center gap-2 font-medium text-[#172235] group-hover:text-[#2456A2]">
                     <span>{side === "client" ? c.supplier_name : c.client_name}{c.product_name && " · " + c.product_name}</span>
-                    {canOpen && <span className="text-[12px] opacity-0 transition-opacity group-hover:opacity-100">→</span>}
                   </div>
                   <div className="mt-0.5 font-mono text-[12px] text-[#546174]">{c.domain || "No domain set"}</div>
                 </td>
@@ -638,7 +637,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
         method: "POST",
         body: JSON.stringify({ ...docForm, connection_id: connectionId }),
       });
-      onNotify(`Document ${res.malware_scan_status} · ${res.chunks_indexed} chunks indexed`);
+      onNotify(`Document ${res.malware_scan_status} · ${res.chunks_indexed} ${res.chunks_indexed === 1 ? "chunk" : "chunks"} indexed`);
       setDocForm({ ...docForm, content_text: "" });
       await refreshAll();
     } catch (err: any) {
@@ -657,7 +656,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       fd.append("doc_category", docForm.doc_category);
       if (docForm.expires_at) fd.append("expires_at", docForm.expires_at);
       const res = await apiFetch("/api/v1/documents/upload", { method: "POST", body: fd });
-      onNotify(`File ${res.malware_scan_status} · ${res.chunks_indexed} chunks indexed`);
+      onNotify(`File ${res.malware_scan_status} · ${res.chunks_indexed} ${res.chunks_indexed === 1 ? "chunk" : "chunks"} indexed`);
       await refreshAll();
     } catch (err: any) {
       onNotify(err.message);
@@ -1258,6 +1257,76 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                                       </div>
                                     )}
 
+                                    {((c.linked_documents && c.linked_documents.length > 0) || (!viewer && perspective === "client" && docs.length > 0)) && (
+                                      <div className="flex flex-wrap items-center gap-1.5 pl-4 pt-1">
+                                        {(c.linked_documents || []).map((ld: any) => (
+                                          <span
+                                            key={ld.link_id}
+                                            className="inline-flex items-center gap-1.5 rounded-[7px] border border-[#172235]/12 bg-[#FFFFFF] px-2.5 py-1 text-[11.5px] text-[#172235]"
+                                          >
+                                            <FileText className="h-3 w-3 shrink-0 text-[#2456A2]" strokeWidth={1.7} />
+                                            <a
+                                              href={`/api/v1/documents/${ld.document_id}/download`}
+                                              target="_blank"
+                                              rel="noreferrer"
+                                              className="max-w-[180px] truncate font-medium hover:text-[#2456A2] hover:underline"
+                                            >
+                                              {ld.file_name}
+                                            </a>
+                                            {ld.scope === "vendor" && (
+                                              <span className="rounded bg-[#15604D]/10 px-1 text-[10px] text-[#15604D]">Vendor</span>
+                                            )}
+                                            {!viewer && perspective === "client" && ld.scope === "client" && (
+                                              <button
+                                                type="button"
+                                                aria-label={`Unlink ${ld.file_name}`}
+                                                onClick={async () => {
+                                                  try {
+                                                    await apiFetch(`/api/v1/evidence-links/${ld.link_id}`, { method: "DELETE" });
+                                                    onNotify("Evidence unlinked");
+                                                    await refreshAll();
+                                                  } catch (err: any) {
+                                                    onNotify(err?.message || "Could not unlink evidence");
+                                                  }
+                                                }}
+                                                className="flat ml-0.5 text-[#546174] hover:text-[#B32837]"
+                                              >
+                                                <X className="h-3 w-3" />
+                                              </button>
+                                            )}
+                                          </span>
+                                        ))}
+                                        {!viewer && perspective === "client" && docs.length > 0 && (
+                                          <select
+                                            aria-label={`Link evidence document to ${c.code}`}
+                                            value=""
+                                            onChange={async (e) => {
+                                              const docId = e.target.value;
+                                              if (!docId) return;
+                                              try {
+                                                await apiFetch("/api/v1/evidence-links", {
+                                                  method: "POST",
+                                                  body: JSON.stringify({ document_id: docId, control_id: c.control_id, connection_id: connectionId }),
+                                                });
+                                                onNotify(`Linked evidence to ${c.code}`);
+                                                await refreshAll();
+                                              } catch (err: any) {
+                                                onNotify(err?.message || "Could not link evidence");
+                                              }
+                                            }}
+                                            className="h-7 rounded-[7px] border border-dashed border-[#172235]/20 bg-transparent px-2 text-[11.5px] text-[#39475C] hover:border-[#2456A2]"
+                                          >
+                                            <option value="">+ Link doc</option>
+                                            {docs
+                                              .filter((d) => d.malware_scan_status === "clean")
+                                              .map((d) => (
+                                                <option key={d.id} value={d.id}>{d.file_name}</option>
+                                              ))}
+                                          </select>
+                                        )}
+                                      </div>
+                                    )}
+
                                     {hasCitations && (
                                       <div className="pl-4 pt-1">
                                         <button
@@ -1400,7 +1469,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[15px] font-medium text-[#172235]">AI mapping & review agent</span>
                 <span className="font-mono text-[12px] text-[#546174]">
-                  Status: {!aiEnabled ? "disabled" : aiRun?.status || "ready"}
+                  Status: {!aiEnabled ? "Disabled" : !aiRun?.status || aiRun.status === "no_answer_set" ? "Ready" : formatLabel(aiRun.status)}
                 </span>
               </div>
               {!aiEnabled ? (
@@ -1481,7 +1550,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                     <div>
                       <div className="font-medium text-[#172235]">{d.file_name}</div>
                       <div className="mt-0.5 font-mono text-[12px] text-[#546174]">
-                        {d.chunk_count} chunks · Expires {d.expires_at || "None"}
+                        {d.chunk_count} {d.chunk_count === 1 ? "chunk" : "chunks"} · {d.expires_at ? `Expires ${d.expires_at}` : "No expiry"}
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
@@ -1629,7 +1698,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                     </div>
                     {r.description && <p className="text-[#39475C]">{r.description}</p>}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <span className="font-mono text-[12px] text-[#546174]">Due {r.due_date || "None"}{r.jira_issue_key ? ` · ${r.jira_issue_key}` : ""}</span>
+                      <span className="font-mono text-[12px] text-[#546174]">{r.due_date ? `Due ${r.due_date}` : "No due date"}{r.jira_issue_key ? ` · ${r.jira_issue_key}` : ""}</span>
                       <div className="flex gap-2">
                         {viewer?null:perspective === "supplier" ? (
                           <>

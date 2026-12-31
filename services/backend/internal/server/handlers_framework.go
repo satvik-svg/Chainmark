@@ -356,11 +356,13 @@ func (s *Server) handleSaveControlAnswers(w http.ResponseWriter, r *http.Request
 			INSERT INTO control_answers (answer_set_id, control_id, value_json, expiry_date, performed_date, notes, updated_by, updated_at)
 			VALUES ($1, $2, $3::jsonb, $4, $5, $6, NULLIF($7, '')::uuid, NOW())
 			ON CONFLICT (answer_set_id, control_id)
-			DO UPDATE SET value_json = EXCLUDED.value_json, expiry_date = EXCLUDED.expiry_date,
-			              performed_date = EXCLUDED.performed_date, notes = EXCLUDED.notes,
+			DO UPDATE SET value_json = EXCLUDED.value_json,
+			              expiry_date = COALESCE(EXCLUDED.expiry_date, control_answers.expiry_date),
+			              performed_date = COALESCE(EXCLUDED.performed_date, control_answers.performed_date),
+			              notes = EXCLUDED.notes,
 			              evidence_verification_status='unverified', ai_generated = FALSE, updated_by = EXCLUDED.updated_by, updated_at = NOW(), evidence_verification_notes='', ai_citations_json='[]', ai_confidence=NULL
  WHERE (control_answers.value_json,control_answers.expiry_date,control_answers.performed_date,control_answers.notes)
- IS DISTINCT FROM (EXCLUDED.value_json,EXCLUDED.expiry_date,EXCLUDED.performed_date,EXCLUDED.notes)
+ IS DISTINCT FROM (EXCLUDED.value_json,COALESCE(EXCLUDED.expiry_date, control_answers.expiry_date),COALESCE(EXCLUDED.performed_date, control_answers.performed_date),EXCLUDED.notes)
   `, asID, a.ControlID, string(valBytes), exp, perf, a.Notes, ac.UserID)
 		if err != nil {
 			writeServerError(w, err, "Unable to save answers. No changes were committed.")

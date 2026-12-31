@@ -130,7 +130,23 @@ func (s *Server) handleCreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = s.pool.Exec(r.Context(), `INSERT INTO org_memberships (org_id, user_id, role) VALUES ($1, $2, 'owner')`, orgID, ac.UserID)
-	_, _ = s.pool.Exec(r.Context(), `INSERT INTO policies (client_org_id, name, description, is_default) VALUES ($1, 'Standard Enterprise Policy', 'Default baseline policy', TRUE)`, orgID)
+	var defPolicyID string
+	_ = s.pool.QueryRow(r.Context(), `
+		INSERT INTO policies (client_org_id, name, description, is_default)
+		VALUES ($1, 'Standard Enterprise Policy', 'Default baseline requiring all core controls.', TRUE)
+		RETURNING id
+	`, orgID).Scan(&defPolicyID)
+	if defPolicyID != "" {
+		_, _ = s.pool.Exec(r.Context(), `
+			INSERT INTO policy_rules (policy_id, control_id, is_required, threshold_json, severity)
+			SELECT $1, c.id, TRUE, c.default_threshold_json, 'high'
+			FROM controls c
+			JOIN control_domains d ON d.id = c.domain_id
+			JOIN framework_versions fv ON fv.id = d.framework_version_id
+			WHERE fv.is_active = TRUE
+			ON CONFLICT (policy_id, control_id) DO NOTHING
+		`, defPolicyID)
+	}
 	_, _ = s.pool.Exec(r.Context(), `INSERT INTO risk_matrix_configs (org_id) VALUES ($1) ON CONFLICT DO NOTHING`, orgID)
 	if ac.ActiveOrgID == "" && ac.SessionID != "" {
 		_, _ = s.pool.Exec(r.Context(), `UPDATE sessions SET active_org_id = $1 WHERE id = $2`, orgID, ac.SessionID)

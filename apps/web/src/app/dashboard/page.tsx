@@ -297,15 +297,12 @@ export default function DashboardPage() {
       // organisation, so nothing here depends on an earlier answer.
       const sessionRequest = apiFetch("/api/v1/auth/session");
       const orgsRequest = panel("auth/available-orgs", "your organisations");
-      const panelsRequest = Promise.all([
-        panel("reporting/executive", "your numbers"),
-        panel("action-centre", "your to-do list"),
-        panel("connections", "your vendors"),
-      ]);
-      // If the session fails first, the others have no reader left.
-      orgsRequest.catch(() => {});
-      panelsRequest.catch(() => {});
       const sRes = await sessionRequest;
+      if (sRes?.user?.is_platform_admin && !sRes?.active_org?.id) {
+        orgsRequest.catch(() => {});
+        router.replace("/admin");
+        return;
+      }
       const oRes = await orgsRequest;
       setSession(sRes);
       setOrgs(oRes?.organisations || (sRes?.active_org?.id ? [sRes.active_org] : []));
@@ -334,7 +331,11 @@ export default function DashboardPage() {
         setConnections(null);
         return;
       }
-      const [rRes, aRes, cRes] = await panelsRequest;
+      const [rRes, aRes, cRes] = await Promise.all([
+        panel("reporting/executive", "your numbers"),
+        panel("action-centre", "your to-do list"),
+        panel("connections", "your vendors"),
+      ]);
       setReporting(rRes);
       setActionCentre(aRes);
       setConnections(cRes ? cRes.connections || [] : null);
@@ -350,6 +351,27 @@ export default function DashboardPage() {
   useEffect(() => {
     loadCore();
   }, [nav]);
+
+  // Keep Client Home executive metrics (including live average compliance score) fresh while Home is open
+  useEffect(() => {
+    if (!session?.active_org?.id || nav !== "overview" || selling) return;
+    let alive = true;
+    const refreshHome = () => {
+      if (document.hidden) return;
+      apiFetch("/api/v1/reporting/executive")
+        .then((r) => { if (alive && r) setReporting(r); })
+        .catch(() => {});
+    };
+    const timer = window.setInterval(refreshHome, 15000);
+    window.addEventListener("focus", refreshHome);
+    document.addEventListener("visibilitychange", refreshHome);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshHome);
+      document.removeEventListener("visibilitychange", refreshHome);
+    };
+  }, [session?.active_org?.id, nav, selling]);
 
   const ready = Boolean(session);
   useEffect(() => {
