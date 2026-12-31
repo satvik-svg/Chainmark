@@ -117,13 +117,13 @@ export function MessageForm({
 
 export type Message = { id: string; title: string; body: string; created_at: string };
 
-/** Newest first, as the server sends them. */
-export function Messages({ items }: { items: (Message & { from?: string })[] }) {
+/** Newest first, as the server sends them. `heading` is the level that fits the page around it. */
+export function Messages({ items, heading: Title = "h3" }: { items: (Message & { from?: string })[]; heading?: "h3" | "h5" }) {
   return (
     <ul>
       {items.map((m) => (
         <li key={m.id} className="border-t border-[#172235]/8 py-4 [overflow-wrap:anywhere] first:border-t-0 first:pt-0 last:pb-0">
-          <h3 className="text-[15px] font-medium leading-[1.4] tracking-normal! text-[#172235]">{m.title}</h3>
+          <Title className="text-[15px] font-medium leading-[1.4] tracking-normal! text-[#172235]">{m.title}</Title>
           <p className="mt-0.5 text-[13px] text-[#546174]">
             {m.from && `${m.from} · `}
             <time dateTime={m.created_at}>{dayLabel(m.created_at)}</time>

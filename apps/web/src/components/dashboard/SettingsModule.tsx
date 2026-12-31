@@ -24,6 +24,7 @@ import { apiFetch, formatLabel } from "@/lib/api";
 import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, CopyValue, Field, INPUT_CLS, LoadError, PageHeader } from "@/components/ui/Controls";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { SettingsSkeleton } from "@/components/ui/Skeleton";
+import { type Draft, type Message, MessageForm, Messages, NEW_DRAFT } from "./communities/shared";
 
 const SOURCES = {
   session: "/api/v1/auth/session",
@@ -84,8 +85,12 @@ function useAction() {
   return { busy, error, run };
 }
 
-export function SettingsModule({ viewer = false, onNotify, onOrgsChanged }: {
+export function SettingsModule({ viewer = false, activityTick = 0, target, onNotify, onOrgsChanged }: {
   viewer?: boolean;
+  /** Goes up when something new happened in the workspace. */
+  activityTick?: number;
+  /** A row to open, for example from a notification. */
+  target?: { tab: string; nonce: number } | null;
   onNotify: (m: string) => void;
   /** The list of organisations in the sidebar is out of date. */
   onOrgsChanged: () => void;
@@ -101,6 +106,23 @@ export function SettingsModule({ viewer = false, onNotify, onOrgsChanged }: {
     setData((prev) => ({ ...(prev as Data), ...Object.fromEntries(sources.map((s, i) => [s, results[i]])) }));
   };
   useEffect(() => { reload(...(Object.keys(SOURCES) as Source[])); }, []);
+
+  useEffect(() => {
+    if (!activityTick) return;
+    // A notice from the parent company may have arrived. If this quiet check
+    // fails, what is already on screen stays.
+    apiFetch(SOURCES.federated)
+      .then((federated) => setData((prev) => (prev ? { ...prev, federated } : prev)))
+      .catch(() => {});
+  }, [activityTick]);
+
+  const ready = !!data;
+  useEffect(() => {
+    if (!target) return;
+    setOpenId(target.tab);
+    setVisited((prev) => (prev.includes(target.tab) ? prev : [...prev, target.tab]));
+    if (ready) requestAnimationFrame(() => document.getElementById(`setting-row-${target.tab}`)?.scrollIntoView({ block: "start" }));
+  }, [target?.nonce, ready]);
 
   if (!data) return <SettingsSkeleton />;
 
@@ -121,6 +143,8 @@ export function SettingsModule({ viewer = false, onNotify, onOrgsChanged }: {
   const mergesForMe = merges.filter((m) => m.can_approve);
   const mergesPending = merges.filter((m) => m.status === "pending");
   const mfaOn = !!data.session?.user?.mfa_enabled;
+  const subsidiaryCount = (data.federated?.sub_entities || []).length;
+  const receivedNotices = (data.federated?.received || []).length;
 
   const when = (source: Source, status: Status): Status => (data[source] === null ? FAILED : status);
   const counted = (n: number, one: string, many?: string): Status => ({ label: n ? countLabel(n, one, many) : "None", tone: n ? "on" : "off" });
@@ -176,8 +200,10 @@ export function SettingsModule({ viewer = false, onNotify, onOrgsChanged }: {
           <TeamPanel users={users} inviteLinks={data.inviteLinks?.invite_links || []} myId={data.session?.user?.id} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
         )}
         {row(
-          "subsidiaries", GitMerge, "Subsidiaries", "Link branch or child companies under your organisation",
-          when("federated", counted((data.federated?.sub_entities || []).length, "subsidiary", "subsidiaries")),
+          "subsidiaries", GitMerge, "Subsidiaries & notices", "Companies in your group, and notices between them",
+          when("federated", subsidiaryCount || !receivedNotices
+            ? counted(subsidiaryCount, "subsidiary", "subsidiaries")
+            : { label: countLabel(receivedNotices, "notice for you", "notices for you"), tone: "on" }),
           <SubsidiariesPanel fed={data.federated} isAdmin={isAdmin} onNotify={onNotify} reload={reload} onOrgsChanged={onOrgsChanged} />,
         )}
         {row(
@@ -284,7 +310,7 @@ function Row({
   children: React.ReactNode;
 }) {
   return (
-    <div>
+    <div id={`setting-row-${id}`} className="scroll-mt-4">
       <h3 className="tracking-normal!">
         <button
           type="button"
@@ -308,6 +334,8 @@ function Row({
     </div>
   );
 }
+
+const PANEL_TITLE = "text-[14px] font-medium leading-5 tracking-normal! text-[#172235]";
 
 function AdminOnly({ show, children = "Only owners and admins can change this" }: { show: boolean; children?: React.ReactNode }) {
   return show ? <p className="text-[#546174]">{children}</p> : null;
@@ -531,11 +559,21 @@ function OrgProfilePanel({ org, isAdmin, onNotify, reload }: PanelProps & { org:
 
 function SubsidiariesPanel({ fed, isAdmin, onNotify, reload, onOrgsChanged }: PanelProps & { fed: any; isAdmin: boolean; onOrgsChanged: () => void }) {
   const [subForm, setSubForm] = useState({ name: "", domain: "" });
+  const [draft, setDraft] = useState<Draft>();
   const { busy, error, run } = useAction();
   const subs: any[] = fed?.sub_entities || [];
+  const sent: Message[] = fed?.communications || [];
+  const received: Message[] = fed?.received || [];
 
   return (
     <div className="space-y-4">
+      {received.length > 0 && (
+        <section className="border-b border-[#172235]/8 pb-5">
+          <h4 className={PANEL_TITLE}>From your parent company</h4>
+          <p className="mb-4 text-[#546174]">Security notices for your company</p>
+          <Messages items={received} heading="h5" />
+        </section>
+      )}
       <p className="text-[13px] text-[#546174]">
         Link regional branches or child companies to roll up vendor totals ({fed?.rolled_up_vendors || 0} vendors · {fed?.rolled_up_risks || 0} open risks).
       </p>
@@ -590,6 +628,41 @@ function SubsidiariesPanel({ fed, isAdmin, onNotify, reload, onOrgsChanged }: Pa
         </form>
       )}
       <ActionError message={error} />
+
+      {(subs.length > 0 || sent.length > 0) && (
+        <section className="border-t border-[#172235]/8 pt-5">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+            <div>
+              <h4 className={PANEL_TITLE}>Notices</h4>
+              <p className="text-[#546174]">Messages you send to all your subsidiaries at once</p>
+            </div>
+            {isAdmin && subs.length > 0 && !draft && (
+              <button type="button" onClick={() => setDraft(NEW_DRAFT)} className={BTN_SECONDARY}>Write a notice</button>
+            )}
+          </div>
+          {draft && (
+            <div className="mb-5 border-b border-[#172235]/8 pb-5">
+              <MessageForm
+                draft={draft}
+                onChange={setDraft}
+                example="Turn on two-step sign-in by Friday"
+                bodyLabel="What should they do?"
+                readers={`Everyone in ${subs.length === 1 ? subs[0].name : `your ${subs.length} subsidiaries`} gets a notification.`}
+                send="Send notice"
+                onCancel={() => setDraft(undefined)}
+                onSend={async () => {
+                  await apiFetch("/api/v1/federated/communications", { method: "POST", body: JSON.stringify(draft) });
+                  setDraft(undefined);
+                  onNotify(`Notice sent to ${countLabel(subs.length, "subsidiary", "subsidiaries")}`);
+                  await reload("federated");
+                }}
+              />
+            </div>
+          )}
+          {sent.length > 0 ? <Messages items={sent} heading="h5" /> : !draft && <p>No notices sent yet</p>}
+        </section>
+      )}
+      <AdminOnly show={!isAdmin}>Only owners and admins can add a subsidiary or send a notice</AdminOnly>
     </div>
   );
 }
