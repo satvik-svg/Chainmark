@@ -50,6 +50,8 @@ function formatAuditAction(action: string): string {
     "invite_link.accepted": "Accepted invite link",
     "invite_link.revoked": "Revoked invite link",
     "org.updated": "Updated organisation",
+    "federated.sub_entity_added": "Added subsidiary",
+    "federated.sub_entity_removed": "Removed subsidiary",
     "community.left": "Left an industry group",
     "integration.updated": "Updated integration",
     "integration.jira_inbound_synced": "Synced status from Jira",

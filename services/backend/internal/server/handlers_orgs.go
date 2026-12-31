@@ -1238,6 +1238,45 @@ func (s *Server) handleAddFederatedSubEntity(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusCreated, map[string]any{"child_org_id": childID})
 }
 
+// handleRemoveFederatedSubEntity unlinks a subsidiary from the active (parent)
+// organisation. The subsidiary keeps its people and data. Unlike linking, this
+// shows nobody anything new, so being an owner/admin of the parent is enough.
+func (s *Server) handleRemoveFederatedSubEntity(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	if !requireAdmin(w, ac, "manage federated sub-entities") {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !isValidUUID(id) {
+		writeError(w, http.StatusBadRequest, "invalid sub-entity id")
+		return
+	}
+	var removed bool
+	err := pgx.BeginFunc(r.Context(), s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(r.Context(), `DELETE FROM federated_sub_entities WHERE parent_org_id = $1 AND child_org_id = $2`, ac.ActiveOrgID, id)
+		if err != nil {
+			return err
+		}
+		removed = tag.RowsAffected() > 0
+		// Linking the first subsidiary turned a client into a parent.
+		_, err = tx.Exec(r.Context(), `
+			UPDATE organisations SET org_type = 'client'
+			WHERE id = $1 AND org_type = 'federated_parent'
+			  AND NOT EXISTS (SELECT 1 FROM federated_sub_entities WHERE parent_org_id = $1)
+		`, ac.ActiveOrgID)
+		return err
+	})
+	if err != nil {
+		writeServerError(w, err, "request failed; please try again")
+		return
+	}
+	// A colleague may have been first: the subsidiary is unlinked either way.
+	if removed {
+		s.auditLog(r, "federated.sub_entity_removed", "organisation", id, nil)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"removed": true})
+}
+
 func (s *Server) handleCreateFederatedComm(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	if !requireAdmin(w, ac, "send federated communications") {

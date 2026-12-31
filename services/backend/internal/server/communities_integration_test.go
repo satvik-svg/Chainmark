@@ -146,3 +146,93 @@ func TestLeavingACommunity(t *testing.T) {
 	call(http.MethodPost, "/join", env.buyerTok, http.StatusOK)
 	call(http.MethodGet, "/posts", env.buyerTok, http.StatusOK)
 }
+
+func TestRemovingASubsidiary(t *testing.T) {
+	env := setupTestEnv(t)
+	link := func(token string, body map[string]any) string {
+		t.Helper()
+		code, res := env.doJSON(http.MethodPost, "/api/v1/federated/sub-entities", token, body)
+		if code != http.StatusCreated {
+			t.Fatalf("link subsidiary: %d %v", code, res)
+		}
+		id := res["child_org_id"].(string)
+		t.Cleanup(func() { _, _ = env.pool.Exec(env.ctx, `DELETE FROM organisations WHERE id = $1`, id) })
+		return id
+	}
+	unlink := func(token, child string, want int) {
+		t.Helper()
+		if code, res := env.doJSON(http.MethodDelete, "/api/v1/federated/sub-entities/"+child, token, nil); code != want {
+			t.Fatalf("remove subsidiary: got %d %v, want %d", code, res, want)
+		}
+	}
+	linked := func() (n int) {
+		t.Helper()
+		_, res := env.doJSON(http.MethodGet, "/api/v1/federated/overview", env.buyerTok, nil)
+		return len(res["sub_entities"].([]any))
+	}
+	orgType := func(org string) (got string) {
+		t.Helper()
+		if err := env.pool.QueryRow(env.ctx, `SELECT org_type FROM organisations WHERE id = $1`, org).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	first := link(env.buyerTok, map[string]any{"name": "Branch one " + env.buyerOrg[:8]})
+	second := link(env.buyerTok, map[string]any{"name": "Branch two " + env.buyerOrg[:8]})
+	_, staffTok := env.addMember(first, "admin")
+	if _, err := env.pool.Exec(env.ctx, `INSERT INTO emerging_threats (title, description, created_by_org_id) VALUES ('Private to the group', '', $1)`, env.buyerOrg); err != nil {
+		t.Fatal(err)
+	}
+	seesThreat := func() bool {
+		t.Helper()
+		_, res := env.doJSON(http.MethodGet, "/api/v1/threats", staffTok, nil)
+		for _, raw := range res["threats"].([]any) {
+			if raw.(map[string]any)["title"] == "Private to the group" {
+				return true
+			}
+		}
+		return false
+	}
+	if !seesThreat() {
+		t.Fatal("a subsidiary must see the alerts of its parent")
+	}
+
+	// Only an owner or admin of the parent can remove one.
+	_, analystTok := env.addMember(env.buyerOrg, "analyst")
+	unlink(analystTok, first, http.StatusForbidden)
+	unlink(env.supTok, first, http.StatusOK)
+	unlink(staffTok, first, http.StatusOK)
+	if n := linked(); n != 2 {
+		t.Fatalf("others unlinked a subsidiary: %d left of 2", n)
+	}
+
+	unlink(env.buyerTok, first, http.StatusOK)
+	unlink(env.buyerTok, first, http.StatusOK)
+	if n := linked(); n != 1 {
+		t.Errorf("%d subsidiaries left, want 1", n)
+	}
+	if seesThreat() {
+		t.Error("a removed subsidiary still sees the alerts of its former parent")
+	}
+	if got := orgType(env.buyerOrg); got != "federated_parent" {
+		t.Errorf("org_type with one subsidiary left = %q", got)
+	}
+	unlink(env.buyerTok, second, http.StatusOK)
+	if got := orgType(env.buyerOrg); got != "client" {
+		t.Errorf("org_type without subsidiaries = %q, want client", got)
+	}
+
+	// The company is still there with its people, so it can be linked again.
+	if code, res := env.doJSON(http.MethodGet, "/api/v1/org", staffTok, nil); code != http.StatusOK || res["id"] != first {
+		t.Errorf("the removed company: %d %v", code, res)
+	}
+	if again := link(env.buyerTok, map[string]any{"child_org_id": first}); again != first || linked() != 1 {
+		t.Errorf("linking again gave %s, want %s", again, first)
+	}
+	var logged int
+	_ = env.pool.QueryRow(env.ctx, `SELECT count(*) FROM audit_logs WHERE org_id = $1 AND action = 'federated.sub_entity_removed'`, env.buyerOrg).Scan(&logged)
+	if logged != 2 {
+		t.Errorf("removing was logged %d times, want 2", logged)
+	}
+}

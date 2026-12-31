@@ -84,7 +84,12 @@ function useAction() {
   return { busy, error, run };
 }
 
-export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
+export function SettingsModule({ viewer = false, onNotify, onOrgsChanged }: {
+  viewer?: boolean;
+  onNotify: (m: string) => void;
+  /** The list of organisations in the sidebar is out of date. */
+  onOrgsChanged: () => void;
+}) {
   const [data, setData] = useState<Data | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   // A panel stays mounted after it was opened, so a half-filled form or a
@@ -173,7 +178,7 @@ export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean;
         {row(
           "subsidiaries", GitMerge, "Subsidiaries", "Link branch or child companies under your organisation",
           when("federated", counted((data.federated?.sub_entities || []).length, "subsidiary", "subsidiaries")),
-          <SubsidiariesPanel fed={data.federated} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+          <SubsidiariesPanel fed={data.federated} isAdmin={isAdmin} onNotify={onNotify} reload={reload} onOrgsChanged={onOrgsChanged} />,
         )}
         {row(
           "sso", LogIn, "Single sign-on", "Details of your company login, such as Okta or Entra ID",
@@ -312,14 +317,24 @@ function ActionError({ message }: { message: string }) {
   return message ? <p role="alert" className="text-[#B32837]">{message}</p> : null;
 }
 
-/** Asks once more before something that cannot be undone. */
-function ConfirmButton({ label, confirm, disabled, onConfirm }: { label: string; confirm: string; disabled?: boolean; onConfirm: () => void }) {
+/** Asks once more before something that cannot be undone, or whose effect is easy to misjudge. */
+function ConfirmButton({ label, name, confirm, note, disabled, onConfirm }: {
+  label: string;
+  /** What it acts on, for screen readers when the same label is on every row. */
+  name?: string;
+  confirm: string;
+  /** What will happen, shown while asking. */
+  note?: string;
+  disabled?: boolean;
+  onConfirm: () => void;
+}) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
-    return <button type="button" disabled={disabled} onClick={() => setAsking(true)} className={BTN_QUIET}>{label}</button>;
+    return <button type="button" aria-label={name && `${label} ${name}`} disabled={disabled} onClick={() => setAsking(true)} className={BTN_QUIET}>{label}</button>;
   }
   return (
-    <span className="flex flex-wrap items-center gap-1.5">
+    <span className={`flex flex-wrap items-center gap-1.5 ${note ? "basis-full" : ""}`}>
+      {note && <span className="mb-1 basis-full leading-[1.5] text-[#39475C]">{note}</span>}
       <button
         type="button"
         autoFocus
@@ -514,7 +529,7 @@ function OrgProfilePanel({ org, isAdmin, onNotify, reload }: PanelProps & { org:
   );
 }
 
-function SubsidiariesPanel({ fed, isAdmin, onNotify, reload }: PanelProps & { fed: any; isAdmin: boolean }) {
+function SubsidiariesPanel({ fed, isAdmin, onNotify, reload, onOrgsChanged }: PanelProps & { fed: any; isAdmin: boolean; onOrgsChanged: () => void }) {
   const [subForm, setSubForm] = useState({ name: "", domain: "" });
   const { busy, error, run } = useAction();
   const subs: any[] = fed?.sub_entities || [];
@@ -527,9 +542,26 @@ function SubsidiariesPanel({ fed, isAdmin, onNotify, reload }: PanelProps & { fe
       {subs.length > 0 && (
         <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
           {subs.map((se: any) => (
-            <li key={se.id} className="flex items-center justify-between py-2.5 text-[13px]">
-              <span className="font-medium text-[#172235]">{se.name}</span>
-              <span className="font-mono text-[12px] text-[#546174]">{se.vendor_count} vendors · {se.open_risks} risks</span>
+            <li key={se.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-[13px]">
+              <div className="min-w-0">
+                <div className="font-medium text-[#172235] [overflow-wrap:anywhere]">{se.name}</div>
+                <div className="text-[#546174]">{countLabel(se.vendor_count, "vendor")} · {countLabel(se.open_risks, "open risk")}</div>
+              </div>
+              {isAdmin && (
+                <ConfirmButton
+                  label="Remove"
+                  name={se.name}
+                  confirm="Remove subsidiary"
+                  note={`${se.name} keeps its people, vendors and risks. You stop seeing its totals here, and it stops seeing your private threat alerts.`}
+                  disabled={busy}
+                  onConfirm={() => run(async () => {
+                    await apiFetch(`/api/v1/federated/sub-entities/${se.id}`, { method: "DELETE" });
+                    onNotify(`${se.name} is no longer a subsidiary`);
+                    onOrgsChanged();
+                    await reload("federated");
+                  })}
+                />
+              )}
             </li>
           ))}
         </ul>
@@ -542,6 +574,7 @@ function SubsidiariesPanel({ fed, isAdmin, onNotify, reload }: PanelProps & { fe
               await apiFetch("/api/v1/federated/sub-entities", { method: "POST", body: JSON.stringify(subForm) });
               setSubForm({ name: "", domain: "" });
               onNotify("Subsidiary linked.");
+              onOrgsChanged();
               await reload("federated");
             });
           }}

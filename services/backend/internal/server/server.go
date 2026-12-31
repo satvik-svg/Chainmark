@@ -187,6 +187,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Post("/merge-requests/{id}/resolve", s.handleResolveMergeRequest)
 			r.Get("/federated/overview", s.handleFederatedOverview)
 			r.Post("/federated/sub-entities", s.handleAddFederatedSubEntity)
+			r.Delete("/federated/sub-entities/{id}", s.handleRemoveFederatedSubEntity)
 			r.Post("/federated/communications", s.handleCreateFederatedComm)
 
 			// Framework, Scoping, Products, Answers, Policies, Custom Questions
