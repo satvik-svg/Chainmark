@@ -766,7 +766,7 @@ export default function PlatformAdminPage() {
                         value={orgQuery}
                         onChange={(e) => setOrgQuery(e.target.value)}
                         placeholder="Search by name or domain"
-                        className={`w-64 pl-9 ${INPUT_CLS}`}
+                        className={`w-full pl-9 sm:w-64 ${INPUT_CLS}`}
                       />
                     </div>
                     <button type="submit" className={BTN_SECONDARY}>Search</button>

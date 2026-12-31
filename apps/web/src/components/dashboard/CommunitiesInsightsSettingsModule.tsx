@@ -197,8 +197,8 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
 
         <div className="space-y-4 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 print:hidden">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex items-center gap-1.5">
-              <div className="relative">
+            <div className="relative flex w-full items-center gap-1.5 sm:w-auto">
+              <div className="relative min-w-0 flex-1 sm:flex-none">
                 <input
                   value={controlCode}
                   onFocus={() => setControlMenuOpen(true)}
@@ -209,7 +209,7 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
                   }}
                   placeholder="Search control (e.g. D.1)"
                   aria-label="Search control code or name"
-                  className={`w-64 ${INPUT_CLS}`}
+                  className={`w-full sm:w-64 ${INPUT_CLS}`}
                 />
                 {controlMenuOpen && controls.length > 0 && (() => {
                   const q = controlCode.trim().toLowerCase();
@@ -220,7 +220,7 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
                   return (
                     <ul
                       role="listbox"
-                      className="absolute left-0 top-full z-30 mt-1 max-h-60 w-80 overflow-y-auto rounded-[10px] border border-[#172235]/12 bg-[#FFFFFF] py-1 shadow-[0_12px_32px_rgba(23,34,53,0.14)]"
+                      className="absolute left-0 top-full z-30 mt-1 max-h-60 w-[min(320px,calc(100vw-48px))] overflow-y-auto rounded-[10px] border border-[#172235]/12 bg-[#FFFFFF] py-1 shadow-[0_12px_32px_rgba(23,34,53,0.14)]"
                     >
                       {filtered.map((c) => (
                         <li key={c.id}>
@@ -295,8 +295,8 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           </div>
         </div>
 
-        <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
-          <table className="w-full text-left">
+        <div className="w-full overflow-x-auto rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
+          <table className="w-full min-w-[540px] text-left">
             <thead>
               <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
                 <th className="px-5 py-3 font-normal">Vendor</th>
@@ -369,8 +369,8 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           </div>
         </div>
 
-        <div className="overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
-          <table className="w-full text-left">
+        <div className="w-full overflow-x-auto rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8]">
+          <table className="w-full min-w-[540px] text-left">
             <thead>
               <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
                 <th className="px-5 py-3 font-normal">Time</th>

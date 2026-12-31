@@ -46,7 +46,7 @@ export default function PublicTrustProfilePage() {
       <main className="mx-auto max-w-4xl px-6 py-10 space-y-8">
         {loading && (
           <div className="space-y-4">
-            <Skeleton className="h-9 w-72" />
+            <Skeleton className="h-9 w-72 max-w-full" />
             <Skeleton className="h-24 w-full rounded-[14px]" />
             <div className="grid gap-4 sm:grid-cols-3">
               <Skeleton className="h-24 rounded-[12px]" />

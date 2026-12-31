@@ -375,7 +375,7 @@ export function SupplyChainMapModule({ supplier = false, viewer = false, onNotif
         </div>
       )}
 
-      <div className="relative h-[580px] w-full overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F4F6F9]">
+      <div className="relative h-[420px] w-full overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F4F6F9] sm:h-[580px]">
         {rfNodes.length <= 1 ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
             <div className="text-[15px] font-medium text-[#172235]">No dependencies mapped yet</div>

@@ -483,7 +483,7 @@ function ControlPicker({ controls, required, onChange }: { controls: Control[]; 
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        <SearchInput label="Search by name, code or standard" value={query} onChange={setQuery} className="min-w-[240px] flex-1" />
+        <SearchInput label="Search by name, code or standard" value={query} onChange={setQuery} className="w-full sm:min-w-[240px] sm:flex-1" />
         <Segmented<Shown>
           label="Show controls"
           value={shown}

@@ -998,7 +998,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                 onNotify("Policy updated.");
                 await refreshAll();
               }}
-              className={`min-w-[260px] ${INPUT_CLS}`}
+              className={`w-full sm:w-auto sm:min-w-[260px] ${INPUT_CLS}`}
             >
               {policies.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}{p.is_default ? " (Default)" : ""}</option>

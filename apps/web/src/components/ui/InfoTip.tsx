@@ -51,7 +51,7 @@ export function InfoTip({
       </span>
       <span
         role="tooltip"
-        className={`cm-infotip-pop pointer-events-none absolute bottom-[calc(100%+8px)] z-50 w-max max-w-[240px] rounded-[9px] px-3 py-2 text-left font-sans text-[12px] font-normal leading-[1.45] shadow-[0_10px_28px_rgba(11,16,27,0.28)] transition-all duration-150 ease-out ${posCls} ${
+        className={`cm-infotip-pop pointer-events-none absolute bottom-[calc(100%+8px)] z-50 w-max max-w-[min(240px,calc(100vw-32px))] rounded-[9px] px-3 py-2 text-left font-sans text-[12px] font-normal leading-[1.45] shadow-[0_10px_28px_rgba(11,16,27,0.28)] transition-all duration-150 ease-out ${posCls} ${
           open ? "translate-y-0 scale-100 opacity-100" : "translate-y-1 scale-[0.97] opacity-0"
         }`}
       >
