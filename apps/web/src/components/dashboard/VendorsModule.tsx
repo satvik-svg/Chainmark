@@ -48,8 +48,11 @@ export function VendorsModule({
   const [connections, setConnections] = useState<any[]>([]);
   const [policies, setPolicies] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(() => target?.connectionId || null);
-  const [addMode, setAddMode] = useState<null | "private" | "invite">(null);
+  const [addMode, setAddMode] = useState<null | "private" | "link" | "invite">(null);
   const [form, setForm] = useState(EMPTY_ADD_FORM);
+  const [vendorInviteUrl, setVendorInviteUrl] = useState("");
+  const [vendorInviteLinks, setVendorInviteLinks] = useState<any[]>([]);
+  const [inviteMultiUse, setInviteMultiUse] = useState(false);
   const [loading, setLoading] = useState(false);
   const [listLoading, setListLoading] = useState(true);
   const lastScopeRef = useRef(`${side}:${activeOrgId || ""}`);
@@ -57,6 +60,8 @@ export function VendorsModule({
   function closeAddModal() {
     setAddMode(null);
     setForm(EMPTY_ADD_FORM);
+    setVendorInviteUrl("");
+    setInviteMultiUse(false);
   }
 
   useEffect(() => {
@@ -82,12 +87,14 @@ export function VendorsModule({
   async function loadList(silent = false) {
     if (!silent) setListLoading(true);
     try {
-      const [cRes, pRes] = await Promise.all([
+      const [cRes, pRes, lRes] = await Promise.all([
         apiFetch(`/api/v1/connections?side=${side}`),
         apiFetch("/api/v1/policies"),
+        side === "client" ? apiFetch("/api/v1/invite-links").catch(() => ({ invite_links: [] })) : Promise.resolve({ invite_links: [] }),
       ]);
       setConnections(cRes.connections || []);
       setPolicies(pRes.policies || []);
+      setVendorInviteLinks((lRes.invite_links || []).filter((l: any) => l.purpose === "vendor_connect"));
     } catch (e: any) {
       if (!silent) onNotify(e.message || "Failed to load vendors");
     } finally {
@@ -112,12 +119,29 @@ export function VendorsModule({
     e.preventDefault();
     setLoading(true);
     try {
+      if (addMode === "link") {
+        const res = await apiFetch("/api/v1/invite-links", {
+          method: "POST",
+          body: JSON.stringify({
+            purpose: "vendor_connect",
+            target_email: form.invite_email.trim(),
+            policy_id: form.policy_id,
+            criticality: form.criticality,
+            multi_use: inviteMultiUse,
+            expires_in_days: 14,
+          }),
+        });
+        setVendorInviteUrl(res.invite_url || "");
+        onNotify("Vendor invite link created.");
+        await loadList(true);
+        return;
+      }
       if (addMode === "private") {
         const res = await apiFetch("/api/v1/vendors/private", {
           method: "POST",
           body: JSON.stringify(form),
         });
-        onNotify(`Created silent private vendor record (${res.emails_sent} emails sent)`);
+        onNotify("Private vendor record created.");
         setSelectedId(res.connection_id);
         onSelectConnection?.(res.connection_id, "compliance");
       } else {
@@ -125,7 +149,7 @@ export function VendorsModule({
           method: "POST",
           body: JSON.stringify(form),
         });
-        onNotify(res.duplicate_hint || "Network invite sent");
+        onNotify(res.duplicate_hint || "Network invite sent.");
         setSelectedId(res.connection_id);
         onSelectConnection?.(res.connection_id, "compliance");
       }
@@ -138,13 +162,19 @@ export function VendorsModule({
     }
   }
 
-  async function respondToClient(connId: string, decision: "approve" | "decline" | "block") {
+  async function respondToClient(connId: string, decision: "approve" | "decline" | "block", clientName?: string) {
     try {
       await apiFetch(`/api/v1/connections/${connId}/respond`, {
         method: "POST",
         body: JSON.stringify({ decision }),
       });
-      onNotify(`Connection marked ${decision}`);
+      if (decision === "approve") {
+        onNotify(`You're now connected to ${clientName || "this client"}.`);
+      } else if (decision === "decline") {
+        onNotify("Connection request declined.");
+      } else {
+        onNotify("Organisation blocked.");
+      }
       await loadList();
     } catch (err: any) {
       onNotify(err.message);
@@ -177,7 +207,7 @@ export function VendorsModule({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 overflow-x-hidden">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-[28px] font-medium tracking-[-0.02em] text-[#172235]">{supplier?"Clients and incoming requests":"Vendors"}</h1>
@@ -190,9 +220,9 @@ export function VendorsModule({
             <Plus className="h-4 w-4" strokeWidth={1.5} />
             Add private vendor
           </button>
-          <button onClick={() => setAddMode("invite")} className={BTN_SECONDARY}>
+          <button onClick={() => setAddMode("link")} className={BTN_SECONDARY}>
             <Send className="h-4 w-4" strokeWidth={1.5} />
-            Invite to network
+            Invite vendor
           </button>
         </div>}
       </div>
@@ -208,12 +238,14 @@ export function VendorsModule({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-[19px] font-semibold tracking-[-0.02em] text-[#172235]">
-                  {addMode === "private" ? "Add private vendor" : "Invite vendor to network"}
+                  {addMode === "private" ? "Add private vendor" : addMode === "link" ? "Create vendor invite link" : "Direct vendor invite"}
                 </h2>
                 <p className="mt-1 text-[13px] leading-[1.5] text-[#546174]">
                   {addMode === "private"
                     ? "Private to your workspace with zero emails sent. Upload PDFs or scan their domain right away."
-                    : "Sends a verified invitation so the vendor can share their standardized security profile."}
+                    : addMode === "link"
+                    ? "Generate a copyable link to share with a vendor. When they sign up or sign in, they connect automatically with your chosen policy."
+                    : "Match a registered vendor on Chainmark by email."}
                 </p>
               </div>
               <button
@@ -226,11 +258,11 @@ export function VendorsModule({
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
+            <div className="mt-4 grid grid-cols-3 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
               <button
                 type="button"
-                onClick={() => setAddMode("private")}
-                className={`h-8 rounded-[7px] text-[13px] font-medium transition-colors ${
+                onClick={() => { setAddMode("private"); setVendorInviteUrl(""); }}
+                className={`h-8 rounded-[7px] text-[12.5px] font-medium transition-colors ${
                   addMode === "private" ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
                 }`}
               >
@@ -238,66 +270,96 @@ export function VendorsModule({
               </button>
               <button
                 type="button"
-                onClick={() => setAddMode("invite")}
-                className={`h-8 rounded-[7px] text-[13px] font-medium transition-colors ${
+                onClick={() => setAddMode("link")}
+                className={`h-8 rounded-[7px] text-[12.5px] font-medium transition-colors ${
+                  addMode === "link" ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                }`}
+              >
+                Invite link
+              </button>
+              <button
+                type="button"
+                onClick={() => { setAddMode("invite"); setVendorInviteUrl(""); }}
+                className={`h-8 rounded-[7px] text-[12.5px] font-medium transition-colors ${
                   addMode === "invite" ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
                 }`}
               >
-                Network invite
+                Direct invite
               </button>
             </div>
 
             <form onSubmit={submitAdd} className="mt-5 space-y-4">
-              <div>
-                <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Vendor name</label>
-                <input
-                  required
-                  autoFocus
-                  maxLength={120}
-                  placeholder="e.g. Stripe, Northstar Payroll"
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  className={`h-10 w-full ${INPUT_CLS}`}
-                />
-              </div>
-
-              <div className="grid gap-3.5 sm:grid-cols-2">
+              {addMode !== "link" && (
                 <div>
-                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Primary domain</label>
+                  <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Vendor name</label>
                   <input
-                    placeholder="e.g. stripe.com"
-                    value={form.domain}
-                    onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                    required
+                    autoFocus
+                    maxLength={120}
+                    placeholder="e.g. Stripe, Northstar Payroll"
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
                     className={`h-10 w-full ${INPUT_CLS}`}
                   />
                 </div>
-                {addMode === "private" ? (
+              )}
+
+              {addMode === "link" ? (
+                <div className="space-y-3">
                   <div>
-                    <label className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[#39475C]">
-                      Trust centre URL
-                      <InfoTip align="right" text="Public security page (e.g. trust.stripe.com). We automatically pull their certificates and security docs from it." />
-                    </label>
-                    <input
-                      placeholder="Optional"
-                      value={form.trust_centre_url}
-                      onChange={(e) => setForm({ ...form, trust_centre_url: e.target.value })}
-                      className={`h-10 w-full ${INPUT_CLS}`}
-                    />
-                  </div>
-                ) : (
-                  <div>
-                    <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Vendor security email</label>
+                    <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Lock to vendor email (optional)</label>
                     <input
                       type="email"
-                      required
-                      placeholder="security@vendor.com"
+                      placeholder="Leave blank so any vendor with the link can connect"
                       value={form.invite_email}
                       onChange={(e) => setForm({ ...form, invite_email: e.target.value })}
                       className={`h-10 w-full ${INPUT_CLS}`}
                     />
                   </div>
-                )}
-              </div>
+                  <label className="inline-flex items-center gap-2 text-[12.5px] text-[#39475C]">
+                    <input type="checkbox" checked={inviteMultiUse} onChange={(e) => setInviteMultiUse(e.target.checked)} />
+                    Allow multiple vendors to use this link (valid for 14 days)
+                  </label>
+                </div>
+              ) : (
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Primary domain</label>
+                    <input
+                      placeholder="e.g. stripe.com"
+                      value={form.domain}
+                      onChange={(e) => setForm({ ...form, domain: e.target.value })}
+                      className={`h-10 w-full ${INPUT_CLS}`}
+                    />
+                  </div>
+                  {addMode === "private" ? (
+                    <div>
+                      <label className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[#39475C]">
+                        Trust centre URL
+                        <InfoTip align="right" text="Public security page (e.g. trust.stripe.com). We automatically pull their certificates and security docs from it." />
+                      </label>
+                      <input
+                        placeholder="Optional"
+                        value={form.trust_centre_url}
+                        onChange={(e) => setForm({ ...form, trust_centre_url: e.target.value })}
+                        className={`h-10 w-full ${INPUT_CLS}`}
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="mb-1.5 block text-[13px] font-medium text-[#39475C]">Vendor security email</label>
+                      <input
+                        type="email"
+                        required
+                        placeholder="security@vendor.com"
+                        value={form.invite_email}
+                        onChange={(e) => setForm({ ...form, invite_email: e.target.value })}
+                        className={`h-10 w-full ${INPUT_CLS}`}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="grid gap-3.5 sm:grid-cols-2">
                 <div>
@@ -318,20 +380,64 @@ export function VendorsModule({
                     <InfoTip align="right" text="The security rulebook used to grade this vendor's pass/fail compliance score." />
                   </label>
                   <select value={form.policy_id} onChange={(e) => setForm({ ...form, policy_id: e.target.value })} className={`h-10 w-full ${INPUT_CLS}`}>
-                    <option value="">Default policy</option>
                     {policies.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name}</option>
+                      <option key={p.id} value={p.id}>{p.name}{p.is_default ? " (Default)" : ""}</option>
                     ))}
                   </select>
                 </div>
               </div>
 
+              {addMode === "link" && vendorInviteUrl && (
+                <div className="rounded-[10px] border border-[#2456A2]/25 bg-[#F8F9FB] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-[#172235]">Shareable vendor invite link</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(vendorInviteUrl).catch(() => {});
+                        onNotify("Vendor invite link copied.");
+                      }}
+                      className="rounded-[6px] border border-[#172235]/14 bg-[#E1E9F7] px-2.5 py-1 text-[11.5px] font-medium text-[#172235] hover:bg-[#CCD7E8]"
+                    >
+                      Copy link
+                    </button>
+                  </div>
+                  <input readOnly value={vendorInviteUrl} onFocus={(e) => e.target.select()} className="h-9 w-full rounded-[7px] border border-[#172235]/10 bg-white px-2.5 font-mono text-[11.5px] text-[#39475C]" />
+                </div>
+              )}
+
+              {addMode === "link" && vendorInviteLinks.length > 0 && (
+                <div className="max-h-36 overflow-y-auto border-t border-[#172235]/8 pt-3 space-y-1.5">
+                  <div className="text-[11.5px] font-medium text-[#546174]">Active vendor invite links</div>
+                  {vendorInviteLinks.slice(0, 5).map((l) => (
+                    <div key={l.id} className="flex items-center justify-between gap-2 text-[12px]">
+                      <span className="truncate text-[#39475C]">
+                        {l.target_email || "Any vendor"} · {l.policy_name || "Default"} · {l.status}
+                      </span>
+                      {l.status === "active" && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
+                            onNotify("Invite link revoked.");
+                            await loadList(true);
+                          }}
+                          className="shrink-0 text-[11.5px] font-medium text-[#B32837] hover:underline"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2.5 border-t border-[#172235]/8 pt-4">
                 <button type="button" onClick={closeAddModal} className={BTN_SECONDARY}>
-                  Cancel
+                  {vendorInviteUrl ? "Done" : "Cancel"}
                 </button>
                 <button disabled={loading} type="submit" className={BTN_PRIMARY}>
-                  {loading ? "Saving..." : addMode === "private" ? "Create private vendor" : "Send network invite"}
+                  {loading ? "Saving..." : addMode === "private" ? "Create private vendor" : addMode === "link" ? "Generate invite link" : "Send network invite"}
                 </button>
               </div>
             </form>
@@ -417,10 +523,10 @@ export function VendorsModule({
         <table className="w-full text-left">
           <thead>
             <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
-              <th className="px-5 py-3.5 font-normal">{side === "client" ? "Supplier" : "Client"}</th>
+              <th className="px-5 py-3.5 font-normal">{side === "client" ? "Vendor" : "Client"}</th>
               <th className="px-5 py-3.5 font-normal">Status</th>
-              <th className="px-5 py-3.5 font-normal">Criticality</th>
-              <th className="px-5 py-3.5 font-normal">Policy</th>
+              {side === "client" && <th className="px-5 py-3.5 font-normal">Criticality</th>}
+              {side === "client" && <th className="px-5 py-3.5 font-normal">Policy</th>}
               {side === "supplier" && connections.some((c) => c.mode === "network_invited") && !viewer && (
                 <th className="px-5 py-3.5 text-right font-normal">Request</th>
               )}
@@ -483,17 +589,21 @@ export function VendorsModule({
                 <td className="px-5 py-3.5">
                   <StatusIndicator status={c.mode} />
                 </td>
-                <td className="px-5 py-3.5">
-                  <StatusIndicator status={c.criticality} label={formatLabel(c.criticality)} />
-                </td>
-                <td className="px-5 py-3.5 text-[13px] text-[#39475C]">{c.policy_name}</td>
+                {side === "client" && (
+                  <td className="px-5 py-3.5">
+                    <StatusIndicator status={c.criticality} label={formatLabel(c.criticality)} />
+                  </td>
+                )}
+                {side === "client" && (
+                  <td className="px-5 py-3.5 text-[13px] text-[#39475C]">{c.policy_name}</td>
+                )}
                 {showRequestCol && (
                   <td onClick={(e) => e.stopPropagation()} className="px-5 py-3.5 text-right">
                     {c.mode === "network_invited" ? (
                       <div className="inline-flex gap-2">
-                        <button onClick={() => respondToClient(c.id, "approve")} className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white">Approve</button>
-                        <button onClick={() => respondToClient(c.id, "decline")} className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#39475C]">Decline</button>
-                        <button onClick={() => respondToClient(c.id, "block")} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
+                        <button onClick={() => respondToClient(c.id, "approve", c.client_name)} className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white">Approve</button>
+                        <button onClick={() => respondToClient(c.id, "decline", c.client_name)} className="h-8 rounded-[6px] border border-[#172235]/12 bg-[#E1E9F7] px-3 text-[12px] text-[#39475C]">Decline</button>
+                        <button onClick={() => respondToClient(c.id, "block", c.client_name)} className="h-8 rounded-[6px] border border-[#B32837]/35 bg-[#B32837]/10 px-3 text-[12px] text-[#9E2230]">Block</button>
                       </div>
                     ) : null}
                   </td>
@@ -565,7 +675,9 @@ function VendorDetailWorkspace({
   const [collapsedDomains, setCollapsedDomains] = useState<Record<string, boolean>>({});
   const [openCitations, setOpenCitations] = useState<Record<string, boolean>>({});
 
-  const [docForm, setDocForm] = useState({ file_name: "SOC2-TypeII-2026.txt", doc_category: "soc2", expires_at: "2027-12-31", content_text: "" });
+  const [docForm, setDocForm] = useState({ file_name: "", doc_category: "soc2", expires_at: "", content_text: "" });
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
   const [tcURL, setTcURL] = useState("");
   const [newAssetDomain, setNewAssetDomain] = useState("");
   const [remForm, setRemForm] = useState({ title: "", description: "", priority: "high", due_date: "2027-02-15" });
@@ -631,14 +743,19 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
 
   async function uploadEvidence(e: React.FormEvent) {
     e.preventDefault();
+    if (!docForm.content_text.trim()) return;
     setBusy(true);
     try {
-      const res = await apiFetch("/api/v1/documents/upload", {
+      await apiFetch("/api/v1/documents/upload", {
         method: "POST",
-        body: JSON.stringify({ ...docForm, connection_id: connectionId }),
+        body: JSON.stringify({
+          ...docForm,
+          file_name: docForm.file_name.trim() || "Pasted-evidence.txt",
+          connection_id: connectionId,
+        }),
       });
-      onNotify(`Document ${res.malware_scan_status} · ${res.chunks_indexed} ${res.chunks_indexed === 1 ? "chunk" : "chunks"} indexed`);
-      setDocForm({ ...docForm, content_text: "" });
+      onNotify("Uploaded and checked.");
+      setDocForm({ file_name: "", doc_category: "soc2", expires_at: "", content_text: "" });
       await refreshAll();
     } catch (err: any) {
       onNotify(err.message);
@@ -655,8 +772,9 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       fd.append("connection_id", connectionId);
       fd.append("doc_category", docForm.doc_category);
       if (docForm.expires_at) fd.append("expires_at", docForm.expires_at);
-      const res = await apiFetch("/api/v1/documents/upload", { method: "POST", body: fd });
-      onNotify(`File ${res.malware_scan_status} · ${res.chunks_indexed} ${res.chunks_indexed === 1 ? "chunk" : "chunks"} indexed`);
+      await apiFetch("/api/v1/documents/upload", { method: "POST", body: fd });
+      onNotify("Uploaded and checked.");
+      setDocForm((prev) => ({ ...prev, file_name: "", expires_at: "" }));
       await refreshAll();
     } catch (err: any) {
       onNotify(err.message);
@@ -732,16 +850,16 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
     }
   }
 
-  async function submitReview(status: "in_review" | "reviewed" | "reviewed_approved" | "reviewed_rejected") {
+  async function submitReview(status: "in_review" | "reviewed" | "reviewed_approved" | "reviewed_rejected", customNotes?: string) {
     try {
       await apiFetch(`/api/v1/connections/${connectionId}/reviews`, {
         method: "POST",
-        body: JSON.stringify({ status, summary_notes: `Review stage: ${formatLabel(status)}` }),
+        body: JSON.stringify({ status, summary_notes: customNotes?.trim() || `Review stage: ${formatLabel(status)}` }),
       });
-      onNotify(`Review status updated: ${formatLabel(status)}`);
+      onNotify(`Review status updated: ${formatLabel(status)}.`);
       await refreshAll();
     } catch (err: any) {
-      onNotify(err.message || "Could not record review");
+      onNotify(err.message || "Could not record review.");
     }
   }
 
@@ -790,7 +908,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 overflow-x-hidden">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#172235]/8 pb-5">
         <div>
           <button onClick={onBack} className="inline-flex items-center gap-1.5 text-[13px] text-[#546174] transition-colors hover:text-[#172235]">
@@ -830,7 +948,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
               </button>
             )}
             <label className="inline-flex items-center gap-1.5 text-[12px] text-[#546174]">
-              <span className="hidden sm:inline">Re-review</span>
+              <span>Re-review</span>
               <input
                 type="date"
                 aria-label="Next review due date"
@@ -842,10 +960,10 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                       method: "PATCH",
                       body: JSON.stringify({ next_review_due_at: e.target.value }),
                     });
-                    onNotify(`Next review scheduled for ${e.target.value}`);
+                    onNotify(`Next review scheduled for ${e.target.value}.`);
                     await refreshAll();
                   } catch (err: any) {
-                    onNotify(err.message || "Could not update review date");
+                    onNotify(err.message || "Could not update review date.");
                   }
                 }}
                 className={INPUT_CLS}
@@ -859,14 +977,13 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                   method: "PATCH",
                   body: JSON.stringify({ policy_id: e.target.value }),
                 });
-                onNotify("Policy updated");
+                onNotify("Policy updated.");
                 await refreshAll();
               }}
               className={INPUT_CLS}
             >
-              <option value="">Default Standard Policy</option>
               {policies.map((p) => (
-                <option key={p.id} value={p.id}>{p.name}</option>
+                <option key={p.id} value={p.id}>{p.name}{p.is_default ? " (Default)" : ""}</option>
               ))}
             </select>
             <select
@@ -874,7 +991,11 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
               value=""
               onChange={(e) => {
                 const v = e.target.value as "in_review" | "reviewed" | "reviewed_approved" | "reviewed_rejected" | "";
-                if (v) submitReview(v);
+                if (v === "reviewed_rejected") {
+                  setRejectModalOpen(true);
+                } else if (v) {
+                  submitReview(v);
+                }
               }}
               className={INPUT_CLS}
             >
@@ -887,15 +1008,63 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
             <button onClick={() => submitReview("reviewed_approved")} className={BTN_PRIMARY}>
               Approve vendor
             </button>
-            <button
-              onClick={() => submitReview("reviewed_rejected")}
-              className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#B32837]/35 bg-[#B32837]/10 px-3.5 text-[13px] font-medium text-[#9E2230] hover:bg-[#B32837]/20"
-            >
-              Reject
-            </button>
+            {reviews[0]?.status === "reviewed_rejected" ? (
+              <button
+                type="button"
+                onClick={() => submitReview("in_review", "Rejection undone; returned to review.")}
+                className={BTN_SECONDARY}
+              >
+                Undo reject
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setRejectModalOpen(true)}
+                className="inline-flex min-h-9 items-center whitespace-nowrap rounded-[8px] border border-[#B32837]/35 bg-[#B32837]/10 px-3.5 text-[13px] font-medium text-[#9E2230] hover:bg-[#B32837]/20"
+              >
+                Reject
+              </button>
+            )}
           </div>
         )}
       </div>
+
+      {/* Reject Vendor Confirmation Modal */}
+      {rejectModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-sm" onClick={() => setRejectModalOpen(false)} />
+          <div role="dialog" aria-modal="true" className="vendor-modal relative z-10 w-full max-w-[440px] rounded-[16px] border border-[#172235]/12 bg-[#FFFFFF] p-6 shadow-[0_24px_64px_rgba(0,0,0,0.45)] space-y-4">
+            <h2 className="text-[18px] font-semibold text-[#172235]">Reject {conn.supplier_name}?</h2>
+            <p className="text-[13px] text-[#546174]">
+              This marks the vendor review as rejected and notifies any connected webhooks. You can undo this later.
+            </p>
+            <div>
+              <label className="mb-1 block text-[12.5px] font-medium text-[#39475C]">Reason (optional)</label>
+              <textarea
+                rows={3}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="e.g. Missing SOC 2 report and unresolved critical findings"
+                className="w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] p-3 text-[13px] text-[#172235] focus:border-[#2456A2] focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[#172235]/8 pt-4">
+              <button type="button" onClick={() => setRejectModalOpen(false)} className={BTN_SECONDARY}>Cancel</button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await submitReview("reviewed_rejected", rejectReason);
+                  setRejectReason("");
+                  setRejectModalOpen(false);
+                }}
+                className="inline-flex min-h-9 items-center rounded-[8px] bg-[#B32837] px-4 text-[13px] font-medium text-white hover:bg-[#9E2230]"
+              >
+                Confirm reject
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Upgrade Private Record to Live Network Modal */}
       {upgradeOpen && (
@@ -957,11 +1126,12 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
       )}
 
       {report&&(
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
         {[
           {
             label: "Compliance score",
-            value: `${report.compliance_score}%`,
+            value: (report.compliant_count || 0) + (report.non_compliant_count || 0) === 0 ? "Not assessed yet" : `${report.compliance_score}%`,
+            isText: (report.compliant_count || 0) + (report.non_compliant_count || 0) === 0,
             color: "text-[#2456A2]",
             bar: "bg-[#2456A2]",
             tip: "Percentage of required controls currently passing against the selected policy.",
@@ -1005,7 +1175,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
               <span>{s.label}</span>
               <InfoTip text={s.tip} align={s.align} />
             </div>
-            <div className={`mt-2 font-mono text-[24px] font-medium tabular-nums ${s.color}`}>{s.value}</div>
+            <div className={`mt-2 font-mono font-medium tabular-nums ${"isText" in s && s.isText ? "text-[16px]" : "text-[24px]"} ${s.color}`}>{s.value}</div>
             <span aria-hidden="true" className="cm-report-kpi-track">
               <span className={`cm-report-kpi-bar ${s.bar}`} />
             </span>
@@ -1416,26 +1586,46 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                   Upload PDF or text reports to extract answers automatically.
                 </p>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <input value={docForm.file_name} onChange={(e) => setDocForm({ ...docForm, file_name: e.target.value })} placeholder="File name" className={INPUT_CLS} />
-                <input type="date" value={docForm.expires_at} onChange={(e) => setDocForm({ ...docForm, expires_at: e.target.value })} className={INPUT_CLS} />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Document name</label>
+                  <input value={docForm.file_name} onChange={(e) => setDocForm({ ...docForm, file_name: e.target.value })} placeholder="Auto-filled from chosen file" className={`w-full ${INPUT_CLS}`} />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Expiry date (optional)</label>
+                  <input type="date" value={docForm.expires_at} onChange={(e) => setDocForm({ ...docForm, expires_at: e.target.value })} className={`w-full ${INPUT_CLS}`} />
+                </div>
               </div>
-              <input
-                type="file"
-                accept=".pdf,.txt,.md,.csv"
-                onChange={(e) => e.target.files?.[0] && uploadRealFile(e.target.files[0])}
-                className="block w-full text-[13px] text-[#39475C] file:mr-3 file:h-8 file:rounded-[6px] file:border file:border-[#172235]/12 file:bg-[#E1E9F7] file:px-3 file:text-[12px] file:font-medium file:text-[#172235]"
-              />
-              <textarea
-                rows={4}
-                value={docForm.content_text}
-                onChange={(e) => setDocForm({ ...docForm, content_text: e.target.value })}
-                placeholder="Or paste report text (for example SOC 2 Type II, ISO 27001 expiry, MFA, AES-256, penetration test, AI training posture)"
-                className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
-              />
-              <button disabled={busy} type="submit" className={BTN_PRIMARY}>
-                {busy ? "Scanning & indexing..." : "Scan & index evidence"}
-              </button>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Upload file (PDF, TXT, MD, CSV)</label>
+                <input
+                  type="file"
+                  accept=".pdf,.txt,.md,.csv"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      setDocForm((prev) => ({ ...prev, file_name: f.name }));
+                      uploadRealFile(f);
+                    }
+                  }}
+                  className="block w-full text-[13px] text-[#39475C] file:mr-3 file:h-8 file:rounded-[6px] file:border file:border-[#172235]/12 file:bg-[#E1E9F7] file:px-3 file:text-[12px] file:font-medium file:text-[#172235]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Or paste text</label>
+                <textarea
+                  rows={3}
+                  value={docForm.content_text}
+                  onChange={(e) => setDocForm({ ...docForm, content_text: e.target.value })}
+                  placeholder="Paste report excerpt if you do not have a file to upload"
+                  className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
+                />
+              </div>
+              {docForm.content_text.trim().length > 0 && (
+                <button disabled={busy} type="submit" className={BTN_PRIMARY}>
+                  {busy ? "Uploading…" : "Save pasted text"}
+                </button>
+              )}
             </form>
             )}
 
@@ -1734,12 +1924,12 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                           </>
                         ) : (
                           <>
-                            {r.status === "submitted" && (
+                            {(r.status === "submitted" || (conn.mode === "private_only" && r.status !== "verified" && r.status !== "closed")) && (
                               <button
                                 onClick={async () => {
                                   try {
                                     await apiFetch(`/api/v1/remediations/${r.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "verified" }) });
-                                    onNotify("Remediation marked verified");
+                                    onNotify("Remediation marked verified.");
                                     await refreshAll();
                                   } catch (err: any) {
                                     onNotify(err.message);
@@ -1747,7 +1937,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                                 }}
                                 className="h-8 rounded-[6px] bg-[#172235] px-3 text-[12px] font-medium text-white"
                               >
-                                Verify fixed
+                                {conn.mode === "private_only" ? "Mark fixed" : "Verify fixed"}
                               </button>
                             )}
                             <button
@@ -1859,7 +2049,9 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                   className="w-full resize-none rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] leading-[1.5] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none"
                 />
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-[#546174]">Visible to both organisations</span>
+                  <span className="text-[11px] text-[#546174]">
+                    {conn.mode === "private_only" ? "Internal notes (visible only to your organisation)" : "Visible to both organisations"}
+                  </span>
                   <button type="submit" disabled={!chatMsg.trim()} className={BTN_PRIMARY}>Send message</button>
                 </div>
               </form>

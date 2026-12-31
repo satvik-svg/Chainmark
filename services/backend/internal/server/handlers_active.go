@@ -476,7 +476,7 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(t.created_by_org_id = $1, FALSE) AS is_publisher,
 		       COALESCE(mr.status, 'unanswered') AS my_status,
 		       replies.affected, replies.investigating, replies.fixed, replies.not_affected,
-		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1 AND c.mode IN ('network_connected','private_only')) AS total_vendors
+		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c WHERE c.client_org_id = $1 AND c.mode = 'network_connected') AS total_vendors
 		FROM emerging_threats t
 		LEFT JOIN organisations po ON po.id = t.created_by_org_id
 		LEFT JOIN emerging_threat_responses mr ON mr.threat_id = t.id AND mr.supplier_org_id = $1
@@ -489,7 +489,7 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		    FROM emerging_threat_responses r2
 		    WHERE r2.threat_id = t.id AND EXISTS (
 		        SELECT 1 FROM connections c
-		        WHERE c.supplier_org_id = r2.supplier_org_id AND c.client_org_id = $1 AND c.mode IN ('network_connected','private_only')
+		        WHERE c.supplier_org_id = r2.supplier_org_id AND c.client_org_id = $1 AND c.mode = 'network_connected'
 		    )
 		) replies
 		WHERE t.created_by_org_id IS NULL
@@ -626,7 +626,7 @@ func (s *Server) handleGetThreatMetrics(w http.ResponseWriter, r *http.Request) 
 		FROM connections c
 		JOIN organisations so ON so.id = c.supplier_org_id
 		LEFT JOIN emerging_threat_responses tr ON tr.threat_id = $1 AND tr.supplier_org_id = so.id
-		WHERE c.client_org_id = $2 AND c.mode IN ('network_connected','private_only') AND EXISTS(SELECT 1 FROM emerging_threats WHERE id=$1 AND (created_by_org_id=$2 OR created_by_org_id IS NULL))
+		WHERE c.client_org_id = $2 AND c.mode = 'network_connected' AND EXISTS(SELECT 1 FROM emerging_threats WHERE id=$1 AND (created_by_org_id=$2 OR created_by_org_id IS NULL))
  ORDER BY so.id,c.criticality,so.name
 	`, threatID, ac.ActiveOrgID)
 	if err != nil {

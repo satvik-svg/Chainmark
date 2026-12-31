@@ -127,6 +127,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.Get("/public/approvals/{token}", s.handleGetPublicApproval)
 		r.Post("/public/approvals/{token}/decide", s.handleDecidePublicApproval)
 		r.Get("/public/trust/{slug}", s.handleGetPublicTrustProfile)
+		r.Get("/public/invites/{token}", s.handleGetPublicInvite)
 		r.Post("/integrations/jira/webhook", s.handleJiraInboundWebhook)
 		r.Get("/integrations/{provider}/oauth/callback", s.handleIntegrationOAuthCallback)
 		// Scheduled jobs for serverless deployments (Vercel Cron sends GET with a Bearer CRON_SECRET).
@@ -137,10 +138,15 @@ func (s *Server) buildRouter() chi.Router {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
 
-			// Auth, MFA, Multi-org, SSO, API Keys
+			// Auth, MFA, Multi-org, SSO, API Keys, Invite Links
 			r.Get("/auth/session", s.handleGetSession)
+			r.Patch("/auth/account", s.handleUpdateAccount)
 			r.Get("/auth/available-orgs", s.handleAvailableOrgs)
 			r.Post("/auth/switch-org", s.handleSwitchOrg)
+			r.Get("/invite-links", s.handleListInviteLinks)
+			r.Post("/invite-links", s.handleCreateInviteLink)
+			r.Delete("/invite-links/{id}", s.handleRevokeInviteLink)
+			r.Post("/invites/{token}/accept", s.handleAcceptInviteLink)
 			r.Post("/auth/mfa/totp/setup", s.handleMFASetup)
 			r.Post("/auth/mfa/totp/verify", s.handleMFAVerify)
 			r.Post("/auth/mfa/challenge", s.handleMFAChallenge)
@@ -468,6 +474,18 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
+	msg = strings.TrimSpace(msg)
+	if len(msg) > 0 {
+		r := []rune(msg)
+		if r[0] >= 'a' && r[0] <= 'z' {
+			r[0] = r[0] - 'a' + 'A'
+		}
+		msg = string(r)
+		last := msg[len(msg)-1]
+		if last != '.' && last != '!' && last != '?' {
+			msg += "."
+		}
+	}
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 

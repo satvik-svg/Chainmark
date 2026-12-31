@@ -169,6 +169,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		`, orgID, strings.ToLower(strings.TrimSpace(req.Domain)))
 	}
 
+	// Auto-attach any pending vendor invites sent to this email address
+	_, _ = tx.Exec(ctx, `
+		UPDATE connections
+		SET supplier_org_id = $1, updated_at = NOW()
+		WHERE lower(invite_email) = lower($2) AND mode = 'network_invited'
+	`, orgID, req.Email)
+
 	rawToken, _ := crypto.RandomToken(32)
 	expires := time.Now().UTC().Add(7 * 24 * time.Hour)
 	_, err = tx.Exec(ctx, `
@@ -192,6 +199,60 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		"user":         map[string]any{"id": userID, "email": req.Email, "full_name": req.FullName, "email_verified": false},
 		"organisation": map[string]any{"id": orgID, "name": req.OrgName, "slug": slug, "domain": req.Domain},
 	})
+}
+
+func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	var req struct {
+		FullName        *string `json:"full_name"`
+		CurrentPassword string  `json:"current_password"`
+		NewPassword     string  `json:"new_password"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON payload.")
+		return
+	}
+	if req.FullName != nil {
+		name := strings.TrimSpace(*req.FullName)
+		if name == "" || len(name) > 120 {
+			writeError(w, http.StatusBadRequest, "Full name must be between 1 and 120 characters.")
+			return
+		}
+		if _, err := s.pool.Exec(r.Context(), `UPDATE users SET full_name = $1, updated_at = NOW() WHERE id = $2`, name, ac.UserID); err != nil {
+			writeServerError(w, err, "Could not update your name.")
+			return
+		}
+	}
+	if req.NewPassword != "" {
+		if req.CurrentPassword == "" {
+			writeError(w, http.StatusBadRequest, "Enter your current password to set a new password.")
+			return
+		}
+		var pwHash, email, fullName string
+		if err := s.pool.QueryRow(r.Context(), `SELECT password_hash, email, full_name FROM users WHERE id = $1`, ac.UserID).Scan(&pwHash, &email, &fullName); err != nil {
+			writeError(w, http.StatusNotFound, "Account not found.")
+			return
+		}
+		if !crypto.VerifyPassword(req.CurrentPassword, pwHash) {
+			writeError(w, http.StatusUnauthorized, "Current password is incorrect.")
+			return
+		}
+		if err := validatePassword(req.NewPassword, email); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		newHash, err := crypto.HashPassword(req.NewPassword)
+		if err != nil {
+			writeServerError(w, err, "Could not update password.")
+			return
+		}
+		if _, err := s.pool.Exec(r.Context(), `UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`, newHash, ac.UserID); err != nil {
+			writeServerError(w, err, "Could not save new password.")
+			return
+		}
+		s.auditLog(r, "auth.password_changed", "user", ac.UserID, nil)
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {

@@ -165,7 +165,7 @@ export function buildTodo({
         ...openFix(r),
       })),
       ...(serious > 0
-        ? [{ id: "risks", title: `Look at ${plural(serious, "serious risk")}`, detail: "Rated high for how likely they are and how much harm they could do", nav: "risks" as const }]
+        ? [{ id: "risks", title: `Look at ${plural(serious, "serious risk")}`, detail: serious === 1 ? "Rated high for how likely it is and how much harm it could do" : "Rated high for how likely they are and how much harm they could do", nav: "risks" as const }]
         : []),
       ...fixes.filter((r) => r.status === "submitted").map((r) => ({
         id: `fix-${r.id}`,

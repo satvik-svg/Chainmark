@@ -87,65 +87,92 @@ export function RiskRegisterModule({ viewer = false, onNotify }: { viewer?: bool
 
       <div className="grid gap-6 lg:grid-cols-12">
         {!viewer && (
-        <form onSubmit={createRisk} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3 lg:col-span-7">
+        <form onSubmit={createRisk} className="rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 space-y-3.5 lg:col-span-7">
           <div className="text-[15px] font-medium text-[#172235]">Log new risk</div>
-          <input required value={form.name} onChange={(e) => updateForm({ name: e.target.value })} placeholder="Risk title" className={`w-full ${INPUT_CLS}`} />
-          <textarea rows={2} value={form.description} onChange={(e) => updateForm({ description: e.target.value })} placeholder="Operational or regulatory impact" className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
+          <div>
+            <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Risk title</label>
+            <input required value={form.name} onChange={(e) => updateForm({ name: e.target.value })} placeholder="e.g. Missing annual penetration test" className={`w-full ${INPUT_CLS}`} />
+          </div>
+          <div>
+            <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Description</label>
+            <textarea rows={2} value={form.description} onChange={(e) => updateForm({ description: e.target.value })} placeholder="Operational or regulatory impact" className="w-full rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] p-3 text-[13px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/50 focus:outline-none" />
+          </div>
           <div className="grid gap-3 sm:grid-cols-3">
-            <select value={form.connection_id} onChange={(e) => updateForm({ connection_id: e.target.value })} className={INPUT_CLS}>
-              <option value="">General risk</option>
-              {connections.map((c) => <option key={c.id} value={c.id}>{c.supplier_name}</option>)}
-            </select>
-            <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
-              <span className="inline-flex items-center gap-1.5">
-                Likelihood
+            <div>
+              <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Related vendor</label>
+              <select value={form.connection_id} onChange={(e) => updateForm({ connection_id: e.target.value })} className={`w-full ${INPUT_CLS}`}>
+                <option value="">General risk</option>
+                {connections.map((c) => <option key={c.id} value={c.id}>{c.supplier_name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-[#39475C]">
+                Likelihood (1–5)
                 <InfoTip text="How likely this risk is to happen: 1 = Rare, 3 = Possible, 5 = Almost certain." />
-              </span>
-              <input type="number" min={1} max={5} value={form.likelihood} onChange={(e) => updateForm({ likelihood: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
-            </label>
-            <label className="flex h-9 items-center justify-between rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF] px-3 text-[12px] text-[#39475C]">
-              <span className="inline-flex items-center gap-1.5">
-                Impact
+              </label>
+              <input type="number" min={1} max={5} value={form.likelihood} onChange={(e) => updateForm({ likelihood: Number(e.target.value) })} className={`w-full font-mono ${INPUT_CLS}`} />
+            </div>
+            <div>
+              <label className="mb-1 flex items-center gap-1.5 text-[12px] font-medium text-[#39475C]">
+                Impact (1–5)
                 <InfoTip align="right" text="How badly this hurts your business if it happens: 1 = Minor, 3 = Moderate, 5 = Severe breach or outage." />
-              </span>
-              <input type="number" min={1} max={5} value={form.impact} onChange={(e) => updateForm({ impact: Number(e.target.value) })} className="w-10 bg-transparent text-right font-mono text-[#172235] focus:outline-none" />
-            </label>
+              </label>
+              <input type="number" min={1} max={5} value={form.impact} onChange={(e) => updateForm({ impact: Number(e.target.value) })} className={`w-full font-mono ${INPUT_CLS}`} />
+            </div>
           </div>
           <div className="flex items-center justify-between pt-1">
-            <span className="font-mono text-[13px] text-[#39475C]">Computed score: {form.likelihood * form.impact} / 25</span>
-            <button type="submit" disabled={submitting} className={BTN_PRIMARY}>{submitting ? "Logging..." : "Log risk"}</button>
+            <span className="font-mono text-[13px] text-[#39475C]">Risk score: {form.likelihood * form.impact} / 25</span>
+            <button type="submit" disabled={submitting} className={BTN_PRIMARY}>{submitting ? "Logging…" : "Log risk"}</button>
           </div>
         </form>
         )}
 
-        {/* Quiet 5x5 Heatmap */}
+        {/* Quiet 5x5 Heatmap with clear axis labels */}
         <div className={`rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-6 ${viewer ? "lg:col-span-12" : "lg:col-span-5"}`}>
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#172235]">
               Open risk matrix
-              <InfoTip align="left" text="Score = Likelihood × Impact (1–25). Red cells (15+) are high-priority risks needing action." />
+              <InfoTip align="left" text="Score = Likelihood × Impact (1–25). Red cells (15+) are serious risks needing priority action." />
             </span>
-            <span className="font-mono text-[11px] text-[#546174]">Likelihood × Impact</span>
+            <span className="text-[11px] text-[#546174]">Count of open risks</span>
           </div>
-          <div className="mt-4 grid grid-cols-5 gap-1.5">
-            {[5, 4, 3, 2, 1].map((l) =>
-              [1, 2, 3, 4, 5].map((i) => {
-                const sc = l * i;
-                const cnt = matrixCounts[`${l}-${i}`] || 0;
-                const cellTone =
-                  sc >= 15
-                    ? "border-[#B32837]/30 bg-[#B32837]/12 text-[#9E2230]"
-                    : sc >= 8
-                    ? "border-[#8B5100]/25 bg-[#8B5100]/10 text-[#875007]"
-                    : "border-[#172235]/8 bg-[#FFFFFF] text-[#546174]";
-                return (
-                  <div key={`${l}-${i}`} className={`flex h-11 flex-col items-center justify-center rounded-[6px] border font-mono text-[12px] tabular-nums ${cellTone}`}>
-                    <span className={cnt > 0 ? "font-medium text-[#172235]" : "opacity-40"}>{cnt}</span>
-                    <span className="text-[9px] opacity-65">{l}×{i}</span>
-                  </div>
-                );
-              })
-            )}
+          <div className="mt-4 flex items-center gap-2">
+            <div className="w-4 shrink-0 -rotate-90 whitespace-nowrap text-center text-[10px] font-semibold uppercase tracking-[0.1em] text-[#546174]">
+              Likelihood
+            </div>
+            <div className="flex-1 space-y-1.5">
+              {[5, 4, 3, 2, 1].map((l) => (
+                <div key={l} className="grid grid-cols-[16px_repeat(5,minmax(0,1fr))] items-center gap-1.5">
+                  <span className="text-right font-mono text-[11px] text-[#546174]">{l}</span>
+                  {[1, 2, 3, 4, 5].map((i) => {
+                    const sc = l * i;
+                    const cnt = matrixCounts[`${l}-${i}`] || 0;
+                    const cellTone =
+                      sc >= 15
+                        ? "border-[#B32837]/30 bg-[#B32837]/12 text-[#9E2230]"
+                        : sc >= 8
+                        ? "border-[#8B5100]/25 bg-[#8B5100]/10 text-[#875007]"
+                        : "border-[#172235]/8 bg-[#FFFFFF] text-[#546174]";
+                    return (
+                      <div
+                        key={`${l}-${i}`}
+                        title={`Likelihood ${l}, Impact ${i} (Score ${sc}/25): ${cnt} open`}
+                        className={`flex h-10 items-center justify-center rounded-[6px] border font-mono text-[13px] tabular-nums ${cellTone}`}
+                      >
+                        <span className={cnt > 0 ? "font-semibold text-[#172235]" : "opacity-35"}>{cnt}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+              <div className="grid grid-cols-[16px_repeat(5,minmax(0,1fr))] gap-1.5 pt-1 text-center font-mono text-[11px] text-[#546174]">
+                <span />
+                {[1, 2, 3, 4, 5].map((i) => <span key={i}>{i}</span>)}
+              </div>
+              <div className="pl-5 text-center text-[10px] font-semibold uppercase tracking-[0.1em] text-[#546174]">
+                Impact
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -155,7 +182,7 @@ export function RiskRegisterModule({ viewer = false, onNotify }: { viewer?: bool
           <thead>
             <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
               <th className="px-5 py-3.5 font-normal">ID</th>
-              <th className="px-5 py-3.5 font-normal">Risk & supplier</th>
+              <th className="px-5 py-3.5 font-normal">Risk & vendor</th>
               <th className="px-5 py-3.5 font-normal">Score</th>
               <th className="px-5 py-3.5 font-normal">Status</th>
               <th className="px-5 py-3.5 text-right font-normal">Action</th>
@@ -217,13 +244,19 @@ export function RiskRegisterModule({ viewer = false, onNotify }: { viewer?: bool
 
 export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
   const [graph, setGraph] = useState<any>({ nodes: [], edges: [], concentration_risks: [] });
+  const [privateVendors, setPrivateVendors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [subForm, setSubForm] = useState({ supplier_name: "", supplier_domain: "", service_description: "Core Cloud Infrastructure", criticality: "critical" });
+  const [addingDep, setAddingDep] = useState(false);
+  const [subForm, setSubForm] = useState({ org_id: "", supplier_name: "", supplier_domain: "", service_description: "Cloud Infrastructure", criticality: "critical" });
 
   async function load() {
     try {
-      const res = await apiFetch("/api/v1/network/graph?depth=5");
+      const [res, cRes] = await Promise.all([
+        apiFetch("/api/v1/network/graph?depth=5"),
+        apiFetch("/api/v1/connections?side=client").catch(() => ({ connections: [] })),
+      ]);
       setGraph(res);
+      setPrivateVendors((cRes.connections || []).filter((c: any) => c.mode === "private_only"));
     } finally {
       setLoading(false);
     }
@@ -232,10 +265,27 @@ export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: bo
 
   async function addMyCriticalSupplier(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch("/api/v1/own-critical-suppliers", { method: "POST", body: JSON.stringify(subForm) });
-    setSubForm({ supplier_name: "", supplier_domain: "", service_description: "Core Cloud Infrastructure", criticality: "critical" });
-    onNotify("Dependency added to supply chain graph");
-    await load();
+    if (addingDep) return;
+    setAddingDep(true);
+    try {
+      await apiFetch("/api/v1/own-critical-suppliers", {
+        method: "POST",
+        body: JSON.stringify({
+          org_id: subForm.org_id || undefined,
+          supplier_name: subForm.supplier_name,
+          supplier_domain: subForm.supplier_domain,
+          service_description: subForm.service_description,
+          criticality: subForm.criticality,
+        }),
+      });
+      setSubForm({ org_id: "", supplier_name: "", supplier_domain: "", service_description: "Cloud Infrastructure", criticality: "critical" });
+      onNotify("Dependency added to supply map.");
+      await load();
+    } catch (err: any) {
+      onNotify(err?.message || "Could not add dependency.");
+    } finally {
+      setAddingDep(false);
+    }
   }
 
   const tierBuckets: Record<number, any[]> = {};
@@ -315,12 +365,11 @@ export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: bo
 
       {graph.concentration_risks?.length > 0 && (
         <div className="rounded-[14px] border border-[#B32837]/30 bg-[#FFF4F4] p-5 space-y-2.5">
-          <StatusIndicator status="critical" label={`${graph.concentration_risks.length} systemic concentration choke point(s)`} mono />
+          <StatusIndicator status="critical" label={`${graph.concentration_risks.length} shared dependency risk${graph.concentration_risks.length === 1 ? "" : "s"}`} mono />
           {graph.concentration_risks.map((cr: any) => (
             <div key={cr.supplier_org_id} className="rounded-[8px] border border-[#172235]/8 bg-[#FFFFFF] px-3.5 py-2.5 text-[13px] text-[#172235]">
-              <span className="font-medium">{cr.supplier_name}</span>{" "}
-              <span className="font-mono text-[12px] text-[#546174]">(Tier {cr.tier})</span> — shared dependency for{" "}
-              <span className="font-mono text-[#B32837]">{cr.dependent_count}</span> organisations: {(cr.depended_on_by || []).join(", ")}
+              <span className="font-medium">{cr.supplier_name}</span> — relied on by{" "}
+              <span className="font-mono text-[#B32837]">{cr.dependent_count}</span> companies: {(cr.depended_on_by || []).join(", ")}
             </div>
           ))}
         </div>
@@ -329,17 +378,17 @@ export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: bo
       <div className="relative h-[520px] w-full overflow-hidden rounded-[14px] border border-[#172235]/8 bg-[#F4F6F9]">
         {rfNodes.length <= 1 ? (
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-            <div className="text-[15px] font-medium text-[#172235]">No supplier edges mapped yet</div>
-            <p className="mt-1.5 max-w-sm text-[13px] text-[#546174]">
-              Add vendors or declare critical sub-suppliers below to render your interactive 3rd, 4th, and 5th-party dependency graph.
+            <div className="text-[15px] font-medium text-[#172235]">No dependencies mapped yet</div>
+            <p className="mt-1.5 max-w-md text-[13px] text-[#546174]">
+              Add vendors in your Vendors tab or list a critical provider below (such as AWS or Cloudflare) to see how your vendors and their key providers connect.
             </p>
           </div>
         ) : (
           <>
             <div className="pointer-events-none absolute top-3 right-3 z-10 flex items-center gap-3 rounded-[8px] border border-[#172235]/10 bg-[#FFFFFF]/90 px-3 py-1.5 text-[11px] text-[#546174] backdrop-blur-sm">
-              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#2456A2]" />Your org</span>
-              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#5B6B82]" />Supplier</span>
-              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#B32837]" />Choke point</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#2456A2]" />Your company</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#5B6B82]" />Vendor</span>
+              <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#B32837]" />Shared provider</span>
             </div>
             <ReactFlow
               key={`${rfNodes.length}-${rfEdges.length}`}
@@ -360,14 +409,30 @@ export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: bo
       </div>
 
       {!viewer && (
-      <form onSubmit={addMyCriticalSupplier} className="flex flex-wrap items-center gap-2 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
-        <InfoTip align="left" text="Declare upstream cloud or infrastructure providers (e.g. AWS, Cloudflare) to map 4th-party choke points." />
-        <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="Declare critical sub-supplier (e.g. Cloudflare)" className={`flex-1 ${INPUT_CLS}`} />
-        <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="Domain" className={`w-48 ${INPUT_CLS}`} />
-        <button type="submit" className={BTN_PRIMARY}>
-          <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
-          Add dependency
-        </button>
+      <form onSubmit={addMyCriticalSupplier} className="grid gap-3 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 sm:grid-cols-12 sm:items-end">
+        <div className="sm:col-span-3">
+          <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Which company depends on this?</label>
+          <select value={subForm.org_id} onChange={(e) => setSubForm({ ...subForm, org_id: e.target.value })} className={`w-full ${INPUT_CLS}`}>
+            <option value="">Your company</option>
+            {privateVendors.map((v) => (
+              <option key={v.id} value={v.supplier_org_id}>{v.supplier_name}</option>
+            ))}
+          </select>
+        </div>
+        <div className="sm:col-span-4">
+          <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Provider name</label>
+          <input required value={subForm.supplier_name} onChange={(e) => setSubForm({ ...subForm, supplier_name: e.target.value })} placeholder="e.g. Amazon Web Services, Cloudflare" className={`w-full ${INPUT_CLS}`} />
+        </div>
+        <div className="sm:col-span-3">
+          <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Domain (optional)</label>
+          <input value={subForm.supplier_domain} onChange={(e) => setSubForm({ ...subForm, supplier_domain: e.target.value })} placeholder="e.g. aws.amazon.com" className={`w-full ${INPUT_CLS}`} />
+        </div>
+        <div className="sm:col-span-2">
+          <button type="submit" disabled={addingDep} className={`w-full ${BTN_PRIMARY}`}>
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
+            {addingDep ? "Adding…" : "Add"}
+          </button>
+        </div>
       </form>
       )}
     </div>

@@ -349,6 +349,18 @@ export default function DashboardPage() {
   }
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const notice = sp.get("notice");
+    if (notice) {
+      notify(notice);
+      sp.delete("notice");
+      const next = sp.toString();
+      window.history.replaceState(null, "", next ? `${window.location.pathname}?${next}` : window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
     loadCore();
   }, [nav]);
 
@@ -535,8 +547,9 @@ export default function DashboardPage() {
   }
 
   async function logout() {
+    setSession(null);
     await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
-    router.push("/login");
+    window.location.replace("/login");
   }
 
   if (!session) {

@@ -3,7 +3,7 @@
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowRight, AlertTriangle } from "lucide-react";
+import { ArrowRight, AlertTriangle, Eye, EyeOff } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { VendorFields } from "@/components/dashboard/VendorFields";
 import { BrandMark } from "@/components/ui/BrandMark";
@@ -16,9 +16,11 @@ function LoginForm() {
   const [mode, setMode] = useState<"login" | "register">(
     params.get("mode") === "register" ? "register" : "login"
   );
-  const [orgType,setOrgType]=useState("both");
- const [email, setEmail] = useState("");
+  const [orgType, setOrgType] = useState("client");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [orgName, setOrgName] = useState("");
   const [domain, setDomain] = useState("");
@@ -29,8 +31,19 @@ function LoginForm() {
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    setLoading(true);
     setError("");
+    if (mode === "register") {
+      const common = new Set(["password", "password123", "12345678", "123456789", "qwerty123", "welcome1", "letmein1", "admin123"]);
+      if (common.has(password.toLowerCase())) {
+        setError("That password is too common. Please choose a stronger password.");
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError("Passwords do not match.");
+        return;
+      }
+    }
+    setLoading(true);
     try {
       if (mode === "register") {
         const form = new FormData(e.currentTarget);
@@ -87,8 +100,8 @@ function LoginForm() {
           <h1 className="text-[28px] font-medium leading-[1.2] tracking-[-0.02em] text-[#172235]">
             Know who’s behind every supplier.
           </h1>
-          <p className="text-[14px] leading-[1.6] text-[#39475C]">
-            Review security evidence and trace dependencies across your supply chain.
+          <p className="text-[14px] leading-[1.6] text-[#39475C] text-balance">
+            Review vendor security evidence and trace dependencies across your supply chain.
           </p>
         </div>
       </div>
@@ -139,11 +152,11 @@ function LoginForm() {
                   <label className="block text-[13px] text-[#39475C]" htmlFor="full-name">Full name</label>
                   <input id="full-name" required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alex Morgan" className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
                 </div>
-                <label className="block text-[13px] text-[#39475C]">Workspace type
+                <label className="block text-[13px] text-[#39475C]">How will you use Chainmark?
                   <select className="mt-1.5 w-full px-3" value={orgType} onChange={e=>setOrgType(e.target.value)}>
-                    <option value="both">Client and vendor</option>
-                    <option value="client">Client</option>
-                    <option value="supplier">Vendor</option>
+                    <option value="client">I buy from vendors (Client)</option>
+                    <option value="supplier">I sell to clients (Vendor)</option>
+                    <option value="both">Both (Client and vendor)</option>
                   </select>
                 </label>
                 <label className="block text-[13px] text-[#39475C]">Industry
@@ -167,13 +180,52 @@ function LoginForm() {
 
             <div>
               <label className="block text-[13px] text-[#39475C]" htmlFor="password">Password</label>
-              <input id="password" type="password" required minLength={8} maxLength={128} autoComplete={mode === "login" ? "current-password" : "new-password"} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === "login" ? "Your password" : "8+ characters, not a common password"} className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none" />
+              <div className="relative mt-1.5">
+                <input
+                  id="password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={mode === "login" ? "Your password" : "8+ characters, not a common password"}
+                  className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 pr-10 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#546174] hover:text-[#172235]"
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
               {mode === "login" && (
                 <Link href="/reset-password" className="mt-1.5 inline-block text-[12px] text-[#2456A2] hover:underline">
                   Forgot password?
                 </Link>
               )}
             </div>
+
+            {mode === "register" && (
+              <div>
+                <label className="block text-[13px] text-[#39475C]" htmlFor="confirm-password">Confirm password</label>
+                <input
+                  id="confirm-password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={8}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your password"
+                  className="mt-1.5 h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F1F4F8] px-3 text-[14px] text-[#172235] placeholder-[#546174] focus:border-[#2456A2]/60 focus:outline-none"
+                />
+              </div>
+            )}
 
             {mode === "login" && mfaRequired && (
               <div>

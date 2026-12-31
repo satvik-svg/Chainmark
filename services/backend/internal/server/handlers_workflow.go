@@ -662,12 +662,12 @@ func (s *Server) handleUpdateRemediationStatus(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "invalid remediation status")
 		return
 	}
-	var clientOrgID, supplierOrgID, currentStatus string
+	var clientOrgID, supplierOrgID, currentStatus, connMode string
 	err := s.pool.QueryRow(r.Context(), `
-		SELECT c.client_org_id, c.supplier_org_id, rr.status
+		SELECT c.client_org_id, c.supplier_org_id, rr.status, c.mode
 		FROM remediation_requests rr JOIN connections c ON c.id = rr.connection_id
 		WHERE rr.id = $1
-	`, id).Scan(&clientOrgID, &supplierOrgID, &currentStatus)
+	`, id).Scan(&clientOrgID, &supplierOrgID, &currentStatus, &connMode)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "remediation not found")
 		return
@@ -676,12 +676,17 @@ func (s *Server) handleUpdateRemediationStatus(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusForbidden, "not authorized to update this remediation")
 		return
 	}
-	if (ac.ActiveOrgID == supplierOrgID && !(req.Status == "in_progress" && (currentStatus == "open" || currentStatus == "rejected") || req.Status == "submitted" && currentStatus == "in_progress")) || (ac.ActiveOrgID == clientOrgID && !(req.Status == "verified" || req.Status == "closed" && currentStatus == "verified" || req.Status == "rejected" && currentStatus == "submitted")) {
-		writeError(w, http.StatusForbidden, "invalid remediation transition for your organisation")
-		return
-	}
-	if req.Status == "verified" && currentStatus != "submitted" {
-		writeError(w, http.StatusBadRequest, "remediation must be submitted by the vendor before it can be verified as fixed")
+	if connMode != "private_only" {
+		if (ac.ActiveOrgID == supplierOrgID && !(req.Status == "in_progress" && (currentStatus == "open" || currentStatus == "rejected") || req.Status == "submitted" && currentStatus == "in_progress")) || (ac.ActiveOrgID == clientOrgID && !(req.Status == "verified" || req.Status == "closed" && currentStatus == "verified" || req.Status == "rejected" && currentStatus == "submitted")) {
+			writeError(w, http.StatusForbidden, "invalid remediation transition for your organisation")
+			return
+		}
+		if req.Status == "verified" && currentStatus != "submitted" {
+			writeError(w, http.StatusBadRequest, "remediation must be submitted by the vendor before it can be verified as fixed")
+			return
+		}
+	} else if ac.ActiveOrgID != clientOrgID {
+		writeError(w, http.StatusForbidden, "only the owning client can update private vendor remediations")
 		return
 	}
 	tag, err := s.pool.Exec(r.Context(), `UPDATE remediation_requests SET status = $1, updated_at = NOW() WHERE id = $2 AND status=$3`, req.Status, id, currentStatus)
@@ -834,9 +839,10 @@ func (s *Server) handleCreateRisk(w http.ResponseWriter, r *http.Request) {
 	var id string
 	var score int
 	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO risks (client_org_id, connection_id, name, description, risk_type, likelihood, impact, owner_user_id, opened_by, submission_id)
-		VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, NULLIF($8, '')::uuid, NULLIF($8, '')::uuid,NULLIF($9,'')::uuid) ON CONFLICT(client_org_id,opened_by,submission_id) DO NOTHING
- RETURNING id, risk_score
+		INSERT INTO risks (client_org_id, connection_id, risk_number, name, description, risk_type, likelihood, impact, owner_user_id, opened_by, submission_id)
+		VALUES ($1, NULLIF($2, '')::uuid, COALESCE((SELECT MAX(risk_number) FROM risks WHERE client_org_id = $1), 0) + 1, $3, $4, $5, $6, $7, NULLIF($8, '')::uuid, NULLIF($8, '')::uuid, NULLIF($9, '')::uuid)
+		ON CONFLICT(client_org_id,opened_by,submission_id) DO NOTHING
+		RETURNING id, risk_score
 	`, ac.ActiveOrgID, req.ConnectionID, req.Name, req.Description, req.RiskType, req.Likelihood, req.Impact, ac.UserID, submission).Scan(&id, &score)
 	if errors.Is(err, pgx.ErrNoRows) && submission != "" {
 		err = s.pool.QueryRow(r.Context(), `SELECT id,risk_score FROM risks WHERE client_org_id=$1 AND opened_by=$2 AND submission_id=$3`, ac.ActiveOrgID, ac.UserID, submission).Scan(&id, &score)

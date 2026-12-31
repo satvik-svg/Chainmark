@@ -29,8 +29,44 @@ function describeFilter(f: InsightFilter): string {
   return `${f.control_code || "All controls"} · ${f.criticality ? formatLabel(f.criticality) : "All criticalities"}`;
 }
 
+function formatAuditAction(action: string): string {
+  const map: Record<string, string> = {
+    "vendor.private_created": "Created private vendor",
+    "connection.updated": "Updated vendor settings",
+    "connection.upgraded_to_network": "Invited vendor to take over profile",
+    "document.uploaded": "Uploaded document",
+    "evidence.linked": "Linked evidence to control",
+    "evidence.unlinked": "Unlinked evidence from control",
+    "assessment.answers_saved": "Saved security profile answers",
+    "assessment.scoping_updated": "Updated scoping answers",
+    "risk.created": "Logged risk",
+    "risk.updated": "Updated risk",
+    "remediation.created": "Assigned fix task",
+    "remediation.status_changed": "Updated fix status",
+    "remediation.pushed_to_jira": "Pushed fix to Jira",
+    "threat.published": "Published threat alert",
+    "threat.responded": "Responded to threat alert",
+    "invite_link.created": "Created invite link",
+    "invite_link.accepted": "Accepted invite link",
+    "invite_link.revoked": "Revoked invite link",
+    "org.updated": "Updated organisation",
+    "integration.updated": "Updated integration",
+    "integration.jira_inbound_synced": "Synced status from Jira",
+    "auth.password_changed": "Changed password",
+  };
+  return map[action] || formatLabel(action.replace(/\./g, " "));
+}
+
+function formatSourceLayer(layer?: string): string {
+  if (!layer || layer === "unanswered") return "Not answered";
+  if (layer === "vendor_official") return "Vendor profile";
+  if (layer === "client_ai_private") return "Client private record";
+  return formatLabel(layer);
+}
+
 export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => void }) {
   const [controlCode, setControlCode] = useState("D.1");
+  const [controls, setControls] = useState<any[]>([]);
   const [criticality, setCriticality] = useState("");
   const [results, setResults] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
@@ -118,6 +154,7 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
     runQuery(currentFilter);
     loadSaved();
     loadAudit().catch(() => {});
+    apiFetch("/api/v1/framework/active").then((f) => setControls(f.controls || [])).catch(() => {});
   }, []);
 
   return (
@@ -130,16 +167,29 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           </p>
         </div>
 
-        <div className="space-y-4 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4">
+        <div className="space-y-4 rounded-[14px] border border-[#172235]/8 bg-[#F1F4F8] p-4 print:hidden">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1.5">
-              <input value={controlCode} onChange={(e) => setControlCode(e.target.value)} placeholder="Control code (e.g. D.1, K.1)" className={`w-48 font-mono ${INPUT_CLS}`} />
+              <input
+                list="cm-control-codes"
+                value={controlCode}
+                onChange={(e) => setControlCode(e.target.value)}
+                placeholder="Search control (e.g. D.1)"
+                className={`w-64 ${INPUT_CLS}`}
+              />
+              <datalist id="cm-control-codes">
+                {controls.map((c) => (
+                  <option key={c.id} value={c.code}>{c.code} — {c.title}</option>
+                ))}
+              </datalist>
               <InfoTip align="left" text="Look up one security control across all vendors (e.g. D.1 = MFA, B.2 = SOC 2, K.1 = AI data use)." />
             </div>
             <select value={criticality} onChange={(e) => setCriticality(e.target.value)} className={INPUT_CLS}>
               <option value="">All criticalities</option>
               <option value="critical">Critical</option>
               <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
             </select>
             <button onClick={() => runQuery(currentFilter)} className={BTN_PRIMARY}>
               <Search className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -188,10 +238,10 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           <table className="w-full text-left">
             <thead>
               <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
-                <th className="px-5 py-3 font-normal">Supplier</th>
+                <th className="px-5 py-3 font-normal">Vendor</th>
                 <th className="px-5 py-3 font-normal">Control</th>
                 <th className="px-5 py-3 font-normal">Recorded value</th>
-                <th className="px-5 py-3 font-normal">Source layer</th>
+                <th className="px-5 py-3 font-normal">Source</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#172235]/6 text-[13px]">
@@ -227,7 +277,7 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
                       ? "Unanswered"
                       : JSON.stringify(r.value)}
                   </td>
-                  <td className="px-5 py-3 font-mono text-[12px] text-[#546174]">{r.source_layer}</td>
+                  <td className="px-5 py-3 text-[12px] text-[#546174]">{formatSourceLayer(r.source_layer)}</td>
                 </tr>
               ))}
             </tbody>
@@ -242,14 +292,14 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
             <h2 className="text-[20px] font-medium text-[#172235]">Audit log</h2>
             <p className="mt-0.5 text-[13px] text-[#546174]">Timestamped history of workspace activity.</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
             <button
               type="button"
               onClick={() => window.print()}
               className={BTN_SECONDARY}
             >
               <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
-              Export PDF report
+              Print / Save as PDF
             </button>
             <a href="/api/v1/audit-logs/export.csv" className={BTN_SECONDARY}>
               <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -262,10 +312,10 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
           <table className="w-full text-left">
             <thead>
               <tr className="border-b border-[#172235]/8 text-[12px] text-[#546174]">
-                <th className="px-5 py-3 font-normal">Timestamp (UTC)</th>
+                <th className="px-5 py-3 font-normal">Time</th>
                 <th className="px-5 py-3 font-normal">Actor</th>
                 <th className="px-5 py-3 font-normal">Action</th>
-                <th className="px-5 py-3 font-normal">Resource</th>
+                <th className="px-5 py-3 font-normal">Item</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#172235]/6 text-[13px]">
@@ -283,10 +333,12 @@ export function InsightsAuditModule({ onNotify }: { onNotify: (m: string) => voi
               )}
               {!auditLoading && auditLogs.slice(0, 25).map((al) => (
                 <tr key={al.id}>
-                  <td className="px-5 py-2.5 font-mono text-[12px] tabular-nums text-[#546174]">{new Date(al.created_at).toISOString()}</td>
+                  <td className="px-5 py-2.5 text-[12px] tabular-nums text-[#546174]">
+                    {new Date(al.created_at).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                  </td>
                   <td className="px-5 py-2.5 text-[#172235]">{al.actor_label}</td>
-                  <td className="px-5 py-2.5 font-mono text-[12px] text-[#2456A2]">{al.action}</td>
-                  <td className="px-5 py-2.5 font-mono text-[12px] text-[#546174]">{al.resource_type} · {al.resource_id?.slice(0, 8)}</td>
+                  <td className="px-5 py-2.5 font-medium text-[#2456A2]">{formatAuditAction(al.action)}</td>
+                  <td className="px-5 py-2.5 capitalize text-[12px] text-[#546174]">{String(al.resource_type || "").replace(/_/g, " ") || "Workspace"}</td>
                 </tr>
               ))}
             </tbody>

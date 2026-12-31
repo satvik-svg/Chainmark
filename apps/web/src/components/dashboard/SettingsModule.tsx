@@ -3,10 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bell,
+  Building2,
   ChevronDown,
   Download,
   GitMerge,
   KeyRound,
+  Link2,
   LogIn,
   type LucideIcon,
   MessageSquareText,
@@ -14,6 +16,7 @@ import {
   Smartphone,
   Ticket,
   Upload,
+  User,
   Users,
   Webhook,
 } from "lucide-react";
@@ -26,6 +29,8 @@ const SOURCES = {
   session: "/api/v1/auth/session",
   org: "/api/v1/org",
   users: "/api/v1/org/users",
+  inviteLinks: "/api/v1/invite-links",
+  federated: "/api/v1/federated/overview",
   sso: "/api/v1/sso/config",
   integrations: "/api/v1/integrations",
   webhooks: "/api/v1/webhooks",
@@ -143,6 +148,11 @@ export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean;
 
       <Group title="Your account">
         {row(
+          "account", User, "Account details", "Update your display name or change your password",
+          when("session", { label: data.session?.user?.full_name || "Signed in", tone: "on" }),
+          <AccountPanel user={data.session?.user} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
           "mfa", Smartphone, "Two-factor sign-in", "Ask for a code from your phone each time you sign in",
           when("session", mfaOn ? { label: "On", tone: "on" } : { label: "Off", tone: "attention" }),
           <MfaPanel enabled={mfaOn} onNotify={onNotify} reload={reload} />,
@@ -151,9 +161,19 @@ export function SettingsModule({ viewer = false, onNotify }: { viewer?: boolean;
 
       <Group title="Organisation">
         {row(
-          "team", Users, "Team members", "Who can open this workspace and what they can do",
+          "org_profile", Building2, "Organisation details", "Company name, primary domain, and industry",
+          when("org", { label: data.org?.name || "Configured", tone: "on" }),
+          <OrgProfilePanel org={data.org} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
+          "team", Users, "Team members & invite links", "Manage workspace members and shareable teammate invite links",
           when("users", { label: countLabel(users.length, "person", "people"), tone: "on" }),
-          <TeamPanel users={users} myId={data.session?.user?.id} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+          <TeamPanel users={users} inviteLinks={data.inviteLinks?.invite_links || []} myId={data.session?.user?.id} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
+        )}
+        {row(
+          "subsidiaries", GitMerge, "Subsidiaries", "Link branch or child companies under your organisation",
+          when("federated", counted((data.federated?.sub_entities || []).length, "subsidiary")),
+          <SubsidiariesPanel fed={data.federated} isAdmin={isAdmin} onNotify={onNotify} reload={reload} />,
         )}
         {row(
           "sso", LogIn, "Single sign-on", "Details of your company login, such as Okta or Entra ID",
@@ -386,9 +406,167 @@ function MfaPanel({ enabled, onNotify, reload }: PanelProps & { enabled: boolean
   );
 }
 
-function TeamPanel({ users, myId, isAdmin, onNotify, reload }: PanelProps & { users: any[]; myId?: string; isAdmin: boolean }) {
-  const [form, setForm] = useState({ email: "", role: "analyst" });
+function AccountPanel({ user, onNotify, reload }: PanelProps & { user: any }) {
+  const [fullName, setFullName] = useState(user?.full_name || "");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const { busy, error, run } = useAction();
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (newPassword && newPassword !== confirmPassword) {
+          onNotify("New passwords do not match.");
+          return;
+        }
+        run(async () => {
+          await apiFetch("/api/v1/auth/account", {
+            method: "PATCH",
+            body: JSON.stringify({
+              full_name: fullName.trim() || undefined,
+              current_password: currentPassword || undefined,
+              new_password: newPassword || undefined,
+            }),
+          });
+          setCurrentPassword("");
+          setNewPassword("");
+          setConfirmPassword("");
+          onNotify("Account updated.");
+          await reload("session");
+        });
+      }}
+      className="space-y-4"
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Full name">
+          <input required value={fullName} onChange={(e) => setFullName(e.target.value)} className={INPUT_CLS} />
+        </Field>
+        <Field label="Email">
+          <input readOnly value={user?.email || ""} className={`${INPUT_CLS} opacity-75`} />
+        </Field>
+      </div>
+      <div className="grid gap-3 border-t border-[#172235]/8 pt-4 sm:grid-cols-3">
+        <Field label="Current password" hint="Only needed if changing password">
+          <input type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className={INPUT_CLS} />
+        </Field>
+        <Field label="New password" hint="At least 10 characters">
+          <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className={INPUT_CLS} />
+        </Field>
+        <Field label="Confirm new password">
+          <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className={INPUT_CLS} />
+        </Field>
+      </div>
+      <ActionError message={error} />
+      <button type="submit" disabled={busy} className={BTN_PRIMARY}>
+        {busy ? "Saving…" : "Save account"}
+      </button>
+    </form>
+  );
+}
+
+function OrgProfilePanel({ org, isAdmin, onNotify, reload }: PanelProps & { org: any; isAdmin: boolean }) {
+  const [name, setName] = useState(org?.name || "");
+  const [domain, setDomain] = useState(org?.primary_domain || "");
+  const [industry, setIndustry] = useState(org?.industry || "");
+  const { busy, error, run } = useAction();
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          await apiFetch("/api/v1/org", {
+            method: "PATCH",
+            body: JSON.stringify({
+              name: name.trim(),
+              primary_domain: domain.trim(),
+              industry: industry.trim(),
+            }),
+          });
+          onNotify("Organisation details saved.");
+          await reload("org", "session");
+        });
+      }}
+      className="space-y-4"
+    >
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Organisation name">
+          <input required disabled={!isAdmin} value={name} onChange={(e) => setName(e.target.value)} className={INPUT_CLS} />
+        </Field>
+        <Field label="Primary domain">
+          <input disabled={!isAdmin} value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="company.com" className={INPUT_CLS} />
+        </Field>
+        <Field label="Industry">
+          <input disabled={!isAdmin} value={industry} onChange={(e) => setIndustry(e.target.value)} placeholder="Technology" className={INPUT_CLS} />
+        </Field>
+      </div>
+      <ActionError message={error} />
+      {isAdmin ? (
+        <button type="submit" disabled={busy} className={BTN_PRIMARY}>
+          {busy ? "Saving…" : "Save organisation"}
+        </button>
+      ) : (
+        <AdminOnly show>Only owners and admins can edit organisation details</AdminOnly>
+      )}
+    </form>
+  );
+}
+
+function SubsidiariesPanel({ fed, isAdmin, onNotify, reload }: PanelProps & { fed: any; isAdmin: boolean }) {
+  const [subForm, setSubForm] = useState({ name: "", domain: "" });
+  const { busy, error, run } = useAction();
+  const subs: any[] = fed?.sub_entities || [];
+
+  return (
+    <div className="space-y-4">
+      <p className="text-[13px] text-[#546174]">
+        Link regional branches or child companies to roll up vendor totals ({fed?.rolled_up_vendors || 0} vendors · {fed?.rolled_up_risks || 0} open risks).
+      </p>
+      {subs.length > 0 && (
+        <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
+          {subs.map((se: any) => (
+            <li key={se.id} className="flex items-center justify-between py-2.5 text-[13px]">
+              <span className="font-medium text-[#172235]">{se.name}</span>
+              <span className="font-mono text-[12px] text-[#546174]">{se.vendor_count} vendors · {se.open_risks} risks</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {isAdmin && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              await apiFetch("/api/v1/federated/sub-entities", { method: "POST", body: JSON.stringify(subForm) });
+              setSubForm({ name: "", domain: "" });
+              onNotify("Subsidiary linked.");
+              await reload("federated");
+            });
+          }}
+          className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+        >
+          <Field label="Subsidiary name">
+            <input required value={subForm.name} onChange={(e) => setSubForm({ ...subForm, name: e.target.value })} placeholder="e.g. Acme Europe" className={INPUT_CLS} />
+          </Field>
+          <Field label="Domain">
+            <input value={subForm.domain} onChange={(e) => setSubForm({ ...subForm, domain: e.target.value })} placeholder="acme.eu" className={INPUT_CLS} />
+          </Field>
+          <button type="submit" disabled={busy} className={BTN_PRIMARY}>{busy ? "Linking…" : "Link subsidiary"}</button>
+        </form>
+      )}
+      <ActionError message={error} />
+    </div>
+  );
+}
+
+function TeamPanel({ users, inviteLinks, myId, isAdmin, onNotify, reload }: PanelProps & { users: any[]; inviteLinks: any[]; myId?: string; isAdmin: boolean }) {
+  const [linkForm, setLinkForm] = useState({ target_email: "", role: "analyst", multi_use: false });
+  const [createdUrl, setCreatedUrl] = useState("");
+  const { busy, error, run } = useAction();
+  const memberLinks = inviteLinks.filter((l) => l.purpose === "org_member");
+
   return (
     <>
       <ul className="divide-y divide-[#172235]/8 border-y border-[#172235]/8">
@@ -410,7 +588,7 @@ function TeamPanel({ users, myId, isAdmin, onNotify, reload }: PanelProps & { us
                   const role = e.target.value;
                   run(async () => {
                     await apiFetch(`/api/v1/org/users/${u.id}/role`, { method: "PATCH", body: JSON.stringify({ role }) });
-                    onNotify("Role updated");
+                    onNotify("Role updated.");
                     await reload("users", "session");
                   });
                 }}
@@ -422,29 +600,98 @@ function TeamPanel({ users, myId, isAdmin, onNotify, reload }: PanelProps & { us
           </li>
         ))}
       </ul>
+
       {isAdmin && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            run(async () => {
-              await apiFetch("/api/v1/org/users/invite", { method: "POST", body: JSON.stringify(form) });
-              setForm({ email: "", role: "analyst" });
-              onNotify("Teammate added");
-              await reload("users");
-            });
-          }}
-          className="grid items-start gap-3 sm:grid-cols-[minmax(0,1fr)_130px_auto]"
-        >
-          <Field label="Add a teammate" hint="They need a Chainmark account first. Use the email they signed up with.">
-            <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="name@company.com" className={INPUT_CLS} />
-          </Field>
-          <Field label="Role">
-            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className={INPUT_CLS}>
-              {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
-            </select>
-          </Field>
-          <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>Add</button>
-        </form>
+        <div className="space-y-4 rounded-[12px] border border-[#172235]/8 bg-[#F8F9FB] p-4">
+          <div className="flex items-center gap-2 text-[14px] font-medium text-[#172235]">
+            <Link2 className="h-4 w-4 text-[#2456A2]" />
+            <span>Create teammate invite link</span>
+          </div>
+          <p className="text-[12.5px] text-[#546174]">
+            Share this link over Slack, Teams, or email. Anyone who opens it can sign up or sign in and join this workspace automatically.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              run(async () => {
+                const res = await apiFetch("/api/v1/invite-links", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    purpose: "org_member",
+                    target_email: linkForm.target_email.trim(),
+                    role: linkForm.role,
+                    multi_use: linkForm.multi_use,
+                    expires_in_days: 14,
+                  }),
+                });
+                setCreatedUrl(res.invite_url || "");
+                setLinkForm({ target_email: "", role: "analyst", multi_use: false });
+                onNotify("Teammate invite link created.");
+                await reload("inviteLinks");
+              });
+            }}
+            className="space-y-3"
+          >
+            <div className="grid items-start gap-3 sm:grid-cols-[minmax(0,1fr)_140px_auto]">
+              <Field label="Lock to email (optional)" hint="Leave blank so any teammate with the link can join.">
+                <input type="email" value={linkForm.target_email} onChange={(e) => setLinkForm({ ...linkForm, target_email: e.target.value })} placeholder="teammate@company.com" className={INPUT_CLS} />
+              </Field>
+              <Field label="Role">
+                <select value={linkForm.role} onChange={(e) => setLinkForm({ ...linkForm, role: e.target.value })} className={INPUT_CLS}>
+                  {ROLES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                </select>
+              </Field>
+              <button type="submit" disabled={busy} className={`${BTN_PRIMARY} sm:mt-[26px]`}>
+                {busy ? "Creating…" : "Create invite link"}
+              </button>
+            </div>
+            <label className="inline-flex items-center gap-2 text-[12.5px] text-[#39475C]">
+              <input type="checkbox" checked={linkForm.multi_use} onChange={(e) => setLinkForm({ ...linkForm, multi_use: e.target.checked })} />
+              Allow multiple teammates to use this link (valid for 14 days)
+            </label>
+          </form>
+
+          {createdUrl && (
+            <CopyValue label="Shareable invite link" value={createdUrl} note="Share this link with your teammate. Expires in 14 days." />
+          )}
+
+          {memberLinks.length > 0 && (
+            <div className="space-y-2 border-t border-[#172235]/8 pt-3">
+              <div className="text-[12px] font-medium text-[#546174]">Active & recent teammate links</div>
+              <ul className="divide-y divide-[#172235]/8">
+                {memberLinks.map((l) => (
+                  <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-[12.5px]">
+                    <div>
+                      <span className="font-medium text-[#172235]">{l.target_email || "Anyone with link"}</span>
+                      <span className="mx-1.5 text-[#546174]">·</span>
+                      <span className="capitalize text-[#39475C]">{l.role}</span>
+                      <span className="mx-1.5 text-[#546174]">·</span>
+                      <span className="text-[#546174]">
+                        {l.status === "active" ? `Expires ${shortDate(l.expires_at)}` : formatLabel(l.status)}
+                      </span>
+                    </div>
+                    {l.status === "active" && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          run(async () => {
+                            await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
+                            onNotify("Invite link revoked.");
+                            await reload("inviteLinks");
+                          })
+                        }
+                        className={BTN_QUIET}
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
       )}
       <ActionError message={error} />
       <p className="text-[#546174]">{ROLES.map((r) => `${r.label} ${r.about}`).join(" · ")}</p>

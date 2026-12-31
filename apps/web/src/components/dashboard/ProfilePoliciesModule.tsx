@@ -290,6 +290,16 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
     );
   }
 
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
+
   const activeScopingCount = (fw.scoping_questions || []).filter((sq: any) => (scoping[sq.code] ?? true) === true).length;
   const groupsToRender =
     activeDomain === "ALL"
@@ -582,8 +592,23 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
             </div>
           )}
 
-          {/* Domain Navigation Pills */}
-          <div className="flex flex-wrap gap-2">
+          {/* Domain Navigation: dropdown on mobile, pills on desktop */}
+          <div className="sm:hidden">
+            <label className="mb-1 block text-[12px] font-medium text-[#39475C]">Category</label>
+            <select
+              aria-label="Filter controls by category"
+              value={activeDomain}
+              onChange={(e) => setActiveDomain(e.target.value)}
+              className={`w-full ${INPUT_CLS}`}
+            >
+              <option value="ALL">All categories ({visibleControls.length})</option>
+              <option value="UNANSWERED">Remaining ({visibleControls.length - totalAnswered})</option>
+              {domainGroups.map((g) => (
+                <option key={g.code} value={g.code}>{g.code} · {g.name} ({g.answered}/{g.controls.length})</option>
+              ))}
+            </select>
+          </div>
+          <div className="hidden flex-wrap gap-2 sm:flex">
             <button
               type="button"
               onClick={() => setActiveDomain("ALL")}

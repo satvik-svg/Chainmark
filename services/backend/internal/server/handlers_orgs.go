@@ -312,16 +312,18 @@ func (s *Server) handleCreatePrivateVendor(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	norm := normalizeOrgName(req.Name)
+	dom := strings.ToLower(strings.TrimSpace(req.Domain))
 	var dupExists bool
 	_ = s.pool.QueryRow(r.Context(), `
 		SELECT EXISTS(
 			SELECT 1 FROM connections c
 			JOIN organisations o ON o.id = c.supplier_org_id
-			WHERE c.client_org_id = $1 AND o.normalized_name = $2
+			WHERE c.client_org_id = $1
+			  AND (o.normalized_name = $2 OR ($3 <> '' AND lower(COALESCE(o.primary_domain, '')) = $3))
 		)
-	`, ac.ActiveOrgID, norm).Scan(&dupExists)
+	`, ac.ActiveOrgID, norm, dom).Scan(&dupExists)
 	if dupExists {
-		writeError(w, http.StatusConflict, "a vendor with this name already exists in your portfolio")
+		writeError(w, http.StatusConflict, "A vendor with this name or domain already exists in your portfolio.")
 		return
 	}
 	slug := fmt.Sprintf("priv-%s-%d", norm, time.Now().UnixNano()%1000000)
@@ -427,6 +429,28 @@ func (s *Server) handleInviteNetworkVendor(w http.ResponseWriter, r *http.Reques
 	if req.InviteEmail != "" && !isValidEmail(req.InviteEmail) {
 		writeError(w, http.StatusBadRequest, "please provide a valid vendor invite email")
 		return
+	}
+	// Prevent duplicate vendor invites/connections matching existing email or domain
+	{
+		dom := strings.ToLower(strings.TrimSpace(req.Domain))
+		var dupInvite bool
+		_ = s.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(
+				SELECT 1 FROM connections c
+				JOIN organisations o ON o.id = c.supplier_org_id
+				WHERE c.client_org_id = $1
+				  AND c.mode IN ('private_only', 'network_invited', 'network_connected')
+				  AND (
+				    ($2 <> '' AND lower(COALESCE(c.invite_email, '')) = $2)
+				    OR ($3 <> '' AND lower(COALESCE(o.primary_domain, '')) = $3)
+				    OR ($4 <> '' AND c.supplier_org_id::text = $4)
+				  )
+			)
+		`, ac.ActiveOrgID, req.InviteEmail, dom, req.ExistingSupplierID).Scan(&dupInvite)
+		if dupInvite {
+			writeError(w, http.StatusConflict, "This vendor is already invited or connected in your portfolio.")
+			return
+		}
 	}
 	if req.InviteEmail != "" {
 		// Durable checks (shared by every serverless instance): one email per

@@ -140,7 +140,12 @@ export default function PublicTrustProfilePage() {
 
             {(data.summary.highlights || []).length > 0 && (
               <section className="rounded-[14px] border border-[#172235]/10 bg-white p-6 space-y-3">
-                <h2 className="text-[16px] font-semibold text-[#172235]">Key attested controls</h2>
+                <div>
+                  <h2 className="text-[16px] font-semibold text-[#172235]">Key security highlights</h2>
+                  <p className="mt-0.5 text-[12.5px] text-[#546174]">
+                    Showing core governance, certification, MFA, and encryption controls attested by this vendor. Sign in to view all {data.summary.total_controls} controls.
+                  </p>
+                </div>
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   {data.summary.highlights.map((h: any) => (
                     <div key={h.code} className="flex items-center gap-2.5 rounded-[10px] border border-[#172235]/8 bg-[#F8F9FB] px-3.5 py-2.5 text-[13px]">
