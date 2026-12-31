@@ -620,7 +620,8 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 	if side == "supplier" {
 		query = `
 			SELECT c.id, c.client_org_id, co.name, COALESCE(co.primary_domain, ''), c.supplier_org_id, so.name,
-			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default Standard Policy'),
+			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id,
+			       COALESCE(p.name, (SELECT dp.name FROM policies dp WHERE dp.client_org_id = c.client_org_id AND dp.is_default = TRUE LIMIT 1), 'Standard Enterprise Policy'),
 			       c.invite_email, c.next_review_due_at, c.created_at
 			FROM connections c
 			JOIN organisations co ON co.id = c.client_org_id
@@ -633,7 +634,8 @@ func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 	} else {
 		query = `
 			SELECT c.id, c.client_org_id, co.name, COALESCE(so.primary_domain, ''), c.supplier_org_id, so.name,
-			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id, COALESCE(p.name, 'Default Standard Policy'),
+			       c.product_id, COALESCE(pr.name, ''), c.mode, c.criticality, c.policy_id,
+			       COALESCE(p.name, (SELECT dp.name FROM policies dp WHERE dp.client_org_id = c.client_org_id AND dp.is_default = TRUE LIMIT 1), 'Standard Enterprise Policy'),
 			       c.invite_email, c.next_review_due_at, c.created_at
 			FROM connections c
 			JOIN organisations co ON co.id = c.client_org_id

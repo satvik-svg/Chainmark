@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Plus, ChevronDown, ChevronUp, SlidersHorizontal, X, FileText, Upload, Download } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { controlsInScope, isControlAnswered } from "@/lib/profile";
+import { useUnsavedChanges } from "@/lib/unsaved";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { ProfileSkeleton, Skeleton } from "@/components/ui/Skeleton";
 
@@ -282,6 +283,8 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
     }
   }
 
+  useUnsavedChanges(dirty, "You have unsaved security profile answers. Leave without saving?");
+
   if (!fw) {
     return profileError ? (
       <div className="py-10 text-[14px] text-[#546174]">{profileError}</div>
@@ -289,16 +292,6 @@ export function MyProfileModule({ onNotify }: { onNotify: (m: string) => void })
       <ProfileSkeleton />
     );
   }
-
-  useEffect(() => {
-    if (!dirty) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [dirty]);
 
   const activeScopingCount = (fw.scoping_questions || []).filter((sq: any) => (scoping[sq.code] ?? true) === true).length;
   const groupsToRender =

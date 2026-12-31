@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Minus, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { confirmLeaveIfDirty, useUnsavedChanges } from "@/lib/unsaved";
 import { BTN_PRIMARY, BTN_QUIET, BTN_SECONDARY, CARD_CLS, Field, INPUT_CLS, LoadError, PageHeader, SearchInput, Segmented } from "@/components/ui/Controls";
 import { InfoTip } from "@/components/ui/InfoTip";
 import { TableRowsSkeleton } from "@/components/ui/Skeleton";
@@ -347,6 +348,10 @@ function PolicyBuilder({
   const [recoveryHours, setRecoveryHours] = useState(() => templateLimit(RECOVERY_CONTROL, DEFAULT_RECOVERY_HOURS));
   const [required, setRequired] = useState<Set<string>>(() => (template ? requiredIds(template, controls) : new Set(controls.map((c) => c.id))));
   const [saving, setSaving] = useState(false);
+  const initialName = template ? `${template.name} (copy)` : "";
+  const initialDesc = template?.description || "";
+  const isDirty = !saving && (name !== initialName || description !== initialDesc || Boolean(name.trim()));
+  useUnsavedChanges(isDirty, "You have unsaved policy changes. Leave without creating this policy?");
 
   async function createPolicy(e: React.FormEvent) {
     e.preventDefault();
@@ -417,7 +422,16 @@ function PolicyBuilder({
             {required.size === 0 && ". Choose at least one"}
           </p>
           <div className="flex gap-2">
-            <button type="button" onClick={onClose} className={BTN_SECONDARY}>Cancel</button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!confirmLeaveIfDirty()) return;
+                onClose();
+              }}
+              className={BTN_SECONDARY}
+            >
+              Cancel
+            </button>
             <button type="submit" disabled={saving || !name.trim() || required.size === 0} className={BTN_PRIMARY}>
               {saving ? "Creating…" : "Create policy"}
             </button>

@@ -198,7 +198,7 @@ export function DiscoverVendors({
                   Only people at {org.name} see this list. Open a vendor to move it to another folder.
                 </p>
               )}
-              <PolicyField policies={reference.policies} value={policy} onChange={setPolicy} className="w-full sm:w-[240px]" />
+              <PolicyField policies={reference.policies} value={policy} onChange={setPolicy} className="w-full sm:w-[280px]" />
             </div>
           )}
           {failed || (

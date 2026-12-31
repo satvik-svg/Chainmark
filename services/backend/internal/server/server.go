@@ -133,6 +133,7 @@ func (s *Server) buildRouter() chi.Router {
 		r.Post("/public/approvals/{token}/decide", s.handleDecidePublicApproval)
 		r.Get("/public/trust/{slug}", s.handleGetPublicTrustProfile)
 		r.Get("/public/invites/{token}", s.handleGetPublicInvite)
+		r.Get("/public/session", s.handleGetPublicSession)
 		r.Post("/integrations/jira/webhook", s.handleJiraInboundWebhook)
 		r.Get("/integrations/{provider}/oauth/callback", s.handleIntegrationOAuthCallback)
 		// Scheduled jobs for serverless deployments (Vercel Cron sends GET with a Bearer CRON_SECRET).
@@ -224,6 +225,7 @@ func (s *Server) buildRouter() chi.Router {
 			r.Get("/action-centre", s.handleActionCentre)
 			r.Get("/connections/{id}/reviews", s.handleListConnectionReviews)
 			r.Post("/connections/{id}/reviews", s.handleCreateConnectionReview)
+			r.Delete("/connections/{id}/reviews/latest", s.handleUndoLatestConnectionReview)
 			r.Put("/connections/{id}/controls/{controlId}/review", s.handleUpsertControlReview)
 			r.Get("/connections/{id}/discussions", s.handleListDiscussions)
 			r.Post("/connections/{id}/discussions", s.handlePostDiscussionMessage)

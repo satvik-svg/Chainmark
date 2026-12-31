@@ -1,14 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Building2, ClipboardCheck, Users } from "lucide-react";
+import { ClipboardCheck, Users } from "lucide-react";
 import { PageHeader, SectionTabs } from "@/components/ui/Controls";
 import { type Group, IndustryGroups } from "./IndustryGroups";
 import { Section, useLoad } from "./shared";
 import { needsAnswer, type ReviewSharing, SharedReviews } from "./SharedReviews";
-import { type CompanyGroup, Subsidiaries } from "./Subsidiaries";
 
-type SectionKey = "groups" | "reviews" | "subsidiaries";
+type SectionKey = "groups" | "reviews";
 
 export function Communities({
   role,
@@ -31,10 +30,9 @@ export function Communities({
   const tabs = useRef<HTMLDivElement>(null);
   const groups = useLoad<{ communities: Group[] }>("/api/v1/communities");
   const reviews = useLoad<ReviewSharing>("/api/v1/review-sharing/grants", activityTick);
-  const company = useLoad<CompanyGroup>("/api/v1/federated/overview", activityTick);
 
   useEffect(() => {
-    if (targetTab?.tab === "reviews" || targetTab?.tab === "subsidiaries") setSection(targetTab.tab);
+    if (targetTab?.tab === "reviews") setSection("reviews");
   }, [targetTab?.nonce]);
 
   const grants = reviews.data?.grants || [];
@@ -42,7 +40,6 @@ export function Communities({
     { key: "groups" as const, label: "Industry groups", about: "Warnings from companies like yours", icon: Users },
     // Buyers review vendors, so a vendor has none to share or to ask for.
     ...(supplier && !grants.length ? [] : [{ key: "reviews" as const, label: "Shared reviews", about: "How others rated your vendors", icon: ClipboardCheck, count: grants.filter(needsAnswer).length }]),
-    { key: "subsidiaries" as const, label: "Subsidiaries", about: "Companies your company owns", icon: Building2 },
   ];
 
   function show(next: SectionKey) {
@@ -72,11 +69,6 @@ export function Communities({
               onNotify={onNotify}
             />
           )}
-        </Section>
-      </div>
-      <div hidden={section !== "subsidiaries"}>
-        <Section from={company}>
-          {(d) => <Subsidiaries group={d} admin={role === "owner" || role === "admin"} reload={company.reload} onOrgsChanged={onChanged} onNotify={onNotify} />}
         </Section>
       </div>
     </div>

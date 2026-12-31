@@ -478,7 +478,10 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		       replies.affected, replies.investigating, replies.fixed, replies.not_affected,
 		       (SELECT count(DISTINCT c.supplier_org_id) FROM connections c
 		        WHERE c.client_org_id = $1 AND c.mode = 'network_connected'
-		          AND (t.target_supplier_ids IS NULL OR c.supplier_org_id = ANY(t.target_supplier_ids))) AS total_vendors,
+		          AND (
+		              (t.target_supplier_ids IS NOT NULL AND c.supplier_org_id = ANY(t.target_supplier_ids))
+		              OR (t.target_supplier_ids IS NULL AND (t.created_by_org_id IS NULL OR COALESCE(c.approved_at, c.created_at) <= t.published_at))
+		          )) AS total_vendors,
 		       (t.target_supplier_ids IS NOT NULL AND cardinality(t.target_supplier_ids) > 0) AS is_targeted
 		FROM emerging_threats t
 		LEFT JOIN organisations po ON po.id = t.created_by_org_id
@@ -493,7 +496,10 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		    WHERE r2.threat_id = t.id AND EXISTS (
 		        SELECT 1 FROM connections c
 		        WHERE c.supplier_org_id = r2.supplier_org_id AND c.client_org_id = $1 AND c.mode = 'network_connected'
-		          AND (t.target_supplier_ids IS NULL OR c.supplier_org_id = ANY(t.target_supplier_ids))
+		          AND (
+		              (t.target_supplier_ids IS NOT NULL AND c.supplier_org_id = ANY(t.target_supplier_ids))
+		              OR (t.target_supplier_ids IS NULL AND (t.created_by_org_id IS NULL OR COALESCE(c.approved_at, c.created_at) <= t.published_at))
+		          )
 		    )
 		) replies
 		WHERE t.created_by_org_id IS NULL
@@ -501,7 +507,11 @@ func (s *Server) handleListThreats(w http.ResponseWriter, r *http.Request) {
 		   OR (EXISTS (
 		       SELECT 1 FROM connections c
 		       WHERE c.client_org_id = t.created_by_org_id AND c.supplier_org_id = $1 AND c.mode = 'network_connected'
-		   ) AND (t.target_supplier_ids IS NULL OR $1 = ANY(t.target_supplier_ids)))
+		         AND (
+		             (t.target_supplier_ids IS NOT NULL AND $1 = ANY(t.target_supplier_ids))
+		             OR (t.target_supplier_ids IS NULL AND COALESCE(c.approved_at, c.created_at) <= t.published_at)
+		         )
+		   ))
 		   OR EXISTS (
 		       SELECT 1 FROM federated_sub_entities f
 		       WHERE f.parent_org_id = t.created_by_org_id AND f.child_org_id = $1
@@ -597,21 +607,40 @@ func (s *Server) handlePublishThreat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var targetSuppliers any
-	if scope == "private" && req.RecipientOrgIDs != nil {
-		if len(req.RecipientOrgIDs) == 0 {
-			writeError(w, http.StatusBadRequest, "Select at least one connected vendor, or omit recipient_org_ids to notify all connected vendors.")
-			return
-		}
-		clean := make([]string, 0, len(req.RecipientOrgIDs))
-		for _, rid := range req.RecipientOrgIDs {
-			rid = strings.TrimSpace(rid)
-			if !isValidUUID(rid) {
-				writeError(w, http.StatusBadRequest, "Invalid recipient vendor id.")
+	if scope == "private" {
+		if req.RecipientOrgIDs != nil {
+			if len(req.RecipientOrgIDs) == 0 {
+				writeError(w, http.StatusBadRequest, "Select at least one connected vendor, or omit recipient_org_ids to notify all connected vendors.")
 				return
 			}
-			clean = append(clean, rid)
+			clean := make([]string, 0, len(req.RecipientOrgIDs))
+			for _, rid := range req.RecipientOrgIDs {
+				rid = strings.TrimSpace(rid)
+				if !isValidUUID(rid) {
+					writeError(w, http.StatusBadRequest, "Invalid recipient vendor id.")
+					return
+				}
+				clean = append(clean, rid)
+			}
+			targetSuppliers = clean
+		} else {
+			// Snapshot connected vendors at send time so vendors joining later are not asked to respond to past alerts.
+			snap := []string{}
+			if rows, qErr := s.pool.Query(r.Context(), `
+				SELECT DISTINCT supplier_org_id::text
+				FROM connections
+				WHERE client_org_id = $1 AND mode = 'network_connected'
+			`, ac.ActiveOrgID); qErr == nil {
+				for rows.Next() {
+					var sid string
+					if rows.Scan(&sid) == nil {
+						snap = append(snap, sid)
+					}
+				}
+				rows.Close()
+			}
+			targetSuppliers = snap
 		}
-		targetSuppliers = clean
 	}
 
 	var id string
@@ -652,7 +681,10 @@ func (s *Server) handleGetThreatMetrics(w http.ResponseWriter, r *http.Request) 
 		LEFT JOIN emerging_threat_responses tr ON tr.threat_id = $1 AND tr.supplier_org_id = so.id
 		WHERE c.client_org_id = $2
 		  AND c.mode = 'network_connected'
-		  AND (t.target_supplier_ids IS NULL OR so.id = ANY(t.target_supplier_ids))
+		  AND (
+		      (t.target_supplier_ids IS NOT NULL AND so.id = ANY(t.target_supplier_ids))
+		      OR (t.target_supplier_ids IS NULL AND (t.created_by_org_id IS NULL OR COALESCE(c.approved_at, c.created_at) <= t.published_at))
+		  )
 		ORDER BY so.id, c.criticality, so.name
 	`, threatID, ac.ActiveOrgID)
 	if err != nil {

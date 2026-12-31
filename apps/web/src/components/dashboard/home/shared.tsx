@@ -50,7 +50,7 @@ export function Stats({ items, go }: { items: Stat[]; go: Go }) {
     <div className={`readings col-span-12 ${GRID}`}>
       {items.map((s) => (
         <div key={s.label} className="col-span-6 flex flex-col bg-[#F1F4F8] xl:col-span-3">
-          <div className="cm-kpi-head">
+          <div className="cm-kpi-head min-h-[38px] items-start">
             {/* The whole card opens the page behind the number. A transform on press
                 would shrink that area to the label and lose the click. */}
             <button

@@ -38,7 +38,7 @@ export default function InviteAcceptPage() {
     if (!token) return;
     Promise.all([
       apiFetch(`/api/v1/public/invites/${encodeURIComponent(token)}`).catch((err) => ({ __err: err?.message || "This invite link is invalid." })),
-      apiFetch("/api/v1/auth/session").catch(() => null),
+      apiFetch("/api/v1/public/session").catch(() => null),
     ])
       .then(([inv, sess]) => {
         if (inv?.__err) {
@@ -75,8 +75,8 @@ export default function InviteAcceptPage() {
     e.preventDefault();
     setError("");
     if (mode === "register") {
-      if (password.length < 10) {
-        setError("Password must be at least 10 characters.");
+      if (password.length < 8) {
+        setError("Password must be at least 8 characters.");
         return;
       }
       if (COMMON_PASSWORDS.has(password.toLowerCase())) {
@@ -252,7 +252,7 @@ export default function InviteAcceptPage() {
                   type={showPw ? "text" : "password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={mode === "register" ? "At least 10 characters" : "Enter your password"}
+                  placeholder={mode === "register" ? "At least 8 characters" : "Enter your password"}
                   className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] px-3 pr-10 text-[13.5px] text-[#172235] focus:border-[#2456A2] focus:outline-none"
                 />
                 <button

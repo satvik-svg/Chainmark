@@ -671,20 +671,34 @@ function TeamPanel({ users, inviteLinks, myId, isAdmin, onNotify, reload }: Pane
                       </span>
                     </div>
                     {l.status === "active" && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
-                            onNotify("Invite link revoked.");
-                            await reload("inviteLinks");
-                          })
-                        }
-                        className={BTN_QUIET}
-                      >
-                        Revoke
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {l.invite_url && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(l.invite_url);
+                              onNotify("Invite link copied.");
+                            }}
+                            className={BTN_QUIET}
+                          >
+                            Copy
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
+                              onNotify("Invite link revoked.");
+                              await reload("inviteLinks");
+                            })
+                          }
+                          className={BTN_QUIET}
+                        >
+                          Revoke
+                        </button>
+                      </div>
                     )}
                   </li>
                 ))}

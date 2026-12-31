@@ -16,7 +16,7 @@ func (s *Server) handleListInviteLinks(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.pool.Query(r.Context(), `
 		SELECT l.id, l.purpose, l.target_email, l.role, COALESCE(l.policy_id::text, ''),
 		       COALESCE(p.name, ''), l.criticality, l.max_uses, l.use_count,
-		       l.expires_at, l.revoked_at, l.created_at
+		       l.expires_at, l.revoked_at, l.created_at, COALESCE(l.invite_url, '')
 		FROM invite_links l
 		LEFT JOIN policies p ON p.id = l.policy_id
 		WHERE l.org_id = $1
@@ -32,11 +32,11 @@ func (s *Server) handleListInviteLinks(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, purpose, email, role, policyID, policyName, crit string
+		var id, purpose, email, role, policyID, policyName, crit, inviteURL string
 		var maxUses, useCount int
 		var exp, created time.Time
 		var revoked *time.Time
-		if rows.Scan(&id, &purpose, &email, &role, &policyID, &policyName, &crit, &maxUses, &useCount, &exp, &revoked, &created) == nil {
+		if rows.Scan(&id, &purpose, &email, &role, &policyID, &policyName, &crit, &maxUses, &useCount, &exp, &revoked, &created, &inviteURL) == nil {
 			status := "active"
 			if revoked != nil {
 				status = "revoked"
@@ -59,6 +59,7 @@ func (s *Server) handleListInviteLinks(w http.ResponseWriter, r *http.Request) {
 				"revoked_at":   revoked,
 				"status":       status,
 				"created_at":   created,
+				"invite_url":   inviteURL,
 			})
 		}
 	}
@@ -137,17 +138,17 @@ func (s *Server) handleCreateInviteLink(w http.ResponseWriter, r *http.Request) 
 	expiresAt := time.Now().UTC().AddDate(0, 0, expDays)
 
 	var id string
+	inviteURL := strings.TrimRight(s.cfg.AppURL, "/") + "/invite/" + token
 	err = s.pool.QueryRow(r.Context(), `
-		INSERT INTO invite_links (token_hash, purpose, org_id, created_by, target_email, role, policy_id, criticality, max_uses, expires_at)
-		VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, NULLIF($7, '')::uuid, $8, $9, $10)
+		INSERT INTO invite_links (token_hash, purpose, org_id, created_by, target_email, role, policy_id, criticality, max_uses, expires_at, invite_url)
+		VALUES ($1, $2, $3, NULLIF($4, '')::uuid, $5, $6, NULLIF($7, '')::uuid, $8, $9, $10, $11)
 		RETURNING id
-	`, crypto.SHA256Hex(token), req.Purpose, ac.ActiveOrgID, ac.UserID, req.TargetEmail, req.Role, req.PolicyID, req.Criticality, maxUses, expiresAt).Scan(&id)
+	`, crypto.SHA256Hex(token), req.Purpose, ac.ActiveOrgID, ac.UserID, req.TargetEmail, req.Role, req.PolicyID, req.Criticality, maxUses, expiresAt, inviteURL).Scan(&id)
 	if err != nil {
 		writeServerError(w, err, "Could not create invite link.")
 		return
 	}
 
-	inviteURL := strings.TrimRight(s.cfg.AppURL, "/") + "/invite/" + token
 	s.auditLog(r, "invite_link.created", "invite_link", id, map[string]any{
 		"purpose": req.Purpose, "target_email": req.TargetEmail, "role": req.Role, "multi_use": req.MultiUse,
 	})

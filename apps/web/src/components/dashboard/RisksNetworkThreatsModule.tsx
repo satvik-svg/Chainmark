@@ -242,7 +242,7 @@ export function RiskRegisterModule({ viewer = false, onNotify }: { viewer?: bool
   );
 }
 
-export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: boolean; onNotify: (m: string) => void }) {
+export function SupplyChainMapModule({ supplier = false, viewer = false, onNotify }: { supplier?: boolean; viewer?: boolean; onNotify: (m: string) => void }) {
   const [graph, setGraph] = useState<any>({ nodes: [], edges: [], concentration_risks: [] });
   const [privateVendors, setPrivateVendors] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -380,7 +380,9 @@ export function SupplyChainMapModule({ viewer = false, onNotify }: { viewer?: bo
           <div className="flex h-full flex-col items-center justify-center p-6 text-center">
             <div className="text-[15px] font-medium text-[#172235]">No dependencies mapped yet</div>
             <p className="mt-1.5 max-w-md text-[13px] text-[#546174]">
-              Add vendors in your Vendors tab or list a critical provider below (such as AWS or Cloudflare) to see how your vendors and their key providers connect.
+              {supplier
+                ? "List a critical provider below (such as AWS or Cloudflare) to map the key sub-processors your service relies on."
+                : "Add vendors in your Vendors tab or list a critical provider below (such as AWS or Cloudflare) to see how your vendors and their key providers connect."}
             </p>
           </div>
         ) : (

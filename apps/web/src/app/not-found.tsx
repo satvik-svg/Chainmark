@@ -18,7 +18,7 @@ export default function NotFound() {
           Home
         </Link>
         <Link href="/dashboard" className="inline-flex h-10 items-center rounded-[8px] border border-[#172235]/14 bg-[#F1F4F8] px-5 text-[14px] font-medium text-[#172235] hover:bg-[#DFE8F6]">
-          Open console
+          Go to dashboard
         </Link>
       </div>
     </div>

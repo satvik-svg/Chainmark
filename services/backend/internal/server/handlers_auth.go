@@ -238,6 +238,29 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleGetPublicSession(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie("cm_session")
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false, "user": nil})
+		return
+	}
+	var userID, email, fullName string
+	err = s.pool.QueryRow(r.Context(), `
+		SELECT u.id, u.email, u.full_name
+		FROM sessions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = $1 AND s.expires_at > NOW()
+	`, crypto.SHA256Hex(cookie.Value)).Scan(&userID, &email, &fullName)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false, "user": nil})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authenticated": true,
+		"user":          map[string]any{"id": userID, "email": email, "full_name": fullName},
+	})
+}
+
 func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	var req struct {

@@ -378,6 +378,41 @@ func (s *Server) handleCreateConnectionReview(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "status": req.Status, "compliance_score": report.ComplianceScore})
 }
 
+func (s *Server) handleUndoLatestConnectionReview(w http.ResponseWriter, r *http.Request) {
+	ac := getAuth(r)
+	connID := chi.URLParam(r, "id")
+	if !isValidUUID(connID) {
+		writeError(w, http.StatusBadRequest, "Invalid connection id.")
+		return
+	}
+	var owned bool
+	if err := s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM connections WHERE id = $1 AND client_org_id = $2)`, connID, ac.ActiveOrgID).Scan(&owned); err != nil || !owned {
+		writeError(w, http.StatusNotFound, "Connection not found.")
+		return
+	}
+	var latestID, latestStatus string
+	err := s.pool.QueryRow(r.Context(), `
+		SELECT id, status FROM connection_reviews
+		WHERE connection_id = $1
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, connID).Scan(&latestID, &latestStatus)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "No review to undo.")
+		return
+	}
+	if latestStatus != "reviewed_rejected" {
+		writeError(w, http.StatusBadRequest, "Only a rejection can be undone.")
+		return
+	}
+	if _, err := s.pool.Exec(r.Context(), `DELETE FROM connection_reviews WHERE id = $1`, latestID); err != nil {
+		writeServerError(w, err, "Could not undo rejection.")
+		return
+	}
+	s.auditLog(r, "review.rejection_undone", "connection", connID, map[string]any{"undone_review_id": latestID})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleUpsertControlReview(w http.ResponseWriter, r *http.Request) {
 	ac := getAuth(r)
 	connID := chi.URLParam(r, "id")

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { confirmLeaveIfDirty } from "@/lib/unsaved";
 import {
   House,
   ListTodo,
@@ -204,6 +205,7 @@ export default function DashboardPage() {
   }
 
   function navigateTo(nextNav: NavKey, opts?: NavOptions) {
+    if (nextNav !== nav && !confirmLeaveIfDirty()) return;
     const resolvedSelling = opts?.nextSelling ?? selling;
     if (opts?.nextSelling !== undefined) {
       setSelling(opts.nextSelling);
@@ -1118,7 +1120,7 @@ export default function DashboardPage() {
           {nav === "profile" && <MyProfileModule onNotify={notify} />}
           {nav === "policies" && <PoliciesModule viewer={viewer} onNotify={notify} />}
           {nav === "risks" && <RiskRegisterModule viewer={viewer} onNotify={notify} />}
-          {nav === "network" && <SupplyChainMapModule viewer={viewer} onNotify={notify} />}
+          {nav === "network" && <SupplyChainMapModule supplier={supplier} viewer={viewer} onNotify={notify} />}
           {nav === "threats" && <EmergingThreatsModule supplier={supplier} viewer={viewer} isPlatformAdmin={!!session.user?.is_platform_admin} activityTick={activityTick} onNotify={notify} />}
           {nav === "communities" && <Communities role={org.role} supplier={supplier} activityTick={activityTick} targetTab={dirTargetTab} onChanged={() => loadCore(true)} onNotify={notify} />}
           {nav === "insights" && <InsightsAuditModule onNotify={notify} />}

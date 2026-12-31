@@ -86,6 +86,7 @@ export function BuyerHome({
 
   // An invited vendor has nothing to review until it accepts.
   const reviewable = (reporting?.private_vendors ?? 0) + (reporting?.network_vendors ?? 0);
+  const invitedCount = Math.max(0, (reporting?.total_vendors ?? 0) - reviewable);
   const reviewed = reviewable - (reporting?.unreviewed_vendors ?? 0);
   const byMode = new Map<string, number>();
   for (const c of connections || []) byMode.set(c.mode, (byMode.get(c.mode) || 0) + 1);
@@ -116,7 +117,10 @@ export function BuyerHome({
             icon: "shield",
             label: "Vendors reviewed",
             value: reporting?.unreviewed_vendors === undefined ? null : `${reviewed} of ${reviewable}`,
-            meta: reporting?.avg_compliance_score > 0 ? `Formal sign-off complete · Avg ${reporting.avg_compliance_score}%` : "Vendors with formal sign-off · No scores yet",
+            meta: [
+              reporting?.avg_compliance_score > 0 ? `Avg ${reporting.avg_compliance_score}%` : "No scores yet",
+              invitedCount > 0 ? `${invitedCount} invited (awaiting acceptance)` : null,
+            ].filter(Boolean).join(" · "),
             nav: "vendors",
           },
           {

@@ -415,17 +415,31 @@ export function VendorsModule({
                         {l.target_email || "Any vendor"} · {l.policy_name || "Default"} · {l.status}
                       </span>
                       {l.status === "active" && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
-                            onNotify("Invite link revoked.");
-                            await loadList(true);
-                          }}
-                          className="shrink-0 text-[11.5px] font-medium text-[#B32837] hover:underline"
-                        >
-                          Revoke
-                        </button>
+                        <div className="flex shrink-0 items-center gap-2.5">
+                          {l.invite_url && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(l.invite_url);
+                                onNotify("Invite link copied.");
+                              }}
+                              className="text-[11.5px] font-medium text-[#2456A2] hover:underline"
+                            >
+                              Copy
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
+                              onNotify("Invite link revoked.");
+                              await loadList(true);
+                            }}
+                            className="text-[11.5px] font-medium text-[#B32837] hover:underline"
+                          >
+                            Revoke
+                          </button>
+                        </div>
                       )}
                     </div>
                   ))}
@@ -920,7 +934,11 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
               {perspective === "supplier" ? clientName : conn.supplier_name}
               {conn.product_name ? ` · ${conn.product_name}` : ""}
             </h1>
-            <StatusIndicator status={conn.mode} />
+            {reviews[0]?.status === "reviewed_rejected" ? (
+              <StatusIndicator status="reviewed_rejected" label="Rejected" />
+            ) : (
+              <StatusIndicator status={conn.mode} />
+            )}
             {report?.contradiction_count > 0 && (
               <StatusIndicator status="contradiction" label={`${report.contradiction_count} live contradiction(s)`} mono />
             )}
@@ -980,7 +998,7 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
                 onNotify("Policy updated.");
                 await refreshAll();
               }}
-              className={INPUT_CLS}
+              className={`min-w-[260px] ${INPUT_CLS}`}
             >
               {policies.map((p) => (
                 <option key={p.id} value={p.id}>{p.name}{p.is_default ? " (Default)" : ""}</option>
@@ -1011,7 +1029,15 @@ const [cRes, repRes, dRes, runRes, fRes, scRes, rRes, mRes, caRes, apRes, revRes
             {reviews[0]?.status === "reviewed_rejected" ? (
               <button
                 type="button"
-                onClick={() => submitReview("in_review", "Rejection undone; returned to review.")}
+                onClick={async () => {
+                  try {
+                    await apiFetch(`/api/v1/connections/${connectionId}/reviews/latest`, { method: "DELETE" });
+                    onNotify("Rejection undone.");
+                    await refreshAll();
+                  } catch (err: any) {
+                    onNotify(err?.message || "Could not undo rejection.");
+                  }
+                }}
                 className={BTN_SECONDARY}
               >
                 Undo reject
