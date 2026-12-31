@@ -31,6 +31,8 @@ export default function InviteAcceptPage() {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -58,9 +60,21 @@ export default function InviteAcceptPage() {
     try {
       sessionStorage.setItem("cm_flash_notice", msg);
     } catch {}
-    const target = res.redirect || "/dashboard";
-    const sep = target.includes("?") ? "&" : "?";
-    router.push(`${target}${sep}notice=${encodeURIComponent(msg)}`);
+    router.push(res.redirect || "/dashboard");
+  }
+
+  async function switchAccount() {
+    setBusy(true);
+    setError("");
+    try {
+      await apiFetch("/api/v1/auth/logout", { method: "POST" });
+      setSession(null);
+      setMode("login");
+    } catch (err: any) {
+      setError(err?.message || "Could not sign you out. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function handleAcceptSignedIn() {
@@ -93,6 +107,7 @@ export default function InviteAcceptPage() {
       }
     }
     setBusy(true);
+    let signedIn = false;
     try {
       if (mode === "register") {
         const isVendor = invite.purpose === "vendor_connect";
@@ -111,11 +126,20 @@ export default function InviteAcceptPage() {
       } else {
         await apiFetch("/api/v1/auth/login", {
           method: "POST",
-          body: JSON.stringify({ email: email.trim(), password }),
+          body: JSON.stringify({ email: email.trim(), password, totp_code: totpCode || undefined }),
         });
       }
+      signedIn = true;
       await redeemAndGo();
     } catch (err: any) {
+      if (signedIn) {
+        // The account is fine, only the invite was not accepted: offer that again
+        // instead of asking to sign up twice.
+        setSession(await apiFetch("/api/v1/public/session").catch(() => null));
+      } else if (mode === "login" && err?.data?.mfa_required) {
+        setMfaRequired(true);
+        setTotpCode("");
+      }
       setError(err?.message || "Authentication failed.");
     } finally {
       setBusy(false);
@@ -184,7 +208,12 @@ export default function InviteAcceptPage() {
           <div className="space-y-4">
             <div className="rounded-[10px] border border-[#172235]/10 bg-[#F8F9FB] p-4 text-[13px]">
               <div className="text-[#546174]">Signed in as</div>
-              <div className="mt-0.5 font-medium text-[#172235]">{session.user.full_name} ({session.user.email})</div>
+              <div className="mt-0.5 font-medium text-[#172235] [overflow-wrap:anywhere]">{session.user.full_name} ({session.user.email})</div>
+              {isVendor && session.org_name && (
+                <div className="mt-2 text-[#546174] [overflow-wrap:anywhere]">
+                  Company that will be connected: <span className="font-medium text-[#172235]">{session.org_name}</span>
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -195,14 +224,21 @@ export default function InviteAcceptPage() {
               <CheckCircle2 className="h-4 w-4" />
               {busy ? "Accepting invite…" : isVendor ? `Connect to ${invite.org_name}` : `Join ${invite.org_name}`}
             </button>
+            <div className="text-center text-[13px]">
+              <button type="button" disabled={busy} onClick={switchAccount} className="font-medium text-[#2456A2] hover:underline disabled:opacity-50">
+                Use another account
+              </button>
+            </div>
           </div>
         ) : (
           <form onSubmit={handleAuthSubmit} className="space-y-3.5">
             {mode === "register" && (
               <div>
-                <label className="mb-1 block text-[13px] font-medium text-[#39475C]">Full name</label>
+                <label htmlFor="invite-name" className="mb-1 block text-[13px] font-medium text-[#39475C]">Full name</label>
                 <input
                   required
+                  id="invite-name"
+                  autoComplete="name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Alex Morgan"
@@ -214,19 +250,22 @@ export default function InviteAcceptPage() {
             {mode === "register" && isVendor && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-[13px] font-medium text-[#39475C]">Company name</label>
+                  <label htmlFor="invite-company" className="mb-1 block text-[13px] font-medium text-[#39475C]">Company name</label>
                   <input
                     required
-                    value={orgName}
+                  id="invite-company"
+                  autoComplete="organization"
+                  value={orgName}
                     onChange={(e) => setOrgName(e.target.value)}
                     placeholder="Acme Cloud Ltd"
                     className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] px-3 text-[13.5px] text-[#172235] focus:border-[#2456A2] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[13px] font-medium text-[#39475C]">Primary domain</label>
+                  <label htmlFor="invite-domain" className="mb-1 block text-[13px] font-medium text-[#39475C]">Primary domain</label>
                   <input
-                    value={domain}
+                  id="invite-domain"
+                  value={domain}
                     onChange={(e) => setDomain(e.target.value)}
                     placeholder="acmecloud.com"
                     className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] px-3 text-[13.5px] text-[#172235] focus:border-[#2456A2] focus:outline-none"
@@ -236,12 +275,14 @@ export default function InviteAcceptPage() {
             )}
 
             <div>
-              <label className="mb-1 block text-[13px] font-medium text-[#39475C]">Work email</label>
+              <label htmlFor="invite-email" className="mb-1 block text-[13px] font-medium text-[#39475C]">Work email</label>
               <input
                 required
                 type="email"
                 readOnly={Boolean(invite.target_email)}
-                value={email}
+                  id="invite-email"
+                  autoComplete="username"
+                  value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@company.com"
                 className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] px-3 text-[13.5px] text-[#172235] read-only:opacity-75 focus:border-[#2456A2] focus:outline-none"
@@ -249,11 +290,13 @@ export default function InviteAcceptPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-[13px] font-medium text-[#39475C]">Password</label>
+              <label htmlFor="invite-password" className="mb-1 block text-[13px] font-medium text-[#39475C]">Password</label>
               <div className="relative">
                 <input
                   required
                   type={showPw ? "text" : "password"}
+                  id="invite-password"
+                  autoComplete={mode === "register" ? "new-password" : "current-password"}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder={mode === "register" ? "At least 8 characters" : "Enter your password"}
@@ -270,12 +313,33 @@ export default function InviteAcceptPage() {
               </div>
             </div>
 
+            {mode === "login" && mfaRequired && (
+              <div>
+                <label htmlFor="invite-code" className="mb-1 block text-[13px] font-medium text-[#39475C]">Code from your authenticator app</label>
+                <input
+                  id="invite-code"
+                  required
+                  autoFocus
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ""))}
+                  placeholder="6-digit code"
+                  className="h-10 w-full rounded-[8px] border border-[#172235]/12 bg-[#F8F9FB] px-3 text-[13.5px] text-[#172235] focus:border-[#2456A2] focus:outline-none"
+                />
+              </div>
+            )}
+
             {mode === "register" && (
               <div>
-                <label className="mb-1 block text-[13px] font-medium text-[#39475C]">Confirm password</label>
+                <label htmlFor="invite-confirm" className="mb-1 block text-[13px] font-medium text-[#39475C]">Confirm password</label>
                 <input
                   required
                   type={showPw ? "text" : "password"}
+                  id="invite-confirm"
+                  autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter password"
@@ -297,7 +361,7 @@ export default function InviteAcceptPage() {
               {mode === "register" ? (
                 <>
                   Already have an account?{" "}
-                  <button type="button" onClick={() => { setMode("login"); setError(""); }} className="font-medium text-[#2456A2] hover:underline">
+                  <button type="button" onClick={() => { setMode("login"); setError(""); setMfaRequired(false); }} className="font-medium text-[#2456A2] hover:underline">
                     Log in
                   </button>
                 </>

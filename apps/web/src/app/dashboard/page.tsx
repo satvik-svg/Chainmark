@@ -356,22 +356,12 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (typeof window === "undefined" || !session) return;
-    const sp = new URLSearchParams(window.location.search);
-    const urlNotice = sp.get("notice");
     let flashNotice = "";
     try {
       flashNotice = sessionStorage.getItem("cm_flash_notice") || "";
       if (flashNotice) sessionStorage.removeItem("cm_flash_notice");
     } catch {}
-    const msg = urlNotice || flashNotice;
-    if (msg) {
-      notify(msg);
-      if (urlNotice) {
-        sp.delete("notice");
-        const next = sp.toString();
-        window.history.replaceState(null, "", next ? `${window.location.pathname}?${next}` : window.location.pathname);
-      }
-    }
+    if (flashNotice) notify(flashNotice);
   }, [session]);
 
   useEffect(() => {
@@ -1119,6 +1109,7 @@ export default function DashboardPage() {
             <VendorsModule
               supplier={supplier}
               viewer={viewer}
+              admin={org.role === "owner" || org.role === "admin"}
               aiEnabled={!!session.active_org?.ai_enabled}
               activeOrgId={session.active_org?.id}
               openAddTrigger={vendorModalTrigger}

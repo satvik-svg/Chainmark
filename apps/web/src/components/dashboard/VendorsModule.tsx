@@ -24,6 +24,7 @@ const BTN_SECONDARY =
 export function VendorsModule({
   supplier,
   viewer,
+  admin,
   aiEnabled = true,
   activeOrgId,
   openAddTrigger,
@@ -35,6 +36,8 @@ export function VendorsModule({
 }: {
   supplier: boolean;
   viewer: boolean;
+  /** Invite links connect a vendor without a second look, so only owners and admins make them. */
+  admin: boolean;
   aiEnabled?: boolean;
   activeOrgId?: string;
   openAddTrigger?: number;
@@ -90,7 +93,7 @@ export function VendorsModule({
       const [cRes, pRes, lRes] = await Promise.all([
         apiFetch(`/api/v1/connections?side=${side}`),
         apiFetch("/api/v1/policies"),
-        side === "client" ? apiFetch("/api/v1/invite-links").catch(() => ({ invite_links: [] })) : Promise.resolve({ invite_links: [] }),
+        side === "client" && admin ? apiFetch("/api/v1/invite-links").catch(() => ({ invite_links: [] })) : Promise.resolve({ invite_links: [] }),
       ]);
       setConnections(cRes.connections || []);
       setPolicies(pRes.policies || []);
@@ -220,7 +223,7 @@ export function VendorsModule({
             <Plus className="h-4 w-4" strokeWidth={1.5} />
             Add private vendor
           </button>
-          <button onClick={() => setAddMode("link")} className={BTN_SECONDARY}>
+          <button onClick={() => setAddMode(admin ? "link" : "invite")} className={BTN_SECONDARY}>
             <Send className="h-4 w-4" strokeWidth={1.5} />
             Invite vendor
           </button>
@@ -245,7 +248,7 @@ export function VendorsModule({
                     ? "Private to your workspace with zero emails sent. Upload PDFs or scan their domain right away."
                     : addMode === "link"
                     ? "Generate a copyable link to share with a vendor. When they sign up or sign in, they connect automatically with your chosen policy."
-                    : "Match a registered vendor on Chainmark by email."}
+                    : "Emails the vendor and asks them to share their security profile with you."}
                 </p>
               </div>
               <button
@@ -258,7 +261,7 @@ export function VendorsModule({
               </button>
             </div>
 
-            <div className="mt-4 grid grid-cols-3 gap-1 rounded-[10px] bg-[#F1F4F8] p-1">
+            <div className={`mt-4 grid gap-1 rounded-[10px] bg-[#F1F4F8] p-1 ${admin ? "grid-cols-3" : "grid-cols-2"}`}>
               <button
                 type="button"
                 onClick={() => { setAddMode("private"); setVendorInviteUrl(""); }}
@@ -268,15 +271,17 @@ export function VendorsModule({
               >
                 Private record
               </button>
-              <button
-                type="button"
-                onClick={() => setAddMode("link")}
-                className={`h-8 rounded-[7px] text-[12.5px] font-medium transition-colors ${
-                  addMode === "link" ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
-                }`}
-              >
-                Invite link
-              </button>
+              {admin && (
+                <button
+                  type="button"
+                  onClick={() => setAddMode("link")}
+                  className={`h-8 rounded-[7px] text-[12.5px] font-medium transition-colors ${
+                    addMode === "link" ? "bg-[#FFFFFF] text-[#172235] shadow-sm" : "text-[#546174] hover:text-[#172235]"
+                  }`}
+                >
+                  Invite link
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => { setAddMode("invite"); setVendorInviteUrl(""); }}
@@ -431,9 +436,13 @@ export function VendorsModule({
                           <button
                             type="button"
                             onClick={async () => {
-                              await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
-                              onNotify("Invite link revoked.");
-                              await loadList(true);
+                              try {
+                                await apiFetch(`/api/v1/invite-links/${l.id}`, { method: "DELETE" });
+                                onNotify("Invite link revoked.");
+                                await loadList(true);
+                              } catch (err: any) {
+                                onNotify(err?.message || "Could not revoke this link. Please try again.");
+                              }
                             }}
                             className="text-[11.5px] font-medium text-[#B32837] hover:underline"
                           >

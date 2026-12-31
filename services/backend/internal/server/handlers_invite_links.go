@@ -115,9 +115,14 @@ func (s *Server) handleCreateInviteLink(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "Criticality must be critical, high, medium, or low.")
 		return
 	}
-	if req.PolicyID != "" && !isValidUUID(req.PolicyID) {
-		writeError(w, http.StatusBadRequest, "Invalid policy selected.")
-		return
+	if req.PolicyID != "" {
+		// The link shows the policy's name to anyone who opens it, so it must be
+		// one of this organisation's own.
+		var own bool
+		if !isValidUUID(req.PolicyID) || s.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM policies WHERE id = $1 AND client_org_id = $2)`, req.PolicyID, ac.ActiveOrgID).Scan(&own) != nil || !own {
+			writeError(w, http.StatusBadRequest, "Invalid policy selected.")
+			return
+		}
 	}
 	if req.Purpose == "vendor_connect" && req.PolicyID == "" {
 		_ = s.pool.QueryRow(r.Context(), `SELECT id FROM policies WHERE client_org_id = $1 ORDER BY is_default DESC, created_at LIMIT 1`, ac.ActiveOrgID).Scan(&req.PolicyID)
@@ -261,6 +266,10 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "Invite token is required.")
 		return
 	}
+	if ac.UserID == "" {
+		writeError(w, http.StatusForbidden, "Sign in to accept an invite link.")
+		return
+	}
 	tx, err := s.pool.Begin(r.Context())
 	if err != nil {
 		writeServerError(w, err, "Could not process invite.")
@@ -307,19 +316,24 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if _, err := tx.Exec(r.Context(), `UPDATE invite_links SET use_count = use_count + 1 WHERE id = $1`, id); err != nil {
-		writeServerError(w, err, "Could not redeem invite link.")
-		return
-	}
-
 	if purpose == "org_member" {
-		_, err := tx.Exec(r.Context(), `
+		tag, err := tx.Exec(r.Context(), `
 			INSERT INTO org_memberships (org_id, user_id, role)
 			VALUES ($1, $2, $3)
 			ON CONFLICT (org_id, user_id) DO NOTHING
 		`, orgID, ac.UserID, role)
 		if err != nil {
 			writeServerError(w, err, "Could not add you to the organisation.")
+			return
+		}
+		joined := tag.RowsAffected() > 0
+		if joined {
+			if _, err := tx.Exec(r.Context(), `UPDATE invite_links SET use_count = use_count + 1 WHERE id = $1`, id); err != nil {
+				writeServerError(w, err, "Could not redeem invite link.")
+				return
+			}
+		} else if err := tx.QueryRow(r.Context(), `SELECT role FROM org_memberships WHERE org_id = $1 AND user_id = $2`, orgID, ac.UserID).Scan(&role); err != nil {
+			writeServerError(w, err, "Could not process invite.")
 			return
 		}
 		if ac.SessionID != "" {
@@ -329,13 +343,19 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 			writeServerError(w, err, "Could not finish accepting invite.")
 			return
 		}
-		s.auditLog(r, "invite_link.accepted", "invite_link", id, map[string]any{"purpose": purpose, "org_id": orgID, "role": role})
+		// Someone who already belongs keeps their role, and the link stays usable
+		// for the person it was meant for.
+		message := fmt.Sprintf("You're already a member of %s.", orgName)
+		if joined {
+			message = fmt.Sprintf("You've joined %s as %s.", orgName, role)
+			s.auditLog(r, "invite_link.accepted", "invite_link", id, map[string]any{"purpose": purpose, "org_id": orgID, "role": role})
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"purpose":  purpose,
 			"org_id":   orgID,
 			"org_name": orgName,
 			"role":     role,
-			"message":  fmt.Sprintf("You've joined %s as %s.", orgName, role),
+			"message":  message,
 			"redirect": "/dashboard",
 		})
 		return
@@ -350,11 +370,28 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "You cannot connect your organisation to itself.")
 		return
 	}
-	// Ensure accepting org can operate as a vendor
-	_, _ = tx.Exec(r.Context(), `
-		UPDATE organisations SET org_type = CASE WHEN org_type = 'client' THEN 'both' ELSE org_type END
-		WHERE id = $1
-	`, ac.ActiveOrgID)
+	// Accepting shares this company's security profile with the client, the same
+	// as approving a request, which people who can only look may not do.
+	if ac.OrgRole == "viewer" {
+		writeError(w, http.StatusForbidden, "You can only view this company, so you cannot connect it to a client. Ask an owner or admin to open this link.")
+		return
+	}
+	var orgType string
+	if err := tx.QueryRow(r.Context(), `SELECT org_type FROM organisations WHERE id = $1`, ac.ActiveOrgID).Scan(&orgType); err != nil {
+		writeServerError(w, err, "Could not process invite.")
+		return
+	}
+	if orgType != "supplier" && orgType != "both" {
+		// Becoming a vendor changes the company itself, which only admins may do.
+		if ac.OrgRole != "owner" && ac.OrgRole != "admin" {
+			writeError(w, http.StatusForbidden, "Your company is not set up as a vendor yet. Ask an owner or admin to open this link.")
+			return
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE organisations SET org_type = 'both', updated_at = NOW() WHERE id = $1`, ac.ActiveOrgID); err != nil {
+			writeServerError(w, err, "Could not process invite.")
+			return
+		}
+	}
 
 	var connID, existingMode string
 	err = tx.QueryRow(r.Context(), `
@@ -374,6 +411,10 @@ func (s *Server) handleAcceptInviteLink(w http.ResponseWriter, r *http.Request) 
 			"message":           fmt.Sprintf("You're already connected to %s.", orgName),
 			"redirect":          "/dashboard?nav=profile&mode=vendor",
 		})
+		return
+	}
+	if _, err := tx.Exec(r.Context(), `UPDATE invite_links SET use_count = use_count + 1 WHERE id = $1`, id); err != nil {
+		writeServerError(w, err, "Could not redeem invite link.")
 		return
 	}
 	if err != nil || connID == "" {

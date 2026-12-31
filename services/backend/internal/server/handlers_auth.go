@@ -3,12 +3,14 @@ package server
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 
@@ -52,15 +54,29 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// If signing up via an invite link, check its purpose so:
 	// - org_member joiners skip creating a stray personal workspace
 	// - vendor_connect invitees can register without filling all 5 directory listing fields up front
-	var invitePurpose string
+	// A link that cannot be used stops here, before an account exists that would
+	// belong to no organisation. max_uses = 0 means any number of people.
+	var invitePurpose, inviteEmail string
 	if tok := strings.TrimSpace(req.InviteToken); tok != "" {
-		_ = s.pool.QueryRow(r.Context(), `
-			SELECT purpose FROM invite_links
+		err := s.pool.QueryRow(r.Context(), `
+			SELECT purpose, target_email FROM invite_links
 			WHERE token_hash = $1
 			  AND revoked_at IS NULL
 			  AND expires_at > NOW()
-			  AND (max_uses IS NULL OR use_count < max_uses)
-		`, crypto.SHA256Hex(tok)).Scan(&invitePurpose)
+			  AND (max_uses = 0 OR use_count < max_uses)
+		`, crypto.SHA256Hex(tok)).Scan(&invitePurpose, &inviteEmail)
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeError(w, http.StatusGone, "This invite link can no longer be used. Ask for a new one.")
+			return
+		}
+		if err != nil {
+			writeServerError(w, err, "Could not check this invite link. Please try again.")
+			return
+		}
+		if inviteEmail != "" && !strings.EqualFold(inviteEmail, req.Email) {
+			writeError(w, http.StatusForbidden, fmt.Sprintf("This invite link was issued for %s. Please sign up with that email address.", inviteEmail))
+			return
+		}
 	}
 	skipPersonalOrg := invitePurpose == "org_member"
 	skipVendorProfile := invitePurpose == "vendor_connect"
@@ -244,13 +260,15 @@ func (s *Server) handleGetPublicSession(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false, "user": nil})
 		return
 	}
-	var userID, email, fullName string
+	var userID, email, fullName, orgName string
 	err = s.pool.QueryRow(r.Context(), `
-		SELECT u.id, u.email, u.full_name
+		SELECT u.id, u.email, u.full_name, COALESCE(o.name, '')
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
+		LEFT JOIN org_memberships m ON m.user_id = u.id AND m.org_id = s.active_org_id
+		LEFT JOIN organisations o ON o.id = m.org_id
 		WHERE s.token_hash = $1 AND s.expires_at > NOW()
-	`, crypto.SHA256Hex(cookie.Value)).Scan(&userID, &email, &fullName)
+	`, crypto.SHA256Hex(cookie.Value)).Scan(&userID, &email, &fullName, &orgName)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"authenticated": false, "user": nil})
 		return
@@ -258,6 +276,7 @@ func (s *Server) handleGetPublicSession(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated": true,
 		"user":          map[string]any{"id": userID, "email": email, "full_name": fullName},
+		"org_name":      orgName,
 	})
 }
 
@@ -362,16 +381,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if mfaEnabled {
 		code := strings.TrimSpace(req.TOTPCode)
 		if code == "" {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "enter the 6-digit code from your authenticator app", "mfa_required": true})
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "Enter the 6-digit code from your authenticator app.", "mfa_required": true})
 			return
 		}
 		if totpEnc == nil || *totpEnc == "" {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "MFA is enabled but no authenticator is registered; contact support", "mfa_required": true})
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "MFA is enabled but no authenticator is registered. Contact support.", "mfa_required": true})
 			return
 		}
 		secret, err := crypto.DecryptAESGCM(s.cfg.EncryptionKey, *totpEnc)
 		if err != nil || !s.consumeTOTP(r.Context(), userID, secret, code) {
-			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid or already used MFA code", "mfa_required": true})
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "That code is wrong or was already used. Try the next one.", "mfa_required": true})
 			return
 		}
 	}
